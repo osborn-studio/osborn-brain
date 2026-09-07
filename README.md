@@ -16,7 +16,8 @@ Wiki 修订和备份。一个本地服务承载处理队列与 GUI，浏览器�
 
 ## 开发验证
 
-需要 Git 和 Bun 1.3.13。在新检出目录依次运行：
+首版验证环境为 macOS，需要 Git、Bun 1.3.13 和 PATH 中的 Python 3.9+。
+在新检出目录依次运行：
 
 ```sh
 bun install --frozen-lockfile
@@ -25,6 +26,8 @@ bun run verify
 ```
 
 `bootstrap:gbrain` 下载固定提交的公开 GBrain 测试依赖，不读取个人 GBrain 数据。
+Curator 的固定私有包已纳入 `vendor/osborn-vault-curator`，只允许 OSBORN 团队内部使用；
+全部文件与发布 manifest 继续由既有摘要校验，不依赖其他本地源码目录。
 `verify` 运行代码检查、类型检查、测试与文档检查，不是实盘迁移或用户验收。
 
 已有服务使用 43127 端口。查看源码中的只读演示时使用另一个端口：

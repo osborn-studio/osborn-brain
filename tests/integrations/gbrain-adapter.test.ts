@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { realpathSync } from "node:fs";
 import { mkdir, mkdtemp, rename, rm, symlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import {
@@ -25,7 +27,8 @@ const ALPHA = parseCanonicalId("cnt_01J00000000000000000000020");
 const BETA = parseCanonicalId("cnt_01J00000000000000000000021");
 const projectRoot = path.resolve(import.meta.dir, "../..");
 const upstreamPath = resolveFrozenGbrainUpstreamPath({ projectRoot });
-const temporaryRoot = path.resolve(import.meta.dir, "../../runtime/test-tmp");
+// A checkout may live under the user's home; engine test state must remain isolated.
+const temporaryRoot = realpathSync(tmpdir());
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {

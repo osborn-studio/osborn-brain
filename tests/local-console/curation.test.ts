@@ -5,7 +5,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -20,11 +19,14 @@ import {
   type SpawnCurator,
   validateCuratorResult,
 } from "../../src/local-console/curation.ts";
+import {
+  CURATOR_FIXTURE_MANIFEST,
+  CURATOR_FIXTURE_ROOT,
+  fixturePython,
+} from "../fixtures/curator-package.ts";
 
-const packageRoot =
-  "/Volumes/AIMATE_WORK/Developer/CodeX/osborn-skill-catalog-curator/skills/content/osborn-vault-curator";
-const releaseManifest =
-  "/Volumes/AIMATE_WORK/Developer/CodeX/osborn-skill-catalog-curator/releases/organization__osborn/content.osborn-vault-curator/0.8.0-osborn.2.json";
+const packageRoot = CURATOR_FIXTURE_ROOT;
+const releaseManifest = CURATOR_FIXTURE_MANIFEST;
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) {
@@ -56,7 +58,7 @@ async function fixture(body = "\uFEFF# Synthetic\r\n😀 原文证据\r\n原文�
     sourceCompleteness: "partial",
   });
   const options = {
-    pythonPath: realpathSync("/opt/homebrew/bin/python3"),
+    pythonPath: fixturePython(),
     packageRoot,
     releaseManifest,
     workRoot: path.join(root, "work"),

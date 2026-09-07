@@ -10,7 +10,8 @@
     "Development-preview README, status, provenance and next-step documentation",
     "Pinned source-verification CI",
     "Exact reviewed Gitleaks fingerprints",
-    "Ignore private runtime and task artifacts"
+    "Ignore private runtime and task artifacts",
+    "CI portability repair: pinned licensed Curator vendor package, resolved Python, isolated GBrain test state"
   ],
   "installed_runtime_changed": false
 }

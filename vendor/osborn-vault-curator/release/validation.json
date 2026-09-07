@@ -1,0 +1,30 @@
+{
+  "date": "2026-09-06",
+  "skill_id": "content.osborn-vault-curator",
+  "skill_version": "0.8.0-osborn.2",
+  "osstack_version": "0.19.0",
+  "loop_id": "loop_6dccff7b-210a-4b16-b584-bdbb34ac9ce8",
+  "outcome": "success",
+  "execution_exit_code": 0,
+  "checks": {
+    "curator_deterministic_tests": {
+      "passed": 21,
+      "failed": 0
+    },
+    "hub_unit_tests": {
+      "passed": 964,
+      "failed": 0
+    },
+    "hub_full_check": "passed",
+    "cleanroom_release_gate": "passed",
+    "production_bundle_budget": {
+      "size": 31668,
+      "limit": 32000,
+      "passed": true
+    },
+    "ci_workflow_governance": "passed"
+  },
+  "model_behavior_benchmark": "not_run; evals are scenario specifications, not measured model pass rates",
+  "semantic_entailment": "requires independent source review; quote validation alone does not establish it",
+  "task_id": "task_67861706"
+}

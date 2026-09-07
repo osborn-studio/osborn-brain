@@ -15,6 +15,11 @@ import {
 import path from "node:path";
 import { CURATOR_PACKAGE } from "../../src/local-console/curation.ts";
 import { checkRuntime, readRuntimeConfig, serveRuntime } from "../../src/local-console/runtime.ts";
+import {
+  CURATOR_FIXTURE_MANIFEST,
+  CURATOR_FIXTURE_ROOT,
+  fixturePython,
+} from "../fixtures/curator-package.ts";
 
 function required<T>(value: T | null | undefined): T {
   if (value == null) throw new Error("missing_fixture");
@@ -53,24 +58,17 @@ function fixture() {
   ])
     mkdirSync(`${runtime}/${name}`, { mode: 0o700 });
   mkdirSync(`${root}/input`, { mode: 0o700 });
-  cpSync(
-    "/Volumes/AIMATE_WORK/Developer/CodeX/osborn-skill-catalog-curator/skills/content/osborn-vault-curator",
-    `${root}/package`,
-    { recursive: true },
-  );
+  cpSync(CURATOR_FIXTURE_ROOT, `${root}/package`, { recursive: true });
   modeTree(`${root}/package`, true);
   mkdirSync(`${root}/release`, { mode: 0o700 });
-  cpSync(
-    "/Volumes/AIMATE_WORK/Developer/CodeX/osborn-skill-catalog-curator/releases/organization__osborn/content.osborn-vault-curator/0.8.0-osborn.2.json",
-    `${root}/release/release.json`,
-  );
+  cpSync(CURATOR_FIXTURE_MANIFEST, `${root}/release/release.json`);
   chmodSync(`${root}/release/release.json`, 0o400);
   writeFileSync(
     `${root}/claude`,
     '#!/bin/sh\n[ "$1" = "--version" ] || exit 99\nprintf "2.1.0 (Claude Code)\\n"\n',
     { mode: 0o700 },
   );
-  const python = realpathSync("/opt/homebrew/bin/python3");
+  const python = fixturePython();
   const pythonVersion = Bun.spawnSync([python, "--version"])
     .stdout.toString()
     .trim()

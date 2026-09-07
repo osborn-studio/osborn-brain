@@ -1,0 +1,25 @@
+{
+  "release_id": "organization__osborn/content.osborn-vault-curator@0.8.0-osborn.2",
+  "namespace": {
+    "kind": "organization",
+    "id": "osborn"
+  },
+  "asset": {
+    "id": "content.osborn-vault-curator",
+    "type": "skill",
+    "version": "0.8.0-osborn.2"
+  },
+  "backend": "filesystem",
+  "storage_key": "organization__osborn/content.osborn-vault-curator/0.8.0-osborn.2",
+  "digest": "sha256:83374a75e917cb4635b273d42f2cb146437b311e58035e268828578aca0efbe4",
+  "bytes": 31707,
+  "source_commit": "c815d6e2c5e1a2e0c366da54a91223ce5084b388",
+  "rights_summary": {
+    "reuse_scope": "team",
+    "data_classification": "internal",
+    "redaction_review": "passed"
+  },
+  "approval_evidence_ref": "evidence/approvals/organization__osborn/content.osborn-vault-curator/0.8.0-osborn.2.json",
+  "created_at": "2026-09-06T03:15:12.708Z",
+  "deprecated": false
+}

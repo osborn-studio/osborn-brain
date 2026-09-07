@@ -18,6 +18,11 @@ import path from "node:path";
 import { removeTree } from "../../ops/local-console/files.ts";
 import { install, uninstall } from "../../ops/local-console/install.ts";
 import { buildRelease, validateRelease } from "../../ops/local-console/release.ts";
+import {
+  CURATOR_FIXTURE_MANIFEST,
+  CURATOR_FIXTURE_ROOT,
+  fixturePython,
+} from "../fixtures/curator-package.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -50,7 +55,7 @@ if(a[0]==='bootstrap') {if(existsSync(root+'/fail-bootstrap')) {unlinkSync(root+
     { mode: 0o700 },
   );
   const python = `${root}/python`;
-  writeFileSync(python, `#!/bin/sh\nexec '${realpathSync("/opt/homebrew/bin/python3")}' "$@"\n`, {
+  writeFileSync(python, `#!/bin/sh\nexec '${fixturePython()}' "$@"\n`, {
     mode: 0o700,
   });
   const bun = `${root}/bun`;
@@ -78,10 +83,8 @@ function build(f: ReturnType<typeof fixture>) {
   return buildRelease({
     source: repository,
     destination: `${f.root}/payload`,
-    curatorPackage:
-      "/Volumes/AIMATE_WORK/Developer/CodeX/osborn-skill-catalog-curator/skills/content/osborn-vault-curator",
-    curatorManifest:
-      "/Volumes/AIMATE_WORK/Developer/CodeX/osborn-skill-catalog-curator/releases/organization__osborn/content.osborn-vault-curator/0.8.0-osborn.2.json",
+    curatorPackage: CURATOR_FIXTURE_ROOT,
+    curatorManifest: CURATOR_FIXTURE_MANIFEST,
   });
 }
 test("release is content addressed, exact, read-only and rejects changed, extra and missing files", async () => {
@@ -254,10 +257,8 @@ async function buildSource(source: string, destination: string) {
   return buildRelease({
     source,
     destination,
-    curatorPackage:
-      "/Volumes/AIMATE_WORK/Developer/CodeX/osborn-skill-catalog-curator/skills/content/osborn-vault-curator",
-    curatorManifest:
-      "/Volumes/AIMATE_WORK/Developer/CodeX/osborn-skill-catalog-curator/releases/organization__osborn/content.osborn-vault-curator/0.8.0-osborn.2.json",
+    curatorPackage: CURATOR_FIXTURE_ROOT,
+    curatorManifest: CURATOR_FIXTURE_MANIFEST,
   });
 }
 test("copied runtime works after hiding the source checkout; release excludes private and development inputs", async () => {

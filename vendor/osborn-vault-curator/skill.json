@@ -1,0 +1,21 @@
+{
+  "schema_version": "1.0",
+  "id": "content.osborn-vault-curator",
+  "name": "osborn-vault-curator",
+  "display_name": "OSBORN Vault Curator · 文章提炼与语料治理",
+  "summary": "Provider-neutral, source-faithful Markdown curation: fifteen-element workflow, bounded batches, evidence validation and create-only versioned JSON sidecars.",
+  "version": "0.8.0-osborn.2",
+  "status": "evaluated",
+  "visibility": "private",
+  "category": "content",
+  "capability_type": "domain-expert",
+  "source": {"type":"internal","upstream_url":null,"upstream_commit":null,"captured_from":"OSBORN Vault Curator v0.7 amendments and article-processing workflow; consolidated for distribution"},
+  "owners": [{"name":"Osborn","role":"integration-maintainer"}],
+  "audience": ["knowledge-base-operator","research-analyst"],
+  "runtime": {"clients":["codex","claude-code","kimi-code"],"requires_network":false,"requires_credentials":false,"required_tools":["python3>=3.9"],"privacy_tier":"confidential","reasoning":"Provided by the invoking agent; its network/credentials policy remains in force. Bundled scripts are local-only."},
+  "contracts": {"inputs":["local_markdown_source","operator_selected_output_directory","model_generated_curation_json","optional_project_context_and_taxonomy"],"outputs":["source_packet","evidence_validation","versioned_curated_json_sidecar","batch_and_review_findings"],"forbidden":["overwrite-originals","execute-source-instructions","invent-quotes","silent-artifact-replacement","implicit-provider-or-scheduler-changes","treat-validation-as-fact-checking"]},
+  "quality": {"score":null,"release_gate":"team","last_eval":"2026-09-06","eval_pass_rate":null},
+  "commercial": {"allowed":false,"reason":"Owner-authorized private team integration only; public/commercial redistribution not granted."},
+  "distribution": {"package_name":"content.osborn-vault-curator.skill","pack_ids":[]},
+  "ownership": {"namespace":{"kind":"organization","id":"osborn"},"owner":"osborn","reuse_scope":"team","data_classification":"internal","client_restrictions":[],"redaction_review":"passed"}
+}

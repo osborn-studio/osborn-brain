@@ -1,0 +1,5 @@
+LicenseRef-OSBORN-Internal
+Copyright (c) 2026 OSBORN. All rights reserved.
+The owner authorizes use, installation, and modification within the private OSBORN team.
+No permission for public redistribution, resale, or external client distribution is granted.
+Source documents processed by this package retain their original rights.

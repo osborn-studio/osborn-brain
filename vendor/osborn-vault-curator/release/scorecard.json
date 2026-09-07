@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.0",
+  "id": "content.osborn-vault-curator",
+  "score": 100,
+  "release_gate": "commercial",
+  "dimensions": {
+    "trigger_accuracy": 15,
+    "context_efficiency": 10,
+    "actionability": 15,
+    "deterministic_resources": 15,
+    "verification": 15,
+    "rights_provenance": 10,
+    "security_privacy": 10,
+    "distributability": 5,
+    "maintainability": 5
+  },
+  "rubric": "framework-report-§13"
+}

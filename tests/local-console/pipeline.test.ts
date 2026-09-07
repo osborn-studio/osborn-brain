@@ -4,7 +4,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -29,6 +28,11 @@ import type {
 import { ArticleReader } from "../../src/local-console/reader.ts";
 import { SEMANTIC_DIMENSIONS } from "../../src/local-console/scoring.ts";
 import { LocalConsoleStore, STAGES } from "../../src/local-console/store.ts";
+import {
+  CURATOR_FIXTURE_MANIFEST,
+  CURATOR_FIXTURE_ROOT,
+  fixturePython,
+} from "../fixtures/curator-package.ts";
 
 function required<T>(value: T | null | undefined): T {
   if (value === undefined || value === null) throw new Error("missing_fixture");
@@ -157,11 +161,9 @@ async function fixture(exporter: "success" | "fail" | "disabled" = "success") {
     sourceRoots: [path.dirname(locator)],
   });
   const curator = new CuratorRuntime({
-    pythonPath: realpathSync("/opt/homebrew/bin/python3"),
-    packageRoot:
-      "/Volumes/AIMATE_WORK/Developer/CodeX/osborn-skill-catalog-curator/skills/content/osborn-vault-curator",
-    releaseManifest:
-      "/Volumes/AIMATE_WORK/Developer/CodeX/osborn-skill-catalog-curator/releases/organization__osborn/content.osborn-vault-curator/0.8.0-osborn.2.json",
+    pythonPath: fixturePython(),
+    packageRoot: CURATOR_FIXTURE_ROOT,
+    releaseManifest: CURATOR_FIXTURE_MANIFEST,
     workRoot: path.join(root, "work"),
     artifactRoot: path.join(root, "artifacts"),
     snapshotRoot: storeOptions.snapshots,

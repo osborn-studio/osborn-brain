@@ -56,5 +56,31 @@
     "Owner reading, judgment, WikiRevision and two real retrieval questions",
     "Public-cloud deployment"
   ],
-  "hosted_ci": "will run after source push; see GitHub Actions for the exact commit result"
+  "hosted_ci": {
+    "initial_run": "https://github.com/osborn-studio/osborn-brain/actions/runs/34141948357",
+    "initial_result": "failure: 390 pass, 69 fail; missing machine-specific dependencies and home isolation",
+    "after_repair": "Pending independent rerun on the next pushed commit; exact result remains in GitHub Actions"
+  },
+  "portability_fix": {
+    "tested_tree": "1b1f4c31a7b4e2ab80533f9903d7845758f2ad14",
+    "loop_id": "loop_a8a1a83f-2052-43e9-9db0-664e7acb3654",
+    "outcome": "success",
+    "full_tests": {
+      "passed": 459,
+      "failed": 0,
+      "assertions": 4334,
+      "files": 69
+    },
+    "focused_tests": {
+      "passed": 14,
+      "failed": 0
+    },
+    "verification_log_sha256": "5e15fca92ee02320be10604d328f95f0692974f372fd65f1a3c9c4477b3b4337",
+    "gitleaks_unresolved_findings": 0,
+    "changes": [
+      "Vendor exact licensed Curator package and manifest",
+      "Resolve test Python using PATH then realpath",
+      "Keep GBrain test state outside user home"
+    ]
+  }
 }
