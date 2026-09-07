@@ -159,7 +159,8 @@ test("fixture install checks copied runtime, repairs generated files, preserves 
   expect(readFileSync(plist, "utf8")).toBe(originalPlist);
   expect(readFileSync(configPath, "utf8")).toBe(config);
   expect(lstatSync(`${f.base}/data/brain.sqlite`).mtimeMs).toBe(dataTime);
-  renameSync(release.root, `${release.root}-hidden`);
+  renameFrozenDirectory(release.root, `${release.root}-hidden`);
+  expect(existsSync(release.root)).toBe(false);
   const check = Bun.spawnSync([launcher, "check"], { cwd: f.root, env: { PATH: "/nonexistent" } });
   expect(check.exitCode).toBe(0);
   expect(JSON.parse(check.stdout.toString()).composition).toBe("verified");
