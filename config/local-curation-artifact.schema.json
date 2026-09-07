@@ -1,0 +1,640 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/local-curation-artifact-v1.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "artifact_id",
+    "canonical_id",
+    "version_id",
+    "raw_sha256",
+    "byte_length",
+    "curator_source",
+    "package",
+    "provider_envelope",
+    "provider_envelope_hash",
+    "curator_result",
+    "quote_mappings",
+    "source_completeness",
+    "processing_coverage",
+    "semantic_support",
+    "character_offset_unit",
+    "limitations"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "artifact_id": {
+      "type": "string",
+      "pattern": "^art_[a-f0-9]{64}$"
+    },
+    "canonical_id": {
+      "type": "string",
+      "pattern": "^cnt_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "version_id": {
+      "type": "string",
+      "pattern": "^ver_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "raw_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "byte_length": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "curator_source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_id", "content_hash", "filename"],
+      "properties": {
+        "source_id": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "content_hash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "filename": {
+          "type": "string",
+          "pattern": "\\S"
+        }
+      }
+    },
+    "package": {
+      "const": {
+        "skill_id": "content.osborn-vault-curator",
+        "version": "0.8.0-osborn.2",
+        "release_id": "organization__osborn/content.osborn-vault-curator@0.8.0-osborn.2",
+        "release_digest": "sha256:83374a75e917cb4635b273d42f2cb146437b311e58035e268828578aca0efbe4",
+        "source_commit": "c815d6e2c5e1a2e0c366da54a91223ce5084b388",
+        "curator_sha256": "8a5b6c5574e81386055c6103dbbb49466325075a531d904417b2754b4c3e0a39",
+        "release_manifest_sha256": "be93a4d7d7e668a6f1d9e38a2f4ec9b068b152c27750c264204c365aacfbe713",
+        "files": {
+          "CHANGELOG.md": "dea8ba30efae21b69be1113b66bca26f3e8e5e1f847e5db53e2377d26c72aa37",
+          "LICENSE.txt": "b703c64fb5b60ade1023f4b28a7a161339174088db3a40f11bff74e365ea6a3e",
+          "SKILL.md": "b4179160fb632144451e719365c6de74220eac77ad7517a3c6fb48ba95688f56",
+          "evals/evals.json": "e34d6fa88813e3a971bf63da8227eaea3b602ef42c9b5649501db0295942c8ae",
+          "references/evaluation.md": "fff84c211197ef6aa42137031b14795dc3bbc6b715eb639504dac242f717ac5e",
+          "references/providers.md": "8f9bcfab4f70043b9dee0b3460b22a0f31ba9cacda846d3170ad0f7670fc20f3",
+          "references/workflow.md": "cc372205b888d3ef460d466500d2d2c9ba3bbb8a7e8a6508db1bff7abcf64c37",
+          "release/provenance.md": "f2b48f24a6d1e0fc62e72a685767da7713592bf6682fd9d9d3d8ba42e529925e",
+          "release/scorecard.json": "01e61fdc03d8663938f35c84840393b92d3aefb89901dbf092fc90ebca3399ed",
+          "release/security-review.md": "2b518538149650fb84be882770cf974ec3d1d0e4501b477e6b1eb7c04c8c421c",
+          "release/validation.json": "03af689f8a85447ebab5259bede27d7b458e09618156a7bb446248f1a4277df7",
+          "scripts/curator.py": "8a5b6c5574e81386055c6103dbbb49466325075a531d904417b2754b4c3e0a39",
+          "skill.json": "273c7b1f6be65c058911445b2c93031628cdd5d25459615e301ea1a8fcc660aa",
+          "tests/test_curator.py": "3bc01c32da7631892a7e3c0dfc906097b20ae45fe1c3b11ff0068f23d9618ff0"
+        }
+      }
+    },
+    "provider_envelope": {
+      "title": "OSBORN Local Provider Envelope v1",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "operation",
+        "run_id",
+        "trace_id",
+        "input_hash",
+        "provider",
+        "requested_model",
+        "actual_models",
+        "started_at",
+        "finished_at",
+        "status",
+        "output",
+        "usage",
+        "cost_usd",
+        "cost_basis",
+        "error_class",
+        "raw_receipt_hash"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "operation": {
+          "enum": ["score", "curate", "synthesize"]
+        },
+        "run_id": {
+          "type": "string",
+          "pattern": "^run_[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+        },
+        "trace_id": {
+          "type": "string",
+          "pattern": "^trc_[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+        },
+        "input_hash": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "provider": {
+          "const": "claude-cli"
+        },
+        "requested_model": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
+        },
+        "actual_models": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
+          }
+        },
+        "started_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "finished_at": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+        },
+        "status": {
+          "enum": ["succeeded", "failed", "blocked", "outcome_unknown"]
+        },
+        "output": {
+          "$ref": "#/definitions/curator"
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "minProperties": 1,
+              "properties": {
+                "input_tokens": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "output_tokens": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "cache_creation_input_tokens": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "cache_read_input_tokens": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          ]
+        },
+        "cost_usd": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "cost_basis": {
+          "enum": ["reported", "unknown"]
+        },
+        "error_class": {
+          "enum": [
+            null,
+            "auth_required",
+            "quota_exceeded",
+            "policy_denied",
+            "input_too_large",
+            "timeout",
+            "invalid_json",
+            "invalid_schema",
+            "evidence_mismatch",
+            "source_changed",
+            "output_conflict",
+            "dependency_unavailable",
+            "unknown_outcome"
+          ]
+        },
+        "raw_receipt_hash": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "succeeded"
+              }
+            },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "output": {
+                "type": "object"
+              },
+              "error_class": {
+                "type": "null"
+              },
+              "raw_receipt_hash": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "output": {
+                "type": "null"
+              },
+              "error_class": {
+                "enum": [
+                  "auth_required",
+                  "quota_exceeded",
+                  "policy_denied",
+                  "input_too_large",
+                  "timeout",
+                  "invalid_json",
+                  "invalid_schema",
+                  "evidence_mismatch",
+                  "source_changed",
+                  "output_conflict",
+                  "dependency_unavailable",
+                  "unknown_outcome"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "cost_basis": {
+                "const": "reported"
+              }
+            },
+            "required": ["cost_basis"]
+          },
+          "then": {
+            "properties": {
+              "cost_usd": {
+                "type": "number"
+              },
+              "raw_receipt_hash": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "cost_usd": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "outcome_unknown"
+              }
+            },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "error_class": {
+                "enum": ["timeout", "unknown_outcome"]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "blocked"
+              }
+            },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": {
+              "error_class": {
+                "enum": ["policy_denied", "input_too_large", "dependency_unavailable"]
+              },
+              "raw_receipt_hash": {
+                "type": "null"
+              },
+              "cost_basis": {
+                "const": "unknown"
+              },
+              "usage": {
+                "type": "null"
+              },
+              "actual_models": {
+                "const": ["unknown"]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "provider_envelope_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "curator_result": {
+      "$ref": "#/definitions/curator"
+    },
+    "quote_mappings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["claim_index", "version_id", "quote_hash", "quote_status", "locations"],
+        "properties": {
+          "claim_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "version_id": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "quote_hash": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "quote_status": {
+            "enum": ["located", "ambiguous", "missing"]
+          },
+          "locations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "character_start",
+                "character_end",
+                "byte_start",
+                "byte_end",
+                "line_start",
+                "line_end"
+              ],
+              "properties": {
+                "character_start": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "character_end": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "byte_start": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "byte_end": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "line_start": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "line_end": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "source_completeness": {
+      "enum": ["complete", "partial", "unknown"]
+    },
+    "processing_coverage": {
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        {
+          "const": "unknown"
+        }
+      ]
+    },
+    "semantic_support": {
+      "const": "unchecked"
+    },
+    "character_offset_unit": {
+      "const": "unicode_code_point"
+    },
+    "limitations": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      }
+    }
+  },
+  "definitions": {
+    "curator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "skill_version",
+        "source",
+        "provider",
+        "model",
+        "kind",
+        "summary",
+        "relevance",
+        "claims",
+        "topics",
+        "projects",
+        "entities",
+        "concept_candidates",
+        "next_actions",
+        "related_notes",
+        "review_queue"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "skill_version": {
+          "const": "0.8.0-osborn.2"
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["source_id", "content_hash", "filename"],
+          "properties": {
+            "source_id": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "content_hash": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "filename": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          }
+        },
+        "provider": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "model": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "kind": {
+          "enum": ["article", "personal_note", "project", "transcript", "research", "other"]
+        },
+        "summary": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "relevance": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "claims": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["claim", "quote", "epistemic_type"],
+            "properties": {
+              "claim": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "quote": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "epistemic_type": {
+                "enum": ["source_claim", "interpretation", "implication"]
+              }
+            }
+          }
+        },
+        "topics": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "projects": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "entities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "concept_candidates": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "next_actions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "related_notes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "review_queue": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "claims": {
+                "maxItems": 0,
+                "type": "array"
+              }
+            },
+            "required": ["claims"]
+          },
+          "then": {
+            "properties": {
+              "review_queue": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

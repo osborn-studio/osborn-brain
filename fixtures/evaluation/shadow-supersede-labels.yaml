@@ -1,0 +1,68 @@
+schema_version: osborn-shadow-supersede-v1
+thresholds:
+  minimum_labeled_candidates: 50
+  minimum_overall_precision: 0.85
+  minimum_high_risk_precision: 0.95
+  minimum_high_risk_predicted_positive: 10
+  maximum_queue_additions_per_week: 3
+candidates:
+  - {candidate_id: shd_01_01, week: 2026-W01, risk: high, predicate: identity.owner, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 2}
+  - {candidate_id: shd_01_02, week: 2026-W01, risk: high, predicate: project.scope, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 2}
+  - {candidate_id: shd_01_03, week: 2026-W01, risk: normal, predicate: thesis.status, prediction: supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_01_04, week: 2026-W01, risk: high, predicate: identity.owner, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_01_05, week: 2026-W01, risk: normal, predicate: project.scope, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_01_06, week: 2026-W01, risk: normal, predicate: thesis.status, prediction: no_supersede, label: supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_02_01, week: 2026-W02, risk: high, predicate: identity.owner, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 2}
+  - {candidate_id: shd_02_02, week: 2026-W02, risk: high, predicate: project.scope, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 2}
+  - {candidate_id: shd_02_03, week: 2026-W02, risk: normal, predicate: thesis.status, prediction: supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_02_04, week: 2026-W02, risk: high, predicate: identity.owner, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_02_05, week: 2026-W02, risk: normal, predicate: project.scope, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_02_06, week: 2026-W02, risk: normal, predicate: thesis.status, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_03_01, week: 2026-W03, risk: high, predicate: identity.owner, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 2}
+  - {candidate_id: shd_03_02, week: 2026-W03, risk: high, predicate: project.scope, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 2}
+  - {candidate_id: shd_03_03, week: 2026-W03, risk: normal, predicate: thesis.status, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_03_04, week: 2026-W03, risk: high, predicate: identity.owner, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_03_05, week: 2026-W03, risk: normal, predicate: project.scope, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_03_06, week: 2026-W03, risk: normal, predicate: thesis.status, prediction: no_supersede, label: supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_04_01, week: 2026-W04, risk: high, predicate: identity.owner, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 2}
+  - {candidate_id: shd_04_02, week: 2026-W04, risk: high, predicate: project.scope, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 2}
+  - {candidate_id: shd_04_03, week: 2026-W04, risk: normal, predicate: thesis.status, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_04_04, week: 2026-W04, risk: high, predicate: identity.owner, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_04_05, week: 2026-W04, risk: normal, predicate: project.scope, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_04_06, week: 2026-W04, risk: normal, predicate: thesis.status, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_05_01, week: 2026-W05, risk: high, predicate: identity.owner, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 2}
+  - {candidate_id: shd_05_02, week: 2026-W05, risk: high, predicate: project.scope, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 2}
+  - {candidate_id: shd_05_03, week: 2026-W05, risk: normal, predicate: thesis.status, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_05_04, week: 2026-W05, risk: high, predicate: identity.owner, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_05_05, week: 2026-W05, risk: normal, predicate: project.scope, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_05_06, week: 2026-W05, risk: normal, predicate: thesis.status, prediction: no_supersede, label: supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_06_01, week: 2026-W06, risk: high, predicate: identity.owner, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 2}
+  - {candidate_id: shd_06_02, week: 2026-W06, risk: high, predicate: project.scope, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 2}
+  - {candidate_id: shd_06_03, week: 2026-W06, risk: normal, predicate: thesis.status, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_06_04, week: 2026-W06, risk: high, predicate: identity.owner, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_06_05, week: 2026-W06, risk: normal, predicate: project.scope, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_06_06, week: 2026-W06, risk: normal, predicate: thesis.status, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_07_01, week: 2026-W07, risk: high, predicate: identity.owner, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 2}
+  - {candidate_id: shd_07_02, week: 2026-W07, risk: high, predicate: project.scope, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 2}
+  - {candidate_id: shd_07_03, week: 2026-W07, risk: normal, predicate: thesis.status, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_07_04, week: 2026-W07, risk: high, predicate: identity.owner, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_07_05, week: 2026-W07, risk: normal, predicate: project.scope, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_07_06, week: 2026-W07, risk: normal, predicate: thesis.status, prediction: no_supersede, label: supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_08_01, week: 2026-W08, risk: high, predicate: identity.owner, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 2}
+  - {candidate_id: shd_08_02, week: 2026-W08, risk: high, predicate: project.scope, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 2}
+  - {candidate_id: shd_08_03, week: 2026-W08, risk: normal, predicate: thesis.status, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_08_04, week: 2026-W08, risk: high, predicate: identity.owner, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_08_05, week: 2026-W08, risk: normal, predicate: project.scope, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_08_06, week: 2026-W08, risk: normal, predicate: thesis.status, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_09_01, week: 2026-W09, risk: high, predicate: identity.owner, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 2}
+  - {candidate_id: shd_09_02, week: 2026-W09, risk: high, predicate: project.scope, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 2}
+  - {candidate_id: shd_09_03, week: 2026-W09, risk: normal, predicate: thesis.status, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_09_04, week: 2026-W09, risk: high, predicate: identity.owner, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_09_05, week: 2026-W09, risk: normal, predicate: project.scope, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_09_06, week: 2026-W09, risk: normal, predicate: thesis.status, prediction: no_supersede, label: supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_10_01, week: 2026-W10, risk: high, predicate: identity.owner, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 2}
+  - {candidate_id: shd_10_02, week: 2026-W10, risk: high, predicate: project.scope, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 2}
+  - {candidate_id: shd_10_03, week: 2026-W10, risk: normal, predicate: thesis.status, prediction: supersede, label: supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_10_04, week: 2026-W10, risk: high, predicate: identity.owner, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_10_05, week: 2026-W10, risk: normal, predicate: project.scope, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}
+  - {candidate_id: shd_10_06, week: 2026-W10, risk: normal, predicate: thesis.status, prediction: no_supersede, label: no_supersede, label_source: synthetic, evidence_count: 1}

@@ -1,0 +1,135 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OSBORN local runtime v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "service", "runtime_root", "source_roots", "dependencies"],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "uid", "port"],
+      "properties": {
+        "label": {
+          "const": "com.osborn.brain-local"
+        },
+        "uid": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "port": {
+          "const": 43127
+        }
+      }
+    },
+    "runtime_root": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 4096,
+      "pattern": "^/"
+    },
+    "source_roots": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 2,
+        "maxLength": 4096,
+        "pattern": "^/"
+      }
+    },
+    "independent_backup_root": {
+      "type": "string",
+      "minLength": 2,
+      "maxLength": 4096,
+      "pattern": "^/"
+    },
+    "dependencies": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bun", "claude", "python", "curator"],
+      "properties": {
+        "bun": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "version"],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 4096,
+              "pattern": "^/"
+            },
+            "version": {
+              "const": "1.3.13"
+            }
+          }
+        },
+        "claude": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "version"],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 4096,
+              "pattern": "^/"
+            },
+            "version": {
+              "type": "string",
+              "pattern": "^\\d+\\.\\d+\\.\\d+$"
+            }
+          }
+        },
+        "python": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["path", "version"],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 4096,
+              "pattern": "^/"
+            },
+            "version": {
+              "type": "string",
+              "pattern": "^\\d+\\.\\d+\\.\\d+$"
+            }
+          }
+        },
+        "curator": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["package_root", "release_manifest", "version", "release_digest"],
+          "properties": {
+            "package_root": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 4096,
+              "pattern": "^/"
+            },
+            "release_manifest": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 4096,
+              "pattern": "^/"
+            },
+            "version": {
+              "const": "0.8.0-osborn.2"
+            },
+            "release_digest": {
+              "const": "sha256:83374a75e917cb4635b273d42f2cb146437b311e58035e268828578aca0efbe4"
+            }
+          }
+        }
+      }
+    }
+  }
+}

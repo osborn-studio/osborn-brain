@@ -1,0 +1,665 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/local-semantic-score-v1.json",
+  "title": "OSBORN strict semantic reading judgment",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["dimensions", "conclusion"],
+  "properties": {
+    "dimensions": {
+      "type": "array",
+      "minItems": 8,
+      "maxItems": 8,
+      "items": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "value", "reason", "scope"],
+          "properties": {
+            "id": {
+              "const": "relevance"
+            },
+            "value": {
+              "enum": [0, 1, 2, 3, null]
+            },
+            "reason": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "evidence_quote": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "metadata_basis": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "scope": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind"],
+                  "properties": {
+                    "kind": {
+                      "enum": ["source", "metadata"]
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind", "check_id"],
+                  "properties": {
+                    "kind": {
+                      "const": "external_check"
+                    },
+                    "check_id": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "anyOf": [
+            {
+              "required": ["evidence_quote"],
+              "properties": {
+                "evidence_quote": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              }
+            },
+            {
+              "required": ["metadata_basis"],
+              "properties": {
+                "metadata_basis": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "value", "reason", "scope"],
+          "properties": {
+            "id": {
+              "const": "verifiability"
+            },
+            "value": {
+              "enum": [0, 1, 2, 3, null]
+            },
+            "reason": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "evidence_quote": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "metadata_basis": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "scope": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind"],
+                  "properties": {
+                    "kind": {
+                      "enum": ["source", "metadata"]
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind", "check_id"],
+                  "properties": {
+                    "kind": {
+                      "const": "external_check"
+                    },
+                    "check_id": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "anyOf": [
+            {
+              "required": ["evidence_quote"],
+              "properties": {
+                "evidence_quote": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              }
+            },
+            {
+              "required": ["metadata_basis"],
+              "properties": {
+                "metadata_basis": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              }
+            }
+          ],
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "value": {
+                    "type": "integer"
+                  }
+                },
+                "required": ["value"]
+              },
+              "then": {
+                "properties": {
+                  "scope": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind", "check_id"],
+                    "properties": {
+                      "kind": {
+                        "const": "external_check"
+                      },
+                      "check_id": {
+                        "type": "string",
+                        "pattern": "\\S"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "value", "reason", "scope"],
+          "properties": {
+            "id": {
+              "const": "novelty"
+            },
+            "value": {
+              "enum": [0, 1, 2, 3, null]
+            },
+            "reason": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "evidence_quote": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "metadata_basis": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "scope": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind"],
+                  "properties": {
+                    "kind": {
+                      "enum": ["source", "metadata"]
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind", "check_id"],
+                  "properties": {
+                    "kind": {
+                      "const": "external_check"
+                    },
+                    "check_id": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "anyOf": [
+            {
+              "required": ["evidence_quote"],
+              "properties": {
+                "evidence_quote": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              }
+            },
+            {
+              "required": ["metadata_basis"],
+              "properties": {
+                "metadata_basis": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "value", "reason", "scope"],
+          "properties": {
+            "id": {
+              "const": "freshness"
+            },
+            "value": {
+              "enum": [0, 1, 2, 3, null]
+            },
+            "reason": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "evidence_quote": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "metadata_basis": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "scope": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind"],
+                  "properties": {
+                    "kind": {
+                      "enum": ["source", "metadata"]
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind", "check_id"],
+                  "properties": {
+                    "kind": {
+                      "const": "external_check"
+                    },
+                    "check_id": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "anyOf": [
+            {
+              "required": ["evidence_quote"],
+              "properties": {
+                "evidence_quote": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              }
+            },
+            {
+              "required": ["metadata_basis"],
+              "properties": {
+                "metadata_basis": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "value", "reason", "scope"],
+          "properties": {
+            "id": {
+              "const": "explanatory_depth"
+            },
+            "value": {
+              "enum": [0, 1, 2, 3, null]
+            },
+            "reason": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "evidence_quote": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "metadata_basis": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "scope": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind"],
+                  "properties": {
+                    "kind": {
+                      "enum": ["source", "metadata"]
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind", "check_id"],
+                  "properties": {
+                    "kind": {
+                      "const": "external_check"
+                    },
+                    "check_id": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "anyOf": [
+            {
+              "required": ["evidence_quote"],
+              "properties": {
+                "evidence_quote": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              }
+            },
+            {
+              "required": ["metadata_basis"],
+              "properties": {
+                "metadata_basis": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "value", "reason", "scope"],
+          "properties": {
+            "id": {
+              "const": "actionability"
+            },
+            "value": {
+              "enum": [0, 1, 2, 3, null]
+            },
+            "reason": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "evidence_quote": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "metadata_basis": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "scope": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind"],
+                  "properties": {
+                    "kind": {
+                      "enum": ["source", "metadata"]
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind", "check_id"],
+                  "properties": {
+                    "kind": {
+                      "const": "external_check"
+                    },
+                    "check_id": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "anyOf": [
+            {
+              "required": ["evidence_quote"],
+              "properties": {
+                "evidence_quote": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              }
+            },
+            {
+              "required": ["metadata_basis"],
+              "properties": {
+                "metadata_basis": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "value", "reason", "scope"],
+          "properties": {
+            "id": {
+              "const": "corroboration"
+            },
+            "value": {
+              "enum": [0, 1, 2, 3, null]
+            },
+            "reason": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "evidence_quote": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "metadata_basis": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "scope": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind"],
+                  "properties": {
+                    "kind": {
+                      "enum": ["source", "metadata"]
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind", "check_id"],
+                  "properties": {
+                    "kind": {
+                      "const": "external_check"
+                    },
+                    "check_id": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "anyOf": [
+            {
+              "required": ["evidence_quote"],
+              "properties": {
+                "evidence_quote": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              }
+            },
+            {
+              "required": ["metadata_basis"],
+              "properties": {
+                "metadata_basis": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              }
+            }
+          ],
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "value": {
+                    "type": "integer"
+                  }
+                },
+                "required": ["value"]
+              },
+              "then": {
+                "properties": {
+                  "scope": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["kind", "check_id"],
+                    "properties": {
+                      "kind": {
+                        "const": "external_check"
+                      },
+                      "check_id": {
+                        "type": "string",
+                        "pattern": "\\S"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "value", "reason", "scope"],
+          "properties": {
+            "id": {
+              "const": "attention_return"
+            },
+            "value": {
+              "enum": [0, 1, 2, 3, null]
+            },
+            "reason": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "evidence_quote": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "metadata_basis": {
+              "type": "string",
+              "pattern": "\\S"
+            },
+            "scope": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind"],
+                  "properties": {
+                    "kind": {
+                      "enum": ["source", "metadata"]
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["kind", "check_id"],
+                  "properties": {
+                    "kind": {
+                      "const": "external_check"
+                    },
+                    "check_id": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "anyOf": [
+            {
+              "required": ["evidence_quote"],
+              "properties": {
+                "evidence_quote": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              }
+            },
+            {
+              "required": ["metadata_basis"],
+              "properties": {
+                "metadata_basis": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "additionalItems": false
+    },
+    "conclusion": {
+      "enum": ["read", "defer", "investigate", "unknown"]
+    }
+  }
+}

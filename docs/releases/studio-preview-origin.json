@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "snapshot_source_commit": "ec2a11ac0310b3aa8cc547cda8a6b226b63d70ae",
+  "snapshot_source_branch": "codex/brain-local-console",
+  "source_history_uploaded": false,
+  "excluded_paths": ["config/real-today-candidates-2026-07-19.json"],
+  "redacted_paths": ["000_System/Batch_Plans/2026-07-19-C09-real-candidates.md", "AGENTS.md"],
+  "changes": [
+    "Explicit --batch CLI and regression tests",
+    "Development-preview README, status, provenance and next-step documentation",
+    "Pinned source-verification CI",
+    "Exact reviewed Gitleaks fingerprints",
+    "Ignore private runtime and task artifacts"
+  ],
+  "installed_runtime_changed": false
+}

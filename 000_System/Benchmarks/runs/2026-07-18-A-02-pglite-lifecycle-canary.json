@@ -1,0 +1,273 @@
+{
+  "schema_version": 1,
+  "status": "pass_with_gaps",
+  "engine": "pglite",
+  "upstream": {
+    "repository": "https://github.com/garrytan/gbrain",
+    "commit": "f72de97943eb9dc1292a80f85d19db7e311855dc",
+    "version": "0.42.62.0"
+  },
+  "isolation": {
+    "gbrain_home": "/tmp/osborn-brain-pglite-canary-<random>",
+    "effective_config_dir": "/tmp/osborn-brain-pglite-canary-<random>/.gbrain",
+    "search_mode": "conservative",
+    "cloud_model_keys": "cleared",
+    "database_urls": "cleared",
+    "fixture_count": 3,
+    "cleanup": "verified"
+  },
+  "assertions": {
+    "every_step_had_hard_timeout": true,
+    "query_exited_without_timeout": true,
+    "deleted_page_hidden_before_rebuild": true,
+    "deleted_source_page_returns_after_rebuild": true,
+    "native_page_rename_available": false,
+    "timeline_database_event_survived_rebuild": false,
+    "global_config_unchanged": true,
+    "dirty_global_fork_unchanged": true
+  },
+  "doctor": {
+    "exit_code": 0,
+    "status": "warnings",
+    "health_score": 55,
+    "brain_checks_score": 80,
+    "core_checks": {
+      "connection": "ok",
+      "pgvector": "ok",
+      "rls": "ok",
+      "schema_version": "ok",
+      "integrity": "ok",
+      "jsonb_integrity": "ok",
+      "frontmatter_integrity": "ok",
+      "source_routing_health": "ok"
+    },
+    "expected_keyless_warnings": [
+      "embeddings",
+      "embedding_column_registry",
+      "ze_embedding_health",
+      "embedding_width_consistency",
+      "embed_staleness"
+    ],
+    "optional_feature_warnings": [
+      "retrieval_reflex_health",
+      "brain_score",
+      "takes_count",
+      "pack_upgrade_available"
+    ]
+  },
+  "steps": [
+    {
+      "name": "git_init",
+      "timeout_ms": 60000,
+      "duration_ms": 17,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "git_identity_email",
+      "timeout_ms": 60000,
+      "duration_ms": 7,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "git_identity_name",
+      "timeout_ms": 60000,
+      "duration_ms": 6,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "git_add",
+      "timeout_ms": 60000,
+      "duration_ms": 8,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "git_commit",
+      "timeout_ms": 60000,
+      "duration_ms": 12,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "upstream_commit",
+      "timeout_ms": 60000,
+      "duration_ms": 8,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "version",
+      "timeout_ms": 60000,
+      "duration_ms": 419,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "init",
+      "timeout_ms": 120000,
+      "duration_ms": 1735,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "search_mode",
+      "timeout_ms": 60000,
+      "duration_ms": 537,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "import_three_notes",
+      "timeout_ms": 120000,
+      "duration_ms": 604,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "put_page",
+      "timeout_ms": 60000,
+      "duration_ms": 594,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "search",
+      "timeout_ms": 15000,
+      "duration_ms": 580,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "query",
+      "timeout_ms": 15000,
+      "duration_ms": 570,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "timeline_add",
+      "timeout_ms": 60000,
+      "duration_ms": 540,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "timeline_read",
+      "timeout_ms": 60000,
+      "duration_ms": 539,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "rename_put_compatibility",
+      "timeout_ms": 60000,
+      "duration_ms": 600,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "rename_delete_old_slug",
+      "timeout_ms": 60000,
+      "duration_ms": 547,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "rename_search",
+      "timeout_ms": 15000,
+      "duration_ms": 577,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "delete_beta",
+      "timeout_ms": 60000,
+      "duration_ms": 558,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "get_deleted_beta",
+      "timeout_ms": 15000,
+      "duration_ms": 547,
+      "exit_code": 1,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "search_deleted_beta",
+      "timeout_ms": 15000,
+      "duration_ms": 571,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "rebuild_empty_projection",
+      "timeout_ms": 120000,
+      "duration_ms": 1668,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "reimport_after_rebuild",
+      "timeout_ms": 120000,
+      "duration_ms": 620,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "search_beta_after_rebuild",
+      "timeout_ms": 15000,
+      "duration_ms": 574,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "timeline_after_rebuild",
+      "timeout_ms": 15000,
+      "duration_ms": 552,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    },
+    {
+      "name": "doctor",
+      "timeout_ms": 120000,
+      "duration_ms": 730,
+      "exit_code": 0,
+      "timed_out": false,
+      "passed": true
+    }
+  ],
+  "gaps": [
+    "No native page rename operation is exposed; compatibility requires put-new plus soft-delete-old.",
+    "A DB-only soft delete is not durable across rebuild when the source Markdown still exists.",
+    "A DB-only timeline event does not survive an empty-projection rebuild unless materialized to source."
+  ]
+}

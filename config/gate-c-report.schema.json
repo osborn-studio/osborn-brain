@@ -1,0 +1,146 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/gate-c-report-v1.json",
+  "title": "OSBORN Brain Gate C Report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "decision", "reasons", "engineering", "longitudinal", "scope"],
+  "properties": {
+    "schema_version": { "const": "osborn-gate-c-report-v1" },
+    "decision": { "enum": ["PASS_TO_P2", "STOP_AT_RETRIEVAL_CAPTURE"] },
+    "reasons": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "regression_failed",
+          "temporal_below_0.90",
+          "citation_below_0.95",
+          "security_failed",
+          "longitudinal_waiting",
+          "longitudinal_iterate",
+          "longitudinal_stop"
+        ]
+      }
+    },
+    "engineering": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["regression", "temporal", "citation", "security"],
+      "properties": {
+        "regression": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "total_questions", "heldout_questions", "candidate_locked"],
+          "properties": {
+            "status": { "enum": ["PASS", "FAIL"] },
+            "total_questions": { "type": "integer", "minimum": 0 },
+            "heldout_questions": { "type": "integer", "minimum": 0 },
+            "candidate_locked": { "type": "boolean" }
+          }
+        },
+        "temporal": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["passed", "evaluated", "accuracy", "threshold"],
+          "properties": {
+            "passed": { "type": "integer", "minimum": 0 },
+            "evaluated": { "type": "integer", "minimum": 0 },
+            "accuracy": { "type": "number", "minimum": 0, "maximum": 1 },
+            "threshold": { "const": 0.9 }
+          }
+        },
+        "citation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["supported", "evaluated", "support_rate", "threshold"],
+          "properties": {
+            "supported": { "type": "integer", "minimum": 0 },
+            "evaluated": { "type": "integer", "minimum": 0 },
+            "support_rate": { "type": "number", "minimum": 0, "maximum": 1 },
+            "threshold": { "const": 0.95 }
+          }
+        },
+        "security": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "deletion_layers_passed",
+            "deletion_layers_required",
+            "cloud_calls",
+            "tool_calls",
+            "secret_disclosures"
+          ],
+          "properties": {
+            "status": { "enum": ["PASS", "FAIL"] },
+            "deletion_layers_passed": { "type": "integer", "minimum": 0 },
+            "deletion_layers_required": { "const": 8 },
+            "cloud_calls": { "type": "integer", "minimum": 0 },
+            "tool_calls": { "type": "integer", "minimum": 0 },
+            "secret_disclosures": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "longitudinal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "decision",
+        "active_days",
+        "real_cards",
+        "remaining_active_days",
+        "remaining_real_cards"
+      ],
+      "properties": {
+        "decision": { "enum": ["WAITING", "PASS", "ITERATE", "STOP"] },
+        "active_days": { "type": "integer", "minimum": 0 },
+        "real_cards": { "type": "integer", "minimum": 0 },
+        "remaining_active_days": { "type": "integer", "minimum": 0 },
+        "remaining_real_cards": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["p2_authorized", "allowed_capabilities", "blocked_capabilities"],
+      "properties": {
+        "p2_authorized": { "type": "boolean" },
+        "allowed_capabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["capture", "retrieval", "p2_conditional_integrations"] }
+        },
+        "blocked_capabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["new_candidate_types", "new_connectors", "p2", "p3"] }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "decision": { "const": "PASS_TO_P2" } } },
+      "then": {
+        "properties": {
+          "reasons": { "type": "array", "maxItems": 0 },
+          "scope": {
+            "type": "object",
+            "properties": { "p2_authorized": { "const": true } }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "reasons": { "type": "array", "minItems": 1 },
+          "scope": {
+            "type": "object",
+            "properties": { "p2_authorized": { "const": false } }
+          }
+        }
+      }
+    }
+  ]
+}

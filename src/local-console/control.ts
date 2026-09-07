@@ -1,0 +1,257 @@
+import { hashBytes } from "../capture/local-source.ts";
+import type { FixedBackupControl } from "./backup-control.ts";
+import type { ArticlePipeline, PipelineInput } from "./pipeline.ts";
+import type { ArticleReader } from "./reader.ts";
+import {
+  boundedText,
+  controlId,
+  exactKeys,
+  type LocalConsoleStore,
+  type OwnerJudgmentInput,
+  type WikiRevisionInput,
+} from "./store.ts";
+
+export interface BatchInput {
+  version_ids: string[];
+  question: string;
+  revision: string;
+  policy: { sensitivity: "public"; provider_policy: "cloud_allowed" };
+}
+export interface ControlOptions {
+  store: LocalConsoleStore;
+  pipeline: ArticlePipeline | ((input: PipelineInput) => ArticlePipeline);
+  reader: ArticleReader;
+  backupControl?: FixedBackupControl;
+}
+interface Work {
+  input: PipelineInput;
+  batchId: string;
+  onlyJobId?: string;
+}
+
+/** One process-owned sequential queue. No HTTP request/signal owns the worker lifetime. */
+export class ConsoleControl {
+  readonly #options: ControlOptions;
+  readonly #queue: Work[] = [];
+  #working: Promise<void> | null = null;
+  #current: Work | null = null;
+  #draining = false;
+  #lastError: "dependency_unavailable" | null = null;
+  constructor(options: ControlOptions) {
+    this.#options = { ...options };
+  }
+
+  #pipeline(input: PipelineInput): ArticlePipeline {
+    const pipeline = this.#options.pipeline;
+    return typeof pipeline === "function" ? pipeline(input) : pipeline;
+  }
+  batch(input: BatchInput) {
+    if (this.#draining) throw new Error("control_busy");
+    exactKeys(input, ["version_ids", "question", "revision", "policy"]);
+    exactKeys(input.policy, ["sensitivity", "provider_policy"]);
+    if (input.policy.sensitivity !== "public" || input.policy.provider_policy !== "cloud_allowed")
+      throw new Error("invalid_input");
+    boundedText(input.question);
+    controlId(input.revision);
+    if (
+      !Array.isArray(input.version_ids) ||
+      !input.version_ids.length ||
+      input.version_ids.length > 5 ||
+      new Set(input.version_ids).size !== input.version_ids.length
+    )
+      throw new Error("invalid_input");
+    if (this.#queue.length > 95) throw new Error("control_busy");
+    const requests: PipelineInput[] = input.version_ids.map((version_id) => ({
+      version_id,
+      question: input.question,
+      revision: input.revision,
+      policy: {
+        sensitivity: input.policy.sensitivity,
+        provider_policy: input.policy.provider_policy,
+      },
+      redactionApplied: false,
+    }));
+    const plans = requests.map((request) => this.#pipeline(request).plan(request));
+    const batchId = `cbatch_${hashBytes(JSON.stringify(requests))}`;
+    const jobs = this.#options.store.registerProcessingBatch(plans, batchId);
+    for (const request of requests) this.#enqueue({ input: request, batchId });
+    this.#options.store.setPaused(false);
+    this.#kick();
+    return {
+      batch_id: batchId,
+      job_ids: jobs.map((job) => job.job_id),
+      budget: this.#options.store.budgetSummary(batchId),
+    };
+  }
+  jobs(limit = 50, offset = 0) {
+    return this.#options.store.listJobs(limit, offset);
+  }
+  job(id: string) {
+    return this.#options.store.readJob(id);
+  }
+  artifact(id: string) {
+    return this.#options.reader.read(id);
+  }
+  judgments(limit = 50, offset = 0) {
+    return this.#options.store.listJudgments(limit, offset);
+  }
+  judgment(id: string) {
+    return this.#options.store.readJudgment(id);
+  }
+  revisions(limit = 50, offset = 0) {
+    return this.#options.store.listWikiRevisions(limit, offset);
+  }
+  revision(id: string) {
+    return this.#options.store.readWikiRevision(id);
+  }
+  saveJudgment(input: OwnerJudgmentInput) {
+    exactKeys(
+      input,
+      [
+        "idempotency_key",
+        "canonical_id",
+        "version_id",
+        "artifact_id",
+        "question",
+        "text",
+        "decision",
+        "reason",
+      ],
+      ["ai_proposal"],
+    );
+    if (input.artifact_id !== null) {
+      const view = this.artifact(input.artifact_id);
+      if (view.version_id !== input.version_id || view.canonical_id !== input.canonical_id)
+        throw new Error("binding_mismatch");
+    }
+    return this.#options.store.saveJudgment(input);
+  }
+  saveWikiRevision(input: WikiRevisionInput) {
+    // Store validates the complete shape before using references. Reader additionally verifies
+    // registered artifact bytes/manifest/quotes, including missing or changed files.
+    exactKeys(input, [
+      "idempotency_key",
+      "question",
+      "text",
+      "source_version_ids",
+      "claim_references",
+      "previous_revision_id",
+      "change_reason",
+      "dispute_scope",
+    ]);
+    if (!Array.isArray(input.claim_references) || input.claim_references.length > 100)
+      throw new Error("invalid_input");
+    for (const ref of input.claim_references) {
+      exactKeys(ref, ["version_id", "artifact_id", "claim_index"]);
+      const view = this.artifact(ref.artifact_id);
+      if (
+        view.version_id !== ref.version_id ||
+        !Number.isSafeInteger(ref.claim_index) ||
+        !view.claims[ref.claim_index]
+      )
+        throw new Error("binding_mismatch");
+    }
+    return this.#options.store.saveWikiRevision(input);
+  }
+  get backupControl(): FixedBackupControl | undefined {
+    return this.#options.backupControl;
+  }
+  status() {
+    return {
+      ...(this.backupControl ? { backup: this.backupControl.status() } : {}),
+      paused: this.#options.store.isPaused(),
+      active: this.#current !== null,
+      background_error: this.#lastError,
+    };
+  }
+  pause() {
+    this.#options.store.setPaused(true);
+    return this.status();
+  }
+  resume() {
+    if (this.#draining) throw new Error("control_busy");
+    // Persisted control inputs recover queued work after process restart. This does not reset
+    // failed/outcome_unknown/conflict jobs, and never invents liveness evidence for old leases.
+    for (const jobId of this.#options.store.pendingControlInputs()) {
+      const input = this.#options.store.processingInput(jobId) as unknown as PipelineInput;
+      if (input.policy.sensitivity !== "public" || input.policy.provider_policy !== "cloud_allowed")
+        throw new Error("invalid_input");
+      this.#enqueue({ input, batchId: this.#options.store.jobBudget(jobId) });
+    }
+    this.#options.store.setPaused(false);
+    this.#kick();
+    return this.status();
+  }
+  retry(id: string) {
+    if (this.#draining) throw new Error("control_busy");
+    if (this.#working) throw new Error("control_busy");
+    const job = this.job(id);
+    const input = this.#options.store.processingInput(id) as unknown as PipelineInput;
+    if (input.policy.sensitivity !== "public" || input.policy.provider_policy !== "cloud_allowed")
+      throw new Error("invalid_input");
+    if (
+      this.#options.store
+        .jobs(job.version_id)
+        .some(
+          (prior) =>
+            prior.processing_revision === job.processing_revision &&
+            prior.stage_index < job.stage_index &&
+            prior.state !== "succeeded",
+        )
+    )
+      throw new Error("retry_not_allowed");
+    const pipeline = this.#pipeline(input);
+    pipeline.plan(input);
+    const batchId = this.#options.store.jobBudget(id);
+    this.#options.store.retry(id);
+    this.#queue.unshift({ input, batchId, onlyJobId: job.job_id });
+    this.#kick();
+    return this.job(id);
+  }
+  #enqueue(work: Work) {
+    const same = (candidate: Work) =>
+      !candidate.onlyJobId &&
+      candidate.input.version_id === work.input.version_id &&
+      candidate.input.revision === work.input.revision;
+    if ((this.#current && same(this.#current)) || this.#queue.some(same)) return;
+    if (this.#queue.length >= 100) throw new Error("control_busy");
+    this.#queue.push(work);
+  }
+  #kick() {
+    if (this.#working) return;
+    this.#working = Promise.resolve()
+      .then(async () => {
+        while (this.#queue.length && !this.#draining) {
+          const work = this.#queue[0];
+          if (!work || (!work.onlyJobId && this.#options.store.isPaused())) break;
+          this.#queue.shift();
+          this.#current = work;
+          try {
+            await this.#pipeline(work.input).run(work.input, {
+              batchId: work.batchId,
+              ...(work.onlyJobId ? { manual: true, onlyJobId: work.onlyJobId } : {}),
+            });
+          } catch {
+            this.#lastError = "dependency_unavailable";
+          } finally {
+            this.#current = null;
+          }
+          if (!work.onlyJobId && this.#options.store.isPaused()) {
+            this.#queue.unshift(work);
+            break;
+          }
+        }
+      })
+      .finally(() => {
+        this.#working = null;
+      });
+  }
+  beginDrain(): void {
+    this.#draining = true;
+    this.#options.store.beginDrain();
+  }
+  /** Tests/shutdown can await the current drain; page closure never calls this or cancels it. */
+  async idle(): Promise<void> {
+    await this.#working;
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "name": "@osborn/brain",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.3.13",
+  "bin": {
+    "brain": "src/cli/brain.ts"
+  },
+  "scripts": {
+    "bootstrap:gbrain": "bun run scripts/bootstrap-gbrain-upstream.ts",
+    "brain": "bun run src/cli/brain.ts",
+    "console": "bun run src/local-console/server.ts",
+    "backup:local": "bun run src/cli/brain-local-backup.ts",
+    "canary:postgres-ledger": "bun run scripts/run-postgres-ledger-canary.ts",
+    "canary:schema-pack": "bun run scripts/run-gbrain-schema-canary.ts",
+    "canary:security": "bun run scripts/run-security-canary.ts",
+    "test": "bun test --path-ignore-patterns='vendor/**'",
+    "docs:lint": "bun run scripts/lint-docs.ts",
+    "gate:a": "bun run verify && bun run scripts/gate-a.ts",
+    "gate:b": "bun run scripts/gate-b.ts",
+    "gate:c": "bun run scripts/gate-c.ts",
+    "lint": "biome check --files-ignore-unknown=true .",
+    "manifest": "bun run src/cli/manifest.ts",
+    "observe:value": "bun run scripts/run-value-observation.ts",
+    "provision:today-candidates": "bun run scripts/provision-real-today-candidates.ts",
+    "regression:p1": "bun run scripts/run-p1-regression.ts",
+    "shadow:supersede": "bun run scripts/run-shadow-supersede.ts",
+    "smoke:p0": "bun run scripts/run-p0-smoke.ts",
+    "typecheck": "tsc --noEmit",
+    "verify": "bun run lint && bun run typecheck && bun run test && bun run docs:lint",
+    "runtime:local": "bun run src/cli/brain-local-runtime.ts",
+    "installer:local": "bun run ops/local-console/cli.ts"
+  },
+  "dependencies": {
+    "ajv": "8.20.0",
+    "yaml": "2.9.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.4",
+    "@types/bun": "1.3.14",
+    "typescript": "7.0.2"
+  }
+}

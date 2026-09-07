@@ -1,0 +1,96 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/shadow-supersede-report-v1.json",
+  "title": "OSBORN Brain Shadow Supersede Report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "engineering_status",
+    "promotion_decision",
+    "hold_reasons",
+    "metrics",
+    "thresholds",
+    "isolation"
+  ],
+  "properties": {
+    "schema_version": { "const": "osborn-shadow-supersede-report-v1" },
+    "engineering_status": { "enum": ["PASS", "FAIL"] },
+    "promotion_decision": { "enum": ["ELIGIBLE_FOR_REVIEW", "HOLD"] },
+    "hold_reasons": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "manual_labels_required",
+          "overall_precision_below_0.85",
+          "high_risk_evidence_below_10",
+          "high_risk_precision_below_0.95",
+          "weekly_queue_budget_above_3"
+        ]
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "labeled_candidates",
+        "predicted_positive",
+        "true_positive",
+        "overall_precision",
+        "high_risk_predicted_positive",
+        "high_risk_true_positive",
+        "high_risk_precision",
+        "max_queue_additions_per_week",
+        "manual_labels",
+        "synthetic_labels"
+      ],
+      "properties": {
+        "labeled_candidates": { "type": "integer", "minimum": 50 },
+        "predicted_positive": { "type": "integer", "minimum": 0 },
+        "true_positive": { "type": "integer", "minimum": 0 },
+        "overall_precision": { "type": "number", "minimum": 0, "maximum": 1 },
+        "high_risk_predicted_positive": { "type": "integer", "minimum": 0 },
+        "high_risk_true_positive": { "type": "integer", "minimum": 0 },
+        "high_risk_precision": { "type": "number", "minimum": 0, "maximum": 1 },
+        "max_queue_additions_per_week": { "type": "integer", "minimum": 0 },
+        "manual_labels": { "type": "integer", "minimum": 0 },
+        "synthetic_labels": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "thresholds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "minimum_labeled_candidates",
+        "minimum_overall_precision",
+        "minimum_high_risk_precision",
+        "minimum_high_risk_predicted_positive",
+        "maximum_queue_additions_per_week"
+      ],
+      "properties": {
+        "minimum_labeled_candidates": { "const": 50 },
+        "minimum_overall_precision": { "const": 0.85 },
+        "minimum_high_risk_precision": { "const": 0.95 },
+        "minimum_high_risk_predicted_positive": { "const": 10 },
+        "maximum_queue_additions_per_week": { "const": 3 }
+      }
+    },
+    "isolation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["authority_writes", "delivery", "review_queue_writes"],
+      "properties": {
+        "authority_writes": { "const": 0 },
+        "delivery": { "const": "shadow_only" },
+        "review_queue_writes": { "const": 0 }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "promotion_decision": { "const": "ELIGIBLE_FOR_REVIEW" } } },
+      "then": { "properties": { "hold_reasons": { "type": "array", "maxItems": 0 } } }
+    }
+  ]
+}

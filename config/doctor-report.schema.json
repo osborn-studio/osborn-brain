@@ -1,0 +1,111 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/doctor-report-v1.json",
+  "title": "OSBORN Brain Doctor Report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "status",
+    "content_commit",
+    "event_ledger_state",
+    "event_offset",
+    "projection_offset",
+    "lag_events",
+    "freshness",
+    "engine_doctor",
+    "checked_at",
+    "runbook_path",
+    "issues"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "status": { "enum": ["green", "red"] },
+    "content_commit": {
+      "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^[0-9a-f]{40}$" }]
+    },
+    "event_ledger_state": { "enum": ["ok", "disconnected", "error"] },
+    "event_offset": { "$ref": "#/definitions/nullableOffset" },
+    "projection_offset": { "$ref": "#/definitions/nullableOffset" },
+    "lag_events": { "$ref": "#/definitions/nullableOffset" },
+    "freshness": { "enum": ["fresh", "stale", "disconnected", "invalid"] },
+    "engine_doctor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "required_checks", "warning_count", "duration_ms", "detail_code"],
+      "properties": {
+        "state": { "enum": ["ok", "disconnected", "error", "timeout"] },
+        "required_checks": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "connection",
+            "pgvector",
+            "rls",
+            "schema_version",
+            "integrity",
+            "jsonb_integrity",
+            "frontmatter_integrity",
+            "source_routing_health"
+          ],
+          "properties": {
+            "connection": { "$ref": "#/definitions/checkState" },
+            "pgvector": { "$ref": "#/definitions/checkState" },
+            "rls": { "$ref": "#/definitions/checkState" },
+            "schema_version": { "$ref": "#/definitions/checkState" },
+            "integrity": { "$ref": "#/definitions/checkState" },
+            "jsonb_integrity": { "$ref": "#/definitions/checkState" },
+            "frontmatter_integrity": { "$ref": "#/definitions/checkState" },
+            "source_routing_health": { "$ref": "#/definitions/checkState" }
+          }
+        },
+        "warning_count": { "type": "integer", "minimum": 0, "maximum": 10000 },
+        "duration_ms": {
+          "oneOf": [{ "type": "null" }, { "type": "integer", "minimum": 0, "maximum": 3600000 }]
+        },
+        "detail_code": {
+          "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" }]
+        }
+      }
+    },
+    "checked_at": { "$ref": "#/definitions/timestamp" },
+    "runbook_path": {
+      "const": "300_Projects/OSBORN_Brain/Operations/OSBORN Brain - Doctor and Freshness Runbook.md"
+    },
+    "issues": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "content_commit_unavailable",
+          "event_ledger_disconnected",
+          "event_ledger_error",
+          "projection_disconnected",
+          "projection_stale",
+          "projection_ahead",
+          "engine_disconnected",
+          "engine_timeout",
+          "engine_error",
+          "engine_required_check_failed"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "checkState": { "enum": ["ok", "warn", "fail", "missing"] },
+    "nullableOffset": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      ]
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    }
+  }
+}

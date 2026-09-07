@@ -1,0 +1,319 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/card-feedback-event-v1.json",
+  "title": "OSBORN Brain Card Feedback Event v1 Overlay",
+  "type": "object",
+  "required": [
+    "event_type",
+    "aggregate_type",
+    "aggregate_id",
+    "occurred_at",
+    "actor",
+    "idempotency_key",
+    "causation_event_id",
+    "correlation_id",
+    "payload"
+  ],
+  "properties": {
+    "event_type": {
+      "enum": [
+        "card.shown",
+        "card.opened",
+        "card.acted",
+        "card.dismissed",
+        "card.snoozed",
+        "card.expired",
+        "card.undo"
+      ]
+    },
+    "aggregate_type": { "const": "today_card" },
+    "aggregate_id": { "$ref": "#/definitions/cardId" },
+    "occurred_at": { "$ref": "#/definitions/timestamp" },
+    "actor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["actor_type", "actor_id"],
+      "properties": {
+        "actor_type": { "enum": ["system", "user"] },
+        "actor_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
+        }
+      }
+    },
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$"
+    },
+    "causation_event_id": {
+      "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^evt_[0-9A-HJKMNP-TV-Z]{26}$" }]
+    },
+    "correlation_id": {
+      "type": "string",
+      "pattern": "^cor_[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "feedback_version",
+        "card_id",
+        "canonical_id",
+        "source_event_offset",
+        "before_state",
+        "after_state",
+        "reason",
+        "snooze_until",
+        "target_event_id",
+        "undo_token"
+      ],
+      "properties": {
+        "feedback_version": { "const": 1 },
+        "card_id": { "$ref": "#/definitions/cardId" },
+        "canonical_id": {
+          "type": "string",
+          "pattern": "^cnt_[0-9A-HJKMNP-TV-Z]{26}$"
+        },
+        "source_event_offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "before_state": { "$ref": "#/definitions/state" },
+        "after_state": { "$ref": "#/definitions/state" },
+        "reason": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "detail"],
+          "properties": {
+            "code": {
+              "enum": [
+                "candidate_presented",
+                "source_opened",
+                "marked_acted",
+                "irrelevant",
+                "already_known",
+                "wrong_time",
+                "false_positive",
+                "privacy",
+                "other",
+                "user_snoozed",
+                "window_ended",
+                "source_unavailable",
+                "user_undo"
+              ]
+            },
+            "detail": {
+              "oneOf": [{ "type": "null" }, { "type": "string", "minLength": 1, "maxLength": 200 }]
+            }
+          },
+          "allOf": [
+            {
+              "if": { "properties": { "code": { "const": "other" } } },
+              "then": {
+                "properties": {
+                  "detail": { "type": "string", "minLength": 1, "maxLength": 200 }
+                }
+              }
+            }
+          ]
+        },
+        "snooze_until": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/definitions/timestamp" }]
+        },
+        "target_event_id": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "string", "pattern": "^evt_[0-9A-HJKMNP-TV-Z]{26}$" }
+          ]
+        },
+        "undo_token": {
+          "type": "string",
+          "pattern": "^undo_[0-9a-f]{32}$"
+        }
+      }
+    }
+  },
+  "additionalProperties": true,
+  "allOf": [
+    {
+      "if": { "properties": { "event_type": { "const": "card.shown" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "before_state": { "enum": ["candidate", "snoozed"] },
+              "after_state": { "const": "shown" },
+              "reason": {
+                "type": "object",
+                "properties": {
+                  "code": { "const": "candidate_presented" },
+                  "detail": { "type": "null" }
+                }
+              },
+              "snooze_until": { "type": "null" },
+              "target_event_id": { "type": "null" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "event_type": { "const": "card.opened" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "before_state": { "const": "shown" },
+              "after_state": { "const": "opened" },
+              "reason": {
+                "type": "object",
+                "properties": {
+                  "code": { "const": "source_opened" },
+                  "detail": { "type": "null" }
+                }
+              },
+              "snooze_until": { "type": "null" },
+              "target_event_id": { "type": "null" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "event_type": { "const": "card.acted" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "before_state": { "enum": ["shown", "opened"] },
+              "after_state": { "const": "acted" },
+              "reason": {
+                "type": "object",
+                "properties": {
+                  "code": { "const": "marked_acted" },
+                  "detail": { "type": "null" }
+                }
+              },
+              "snooze_until": { "type": "null" },
+              "target_event_id": { "type": "null" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "event_type": { "const": "card.dismissed" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "before_state": { "enum": ["shown", "opened"] },
+              "after_state": { "const": "dismissed" },
+              "reason": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "enum": [
+                      "irrelevant",
+                      "wrong_time",
+                      "already_known",
+                      "false_positive",
+                      "privacy",
+                      "other"
+                    ]
+                  }
+                }
+              },
+              "snooze_until": { "type": "null" },
+              "target_event_id": { "type": "null" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "event_type": { "const": "card.snoozed" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "before_state": { "enum": ["shown", "opened"] },
+              "after_state": { "const": "snoozed" },
+              "reason": {
+                "type": "object",
+                "properties": {
+                  "code": { "const": "user_snoozed" },
+                  "detail": { "type": "null" }
+                }
+              },
+              "snooze_until": { "$ref": "#/definitions/timestamp" },
+              "target_event_id": { "type": "null" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "event_type": { "const": "card.expired" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "before_state": { "enum": ["candidate", "shown", "opened", "snoozed"] },
+              "after_state": { "const": "expired" },
+              "reason": {
+                "type": "object",
+                "properties": {
+                  "code": { "enum": ["window_ended", "source_unavailable"] },
+                  "detail": { "type": "null" }
+                }
+              },
+              "snooze_until": { "type": "null" },
+              "target_event_id": { "type": "null" }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "event_type": { "const": "card.undo" } } },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "object",
+                "properties": {
+                  "code": { "const": "user_undo" },
+                  "detail": { "type": "null" }
+                }
+              },
+              "target_event_id": {
+                "type": "string",
+                "pattern": "^evt_[0-9A-HJKMNP-TV-Z]{26}$"
+              }
+            }
+          }
+        }
+      }
+    }
+  ],
+  "definitions": {
+    "cardId": { "type": "string", "pattern": "^card_[0-9a-f]{32}$" },
+    "state": {
+      "enum": ["candidate", "shown", "opened", "acted", "dismissed", "snoozed", "expired"]
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    }
+  }
+}

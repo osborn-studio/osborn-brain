@@ -1,0 +1,271 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/local-provider-result-v1.json",
+  "title": "OSBORN Local Provider Envelope v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "operation",
+    "run_id",
+    "trace_id",
+    "input_hash",
+    "provider",
+    "requested_model",
+    "actual_models",
+    "started_at",
+    "finished_at",
+    "status",
+    "output",
+    "usage",
+    "cost_usd",
+    "cost_basis",
+    "error_class",
+    "raw_receipt_hash"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "operation": {
+      "enum": ["score", "curate", "synthesize"]
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^run_[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+    },
+    "trace_id": {
+      "type": "string",
+      "pattern": "^trc_[A-Za-z0-9][A-Za-z0-9_-]{0,127}$"
+    },
+    "input_hash": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "provider": {
+      "const": "claude-cli"
+    },
+    "requested_model": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
+    },
+    "actual_models": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
+      }
+    },
+    "started_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+    },
+    "finished_at": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$"
+    },
+    "status": {
+      "enum": ["succeeded", "failed", "blocked", "outcome_unknown"]
+    },
+    "output": {
+      "type": ["object", "null"],
+      "description": "Operation payload additionally validated against the caller-supplied strict output schema."
+    },
+    "usage": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "input_tokens": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "output_tokens": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "cache_creation_input_tokens": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "cache_read_input_tokens": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          }
+        }
+      ]
+    },
+    "cost_usd": {
+      "type": ["number", "null"],
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "cost_basis": {
+      "enum": ["reported", "unknown"]
+    },
+    "error_class": {
+      "enum": [
+        null,
+        "auth_required",
+        "quota_exceeded",
+        "policy_denied",
+        "input_too_large",
+        "timeout",
+        "invalid_json",
+        "invalid_schema",
+        "evidence_mismatch",
+        "source_changed",
+        "output_conflict",
+        "dependency_unavailable",
+        "unknown_outcome"
+      ]
+    },
+    "raw_receipt_hash": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "succeeded"
+          }
+        },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "output": {
+            "type": "object"
+          },
+          "error_class": {
+            "type": "null"
+          },
+          "raw_receipt_hash": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "output": {
+            "type": "null"
+          },
+          "error_class": {
+            "enum": [
+              "auth_required",
+              "quota_exceeded",
+              "policy_denied",
+              "input_too_large",
+              "timeout",
+              "invalid_json",
+              "invalid_schema",
+              "evidence_mismatch",
+              "source_changed",
+              "output_conflict",
+              "dependency_unavailable",
+              "unknown_outcome"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "cost_basis": {
+            "const": "reported"
+          }
+        },
+        "required": ["cost_basis"]
+      },
+      "then": {
+        "properties": {
+          "cost_usd": {
+            "type": "number"
+          },
+          "raw_receipt_hash": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "cost_usd": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "outcome_unknown"
+          }
+        },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "error_class": {
+            "enum": ["timeout", "unknown_outcome"]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "blocked"
+          }
+        },
+        "required": ["status"]
+      },
+      "then": {
+        "properties": {
+          "error_class": {
+            "enum": ["policy_denied", "input_too_large", "dependency_unavailable"]
+          },
+          "raw_receipt_hash": {
+            "type": "null"
+          },
+          "cost_basis": {
+            "const": "unknown"
+          },
+          "usage": {
+            "type": "null"
+          },
+          "actual_models": {
+            "const": ["unknown"]
+          }
+        }
+      }
+    }
+  ]
+}

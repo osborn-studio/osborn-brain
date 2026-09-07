@@ -1,0 +1,36 @@
+{
+  "schema_version": "osborn-heldout-lock-v1",
+  "candidate_commit": "0975ea2545dc355acbe222ac42978d934d4fcbd0",
+  "candidate_files": [
+    {
+      "path": "src/query/query-planner.ts",
+      "sha256": "sha256:f27d54e515981cdd214ce6401c3bdaee6a3fbbb4bd75467bdbe7adc3b5b6486f"
+    },
+    {
+      "path": "src/query/query-service.ts",
+      "sha256": "sha256:43eb4717a28139ae54025f1ffea746c0bb35acb3c25257ac41e0fb88121c604b"
+    },
+    {
+      "path": "src/integrations/gbrain-adapter.ts",
+      "sha256": "sha256:96fdd9eea07bbd5c019b75d1ee76b85b665d67bbc045aa818c0209ee4d8cbd06"
+    },
+    {
+      "path": "src/materialization/markdown-materializer.ts",
+      "sha256": "sha256:8d78cefefa3a53f8ee80a2824afb1c63506ed99326b30c575ebc645690a88b82"
+    },
+    {
+      "path": "fixtures/smoke/p0-questions.yaml",
+      "sha256": "sha256:df7aeea074474e45aaddee38c4b9cf77bb50c0a82aadb9ec9d3c2070ff59411d"
+    }
+  ],
+  "fixture_corpus": {
+    "path": "fixtures/canonical",
+    "count": 40,
+    "sha256": "sha256:08dad44385337ebf26fd13d9900356ada8110e42ae64042f9977c9f4f77ca590"
+  },
+  "policy": {
+    "aggregate_only": true,
+    "invalidated_by_candidate_change": true,
+    "baseline_precedes_heldout": true
+  }
+}

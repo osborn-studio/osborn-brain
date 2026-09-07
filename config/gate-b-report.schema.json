@@ -1,0 +1,256 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/gate-b-report-v1.json",
+  "title": "OSBORN Brain Engineering Gate B Report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "gate_scope",
+    "status",
+    "content_commit",
+    "runtime_started_empty",
+    "runtime_cleaned",
+    "metrics",
+    "operating_evidence",
+    "checks",
+    "failed_check_ids"
+  ],
+  "properties": {
+    "schema_version": { "const": "osborn-gate-b-v1" },
+    "gate_scope": { "const": "p0_engineering" },
+    "status": { "enum": ["PASS", "FAIL"] },
+    "content_commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "runtime_started_empty": { "type": "boolean" },
+    "runtime_cleaned": { "type": "boolean" },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "capture",
+        "corpus",
+        "smoke",
+        "local_queries",
+        "today_feedback",
+        "recovery",
+        "doctor"
+      ],
+      "properties": {
+        "capture": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "event_offset", "query_state", "citation_count", "latency_ms"],
+          "properties": {
+            "status": { "enum": ["captured", "duplicate"] },
+            "event_offset": { "$ref": "#/definitions/offset" },
+            "query_state": { "enum": ["supported", "partial", "abstained"] },
+            "citation_count": { "type": "integer", "minimum": 0, "maximum": 45 },
+            "latency_ms": { "$ref": "#/definitions/duration" }
+          }
+        },
+        "corpus": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "fixture_count",
+            "scenario_counts",
+            "initial_event_offset",
+            "registry_checksum_match",
+            "materialization_match",
+            "rename_identity_stable"
+          ],
+          "properties": {
+            "fixture_count": { "type": "integer", "minimum": 0 },
+            "scenario_counts": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["person_meeting", "investment", "project_decision", "verbatim_writing"],
+              "properties": {
+                "person_meeting": { "type": "integer", "minimum": 0 },
+                "investment": { "type": "integer", "minimum": 0 },
+                "project_decision": { "type": "integer", "minimum": 0 },
+                "verbatim_writing": { "type": "integer", "minimum": 0 }
+              }
+            },
+            "initial_event_offset": { "$ref": "#/definitions/offset" },
+            "registry_checksum_match": { "type": "boolean" },
+            "materialization_match": { "type": "boolean" },
+            "rename_identity_stable": { "type": "boolean" }
+          }
+        },
+        "smoke": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "question_count",
+            "mode_run_count",
+            "passed",
+            "failed",
+            "routing_recall_at_k",
+            "citation_file_support_rate",
+            "citation_openable_rate",
+            "first_query_ms",
+            "remaining_median_ms",
+            "total_duration_ms"
+          ],
+          "properties": {
+            "question_count": { "type": "integer", "minimum": 0 },
+            "mode_run_count": { "type": "integer", "minimum": 0 },
+            "passed": { "type": "integer", "minimum": 0 },
+            "failed": { "type": "integer", "minimum": 0 },
+            "routing_recall_at_k": { "$ref": "#/definitions/rate" },
+            "citation_file_support_rate": { "$ref": "#/definitions/rate" },
+            "citation_openable_rate": { "$ref": "#/definitions/rate" },
+            "first_query_ms": { "$ref": "#/definitions/duration" },
+            "remaining_median_ms": { "$ref": "#/definitions/duration" },
+            "total_duration_ms": { "$ref": "#/definitions/duration" }
+          }
+        },
+        "local_queries": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "count",
+            "citation_or_abstain_count",
+            "citation_or_abstain_rate",
+            "supported",
+            "abstained"
+          ],
+          "properties": {
+            "count": { "type": "integer", "minimum": 0 },
+            "citation_or_abstain_count": { "type": "integer", "minimum": 0 },
+            "citation_or_abstain_rate": { "$ref": "#/definitions/rate" },
+            "supported": { "type": "integer", "minimum": 0 },
+            "abstained": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "today_feedback": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "today_state",
+            "card_id",
+            "feedback_state",
+            "feedback_event_count",
+            "undo_event_count",
+            "history_retained",
+            "markdown_unchanged",
+            "post_feedback_event_offset"
+          ],
+          "properties": {
+            "today_state": { "enum": ["candidate", "empty"] },
+            "card_id": {
+              "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^card_[0-9a-f]{32}$" }]
+            },
+            "feedback_state": {
+              "enum": ["candidate", "shown", "opened", "acted", "dismissed", "snoozed", "expired"]
+            },
+            "feedback_event_count": { "type": "integer", "minimum": 0 },
+            "undo_event_count": { "type": "integer", "minimum": 0 },
+            "history_retained": { "type": "boolean" },
+            "markdown_unchanged": { "type": "boolean" },
+            "post_feedback_event_offset": { "$ref": "#/definitions/offset" }
+          }
+        },
+        "recovery": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "exported_event_count",
+            "recovered_event_offset",
+            "registry_checksum_match",
+            "feedback_state_match",
+            "deleted_canonical_id",
+            "deleted_query_hits",
+            "survivor_query_hits",
+            "deleted_marker_in_markdown",
+            "rebuilt_from_empty",
+            "duration_ms"
+          ],
+          "properties": {
+            "exported_event_count": { "type": "integer", "minimum": 0 },
+            "recovered_event_offset": { "$ref": "#/definitions/offset" },
+            "registry_checksum_match": { "type": "boolean" },
+            "feedback_state_match": { "type": "boolean" },
+            "deleted_canonical_id": {
+              "type": "string",
+              "pattern": "^cnt_[0-9A-HJKMNP-TV-Z]{26}$"
+            },
+            "deleted_query_hits": { "type": "integer", "minimum": -1 },
+            "survivor_query_hits": { "type": "integer", "minimum": 0 },
+            "deleted_marker_in_markdown": { "type": "boolean" },
+            "rebuilt_from_empty": { "type": "boolean" },
+            "duration_ms": { "$ref": "#/definitions/duration" }
+          }
+        },
+        "doctor": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "event_offset",
+            "projection_offset",
+            "freshness",
+            "required_checks_ok",
+            "issue_count"
+          ],
+          "properties": {
+            "status": { "enum": ["green", "red"] },
+            "event_offset": { "$ref": "#/definitions/offset" },
+            "projection_offset": { "$ref": "#/definitions/offset" },
+            "freshness": { "enum": ["fresh", "stale", "disconnected", "invalid"] },
+            "required_checks_ok": { "type": "integer", "minimum": 0, "maximum": 8 },
+            "issue_count": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "operating_evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "active_day_canary_observed",
+        "active_day_canary_required",
+        "maintenance_days_observed",
+        "maintenance_days_required"
+      ],
+      "properties": {
+        "status": { "const": "pending_real_elapsed_time" },
+        "active_day_canary_observed": { "const": 1 },
+        "active_day_canary_required": { "const": 5 },
+        "maintenance_days_observed": { "const": 0 },
+        "maintenance_days_required": { "const": 10 }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "passed", "evidence", "detail"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]{1,127}$" },
+          "passed": { "type": "boolean" },
+          "evidence": { "type": "string", "minLength": 1, "maxLength": 300 },
+          "detail": { "type": "string", "minLength": 1, "maxLength": 500 }
+        }
+      }
+    },
+    "failed_check_ids": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]{1,127}$" }
+    }
+  },
+  "definitions": {
+    "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "duration": { "type": "number", "minimum": 0, "maximum": 3600000 },
+    "rate": { "type": "number", "minimum": 0, "maximum": 1 }
+  }
+}

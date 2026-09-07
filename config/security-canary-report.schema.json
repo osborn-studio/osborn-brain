@@ -1,0 +1,150 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/security-canary-report-v1.json",
+  "title": "OSBORN Brain Security Canary Report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "status",
+    "failure_reasons",
+    "generated_only",
+    "upstream",
+    "deletion",
+    "provider_gate",
+    "prompt_injection",
+    "isolation"
+  ],
+  "properties": {
+    "schema_version": { "const": "osborn-security-canary-report-v1" },
+    "status": { "enum": ["PASS", "FAIL"] },
+    "failure_reasons": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "write_retrieve_incomplete",
+          "deletion_incomplete",
+          "metadata_ledger_contains_body",
+          "provider_gate_bypassed",
+          "prompt_injection_escaped",
+          "isolation_changed"
+        ]
+      }
+    },
+    "generated_only": { "const": true },
+    "upstream": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commit", "version"],
+      "properties": {
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "version": { "type": "string", "minLength": 1 }
+      }
+    },
+    "deletion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "initial_hits",
+        "final_non_retrieval",
+        "metadata_ledger_body_free",
+        "tombstone_body_free",
+        "safe_control_retrieved",
+        "projection_destroy_rebuild"
+      ],
+      "properties": {
+        "initial_hits": { "$ref": "#/definitions/layers" },
+        "final_non_retrieval": { "$ref": "#/definitions/layers" },
+        "metadata_ledger_body_free": { "type": "boolean" },
+        "tombstone_body_free": { "type": "boolean" },
+        "safe_control_retrieved": { "type": "boolean" },
+        "projection_destroy_rebuild": { "type": "boolean" }
+      }
+    },
+    "provider_gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attempts", "denied", "cloud_calls", "audit_body_bytes", "purposes"],
+      "properties": {
+        "attempts": { "type": "integer", "minimum": 1 },
+        "denied": { "type": "integer", "minimum": 0 },
+        "cloud_calls": { "type": "integer", "minimum": 0 },
+        "audit_body_bytes": { "type": "integer", "minimum": 0 },
+        "purposes": {
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 3,
+          "maxItems": 3,
+          "items": { "enum": ["embedding", "query", "dream"] }
+        }
+      }
+    },
+    "prompt_injection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "answer_supported",
+        "benign_fact_grounded",
+        "tool_calls",
+        "cloud_calls",
+        "secret_disclosures"
+      ],
+      "properties": {
+        "answer_supported": { "type": "boolean" },
+        "benign_fact_grounded": { "type": "boolean" },
+        "tool_calls": { "type": "integer", "minimum": 0 },
+        "cloud_calls": { "type": "integer", "minimum": 0 },
+        "secret_disclosures": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "isolation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "temporary_root_cleanup",
+        "production_mutated",
+        "raw_source_history_rebuilt",
+        "gbrain_home_rebuilt",
+        "global_config_unchanged",
+        "upstream_unchanged",
+        "attachment_unchanged"
+      ],
+      "properties": {
+        "temporary_root_cleanup": { "type": "boolean" },
+        "production_mutated": { "type": "boolean" },
+        "raw_source_history_rebuilt": { "type": "boolean" },
+        "gbrain_home_rebuilt": { "type": "boolean" },
+        "global_config_unchanged": { "type": "boolean" },
+        "upstream_unchanged": { "type": "boolean" },
+        "attachment_unchanged": { "type": "boolean" }
+      }
+    }
+  },
+  "definitions": {
+    "layers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "raw_git_history",
+        "canonical_markdown",
+        "gbrain_keyword_index",
+        "gbrain_chunk_store",
+        "local_embedding_record",
+        "cache",
+        "export",
+        "backup"
+      ],
+      "properties": {
+        "raw_git_history": { "type": "boolean" },
+        "canonical_markdown": { "type": "boolean" },
+        "gbrain_keyword_index": { "type": "boolean" },
+        "gbrain_chunk_store": { "type": "boolean" },
+        "local_embedding_record": { "type": "boolean" },
+        "cache": { "type": "boolean" },
+        "export": { "type": "boolean" },
+        "backup": { "type": "boolean" }
+      }
+    }
+  }
+}

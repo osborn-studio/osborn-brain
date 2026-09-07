@@ -1,0 +1,57 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/shadow-supersede-label-set-v1.json",
+  "title": "OSBORN Brain Shadow Supersede Label Set v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "thresholds", "candidates"],
+  "properties": {
+    "schema_version": { "const": "osborn-shadow-supersede-v1" },
+    "thresholds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "minimum_labeled_candidates",
+        "minimum_overall_precision",
+        "minimum_high_risk_precision",
+        "minimum_high_risk_predicted_positive",
+        "maximum_queue_additions_per_week"
+      ],
+      "properties": {
+        "minimum_labeled_candidates": { "const": 50 },
+        "minimum_overall_precision": { "const": 0.85 },
+        "minimum_high_risk_precision": { "const": 0.95 },
+        "minimum_high_risk_predicted_positive": { "const": 10 },
+        "maximum_queue_additions_per_week": { "const": 3 }
+      }
+    },
+    "candidates": {
+      "type": "array",
+      "minItems": 50,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "candidate_id",
+          "week",
+          "risk",
+          "predicate",
+          "prediction",
+          "label",
+          "label_source",
+          "evidence_count"
+        ],
+        "properties": {
+          "candidate_id": { "type": "string", "pattern": "^shd_[0-9]{2}_[0-9]{2}$" },
+          "week": { "type": "string", "pattern": "^[0-9]{4}-W(?:0[1-9]|[1-4][0-9]|5[0-3])$" },
+          "risk": { "enum": ["normal", "high"] },
+          "predicate": { "type": "string", "pattern": "^[a-z][a-z0-9_.-]{0,127}$" },
+          "prediction": { "enum": ["supersede", "no_supersede"] },
+          "label": { "enum": ["supersede", "no_supersede"] },
+          "label_source": { "enum": ["synthetic", "manual"] },
+          "evidence_count": { "type": "integer", "minimum": 0, "maximum": 45 }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/provider-policy-v1.json",
+  "title": "OSBORN Brain Content Provider Policy v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["sensitivity", "provider_policy"],
+  "properties": {
+    "sensitivity": {
+      "enum": ["public", "internal", "sensitive", "restricted"]
+    },
+    "provider_policy": {
+      "enum": ["cloud_allowed", "cloud_redacted", "local_only", "blocked"]
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "sensitivity": {
+            "const": "sensitive"
+          }
+        },
+        "required": ["sensitivity"]
+      },
+      "then": {
+        "properties": {
+          "provider_policy": {
+            "enum": ["cloud_redacted", "local_only", "blocked"]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "sensitivity": {
+            "const": "restricted"
+          }
+        },
+        "required": ["sensitivity"]
+      },
+      "then": {
+        "properties": {
+          "provider_policy": {
+            "const": "blocked"
+          }
+        }
+      }
+    }
+  ],
+  "definitions": {
+    "purpose": {
+      "enum": ["embedding", "query", "dream", "score", "curate", "synthesize"]
+    }
+  }
+}

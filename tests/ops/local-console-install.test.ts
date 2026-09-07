@@ -1,0 +1,621 @@
+import { afterEach, expect, test } from "bun:test";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import path from "node:path";
+import { removeTree } from "../../ops/local-console/files.ts";
+import { install, uninstall } from "../../ops/local-console/install.ts";
+import { buildRelease, validateRelease } from "../../ops/local-console/release.ts";
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) removeTree(root);
+});
+const repository = realpathSync(path.join(import.meta.dir, "../.."));
+function fixture() {
+  const root = mkdtempSync("/private/tmp/osborn-install-");
+  roots.push(root);
+  const home = `${root}/home`;
+  mkdirSync(home, { mode: 0o700 });
+  const log = `${root}/commands.jsonl`;
+  const launchctl = `${root}/launchctl`;
+  writeFileSync(
+    launchctl,
+    `#!${process.execPath}
+import {appendFileSync,existsSync,writeFileSync,unlinkSync} from 'node:fs';
+const root=${JSON.stringify(root)},a=process.argv.slice(2);
+appendFileSync(${JSON.stringify(log)},JSON.stringify(a)+'\\n');
+if(a[0]==='print') {if(existsSync(root+'/running')) console.log('state = running'); else if(existsSync(root+'/loaded')) console.log('state = waiting'); else process.exit(113);}
+if(a[0]==='bootout') {if(existsSync(root+'/fail-bootout')) process.exit(9); if(existsSync(root+'/loaded')) unlinkSync(root+'/loaded');}
+if(a[0]==='bootstrap') {if(existsSync(root+'/fail-bootstrap')) {unlinkSync(root+'/fail-bootstrap');process.exit(9);} if(existsSync(root+'/partial-bootstrap')) {unlinkSync(root+'/partial-bootstrap');writeFileSync(root+'/loaded','partial');process.exit(9);} if(existsSync(root+'/loaded')) process.exit(10); writeFileSync(root+'/loaded','');}
+`,
+    { mode: 0o700 },
+  );
+  const claude = `${root}/claude`;
+  writeFileSync(
+    claude,
+    '#!/bin/sh\n[ "$1" = "--version" ] || exit 99\nprintf "2.1.0 (Claude Code)\\n"\n',
+    { mode: 0o700 },
+  );
+  const python = `${root}/python`;
+  writeFileSync(python, `#!/bin/sh\nexec '${realpathSync("/opt/homebrew/bin/python3")}' "$@"\n`, {
+    mode: 0o700,
+  });
+  const bun = `${root}/bun`;
+  copyFileSync(realpathSync(process.execPath), bun);
+  chmodSync(bun, 0o700);
+  const options = {
+    home,
+    bun,
+    claude,
+    claudeVersion: "2.1.0",
+    python,
+    launchctl,
+    plutil: "/usr/bin/plutil",
+    fixture: true as const,
+  };
+  return {
+    root,
+    home,
+    log,
+    options,
+    base: `${home}/Library/Application Support/OSBORN Brain/local-v0`,
+  };
+}
+function build(f: ReturnType<typeof fixture>) {
+  return buildRelease({
+    source: repository,
+    destination: `${f.root}/payload`,
+    curatorPackage:
+      "/Volumes/AIMATE_WORK/Developer/CodeX/osborn-skill-catalog-curator/skills/content/osborn-vault-curator",
+    curatorManifest:
+      "/Volumes/AIMATE_WORK/Developer/CodeX/osborn-skill-catalog-curator/releases/organization__osborn/content.osborn-vault-curator/0.8.0-osborn.2.json",
+  });
+}
+test("release is content addressed, exact, read-only and rejects changed, extra and missing files", async () => {
+  const f = fixture();
+  const release = await build(f);
+  expect(validateRelease(release.root, release.id).id).toBe(release.id);
+  expect(lstatSync(`${release.root}/src/local-console/runtime.ts`).mode & 0o222).toBe(0);
+  chmodSync(`${release.root}/src/local-console/runtime.ts`, 0o600);
+  writeFileSync(`${release.root}/src/local-console/runtime.ts`, "// damaged");
+  expect(() => validateRelease(release.root, release.id)).toThrow();
+});
+test("fixture install checks copied runtime, repairs generated files, preserves all data and uninstalls only owned entries", async () => {
+  const f = fixture();
+  const independentBackupRoot = `${f.root}/independent-backups`;
+  mkdirSync(independentBackupRoot, { mode: 0o700 });
+  const release = await build(f);
+  const installOptions = {
+    ...f.options,
+    release: release.root,
+    releaseId: release.id,
+    independentBackupRoot,
+  };
+  const result = await install(installOptions);
+  expect(result.runtime_check.composition).toBe("verified");
+  expect(readFileSync(`${f.base}/current-release`, "utf8").trim()).toBe(release.id);
+  const configPath = `${f.base}/data/config/runtime.json`;
+  const config = readFileSync(configPath, "utf8");
+  expect(lstatSync(configPath).mode & 0o777).toBe(0o600);
+  expect(JSON.parse(config)).toMatchObject({
+    source_roots: [`${f.base}/inbox`],
+    independent_backup_root: independentBackupRoot,
+  });
+  const installedClaude = JSON.parse(config).dependencies.claude.path as string;
+  expect(installedClaude).toStartWith(`${f.base}/dependencies/claude-2.1.0-`);
+  expect(lstatSync(installedClaude).nlink).toBe(1);
+  expect(lstatSync(installedClaude).mode & 0o777).toBe(0o500);
+  expect(config).not.toContain(repository);
+  const launcher = `${f.base}/bin/brain-local`;
+  const plist = `${f.home}/Library/LaunchAgents/com.osborn.brain-local.plist`;
+  const app = `${f.home}/Applications/OSBORN Brain.app`;
+  const originalPlist = readFileSync(plist, "utf8");
+  expect(originalPlist).toContain(`<string>${launcher}</string>`);
+  expect(originalPlist).not.toMatch(/shell|-c<|TOKEN|claude|worktree/);
+  for (const [file, body] of [
+    [`${f.base}/data/brain.sqlite`, "synthetic DB sentinel"],
+    [`${f.base}/inbox/public.md`, "public fixture"],
+    [`${f.base}/data/backups/keep`, "backup sentinel"],
+    [`${f.home}/Library/LaunchAgents/com.other.plist`, "unrelated"],
+  ] as const)
+    writeFileSync(file, body, { mode: 0o600 });
+  const dataTime = lstatSync(`${f.base}/data/brain.sqlite`).mtimeMs;
+  writeFileSync(plist, "damaged", { mode: 0o600 });
+  await install(installOptions);
+  expect(readFileSync(plist, "utf8")).toBe(originalPlist);
+  expect(readFileSync(configPath, "utf8")).toBe(config);
+  expect(lstatSync(`${f.base}/data/brain.sqlite`).mtimeMs).toBe(dataTime);
+  renameSync(release.root, `${release.root}-hidden`);
+  const check = Bun.spawnSync([launcher, "check"], { cwd: f.root, env: { PATH: "/nonexistent" } });
+  expect(check.exitCode).toBe(0);
+  expect(JSON.parse(check.stdout.toString()).composition).toBe("verified");
+  expect(check.stdout.toString()).not.toContain(f.root);
+  await uninstall(f.options);
+  expect(existsSync(plist)).toBe(false);
+  expect(existsSync(app)).toBe(false);
+  expect(existsSync(launcher)).toBe(false);
+  expect(readFileSync(`${f.base}/data/brain.sqlite`, "utf8")).toBe("synthetic DB sentinel");
+  expect(readFileSync(`${f.base}/inbox/public.md`, "utf8")).toBe("public fixture");
+  expect(existsSync(independentBackupRoot)).toBe(true);
+  expect(existsSync(`${f.base}/releases/${release.id}`)).toBe(true);
+  expect(existsSync(installedClaude)).toBe(true);
+  expect(readFileSync(`${f.home}/Library/LaunchAgents/com.other.plist`, "utf8")).toBe("unrelated");
+  await uninstall(f.options);
+});
+test("unsafe destinations and symlink ancestors fail before generated service or data changes", async () => {
+  const f = fixture();
+  const release = await build(f);
+  for (const base of [`${f.root}/../escape`, `${f.root}//escape`, "relative"])
+    await expect(
+      install({ ...f.options, base, release: release.root, releaseId: release.id }),
+    ).rejects.toThrow();
+  symlinkSync(f.home, `${f.root}/alias`);
+  await expect(
+    install({
+      ...f.options,
+      home: `${f.root}/alias`,
+      release: release.root,
+      releaseId: release.id,
+    }),
+  ).rejects.toThrow();
+  chmodSync(f.home, 0o777);
+  await expect(
+    install({ ...f.options, release: release.root, releaseId: release.id }),
+  ).rejects.toThrow();
+  expect(existsSync(f.log)).toBe(false);
+});
+
+test("explicit versioned dependencies allow a current-user Homebrew-style ancestor only", async () => {
+  const { inspect } = await import("../../ops/local-console/files.ts");
+  const f = fixture();
+  const prefix = `${f.root}/homebrew`;
+  mkdirSync(prefix, { mode: 0o770 });
+  chmodSync(prefix, 0o770);
+  const binary = `${prefix}/tool`;
+  writeFileSync(binary, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+  expect(() => inspect(binary)).toThrow("unsafe_ancestor_mode");
+  expect(inspect(binary, false, true)?.isFile()).toBe(true);
+});
+
+test("generated plist has exactly the bounded service contract and app accepts no input", async () => {
+  const { plist, launcher, appEntry, appInfo } = await import(
+    "../../ops/local-console/generated.ts"
+  );
+  const { argumentsFor } = await import("../../ops/local-console/cli.ts");
+  const f = fixture();
+  const file = `${f.root}/agent.plist`;
+  writeFileSync(file, plist(f.base), { mode: 0o600 });
+  const parsed = Bun.spawnSync(["/usr/bin/plutil", "-convert", "json", "-o", "-", file]);
+  expect(parsed.exitCode).toBe(0);
+  expect(JSON.parse(parsed.stdout.toString())).toEqual({
+    Label: "com.osborn.brain-local",
+    ProgramArguments: [`${f.base}/bin/brain-local`],
+    RunAtLoad: true,
+    KeepAlive: { SuccessfulExit: false },
+    ThrottleInterval: 30,
+    ExitTimeOut: 300,
+    ProcessType: "Background",
+    Umask: 63,
+    StandardOutPath: `${f.base}/data/logs/service.stdout.log`,
+    StandardErrorPath: `${f.base}/data/logs/service.stderr.log`,
+  });
+  const open = `${f.root}/open`;
+  writeFileSync(open, `#!/bin/sh\nprintf '%s\\n' "$@" > '${f.root}/opened'\n`, { mode: 0o700 });
+  const app = `${f.root}/app`;
+  writeFileSync(app, appEntry(process.getuid?.() ?? 1, f.options.launchctl, open), { mode: 0o700 });
+  expect(Bun.spawnSync([app], { env: { PATH: "/missing" } }).exitCode).toBe(0);
+  expect(readFileSync(`${f.root}/opened`, "utf8")).toBe("http://127.0.0.1:43127/\n");
+  expect(readFileSync(f.log, "utf8")).toContain(
+    JSON.stringify(["kickstart", `gui/${process.getuid?.()}/com.osborn.brain-local`]),
+  );
+  writeFileSync(`${f.root}/running`, "");
+  writeFileSync(f.log, "");
+  expect(Bun.spawnSync([app]).exitCode).toBe(0);
+  expect(readFileSync(f.log, "utf8")).not.toContain("kickstart");
+  const before = readFileSync(f.log, "utf8");
+  expect(Bun.spawnSync([app, "http://evil.invalid/"]).exitCode).toBe(64);
+  expect(readFileSync(f.log, "utf8")).toBe(before);
+  expect(appInfo).toContain("<string>APPL</string>");
+  expect(launcher(f.base, f.options.bun)).not.toContain(repository);
+  for (const args of [
+    ["install", "--token", "secret"],
+    ["uninstall", "--label", "com.other"],
+    ["build", "--source", "/a", "--source", "/b"],
+  ])
+    expect(() => argumentsFor(args)).toThrow("invalid_arguments");
+});
+
+async function sourceFixture(f: ReturnType<typeof fixture>) {
+  const { PRODUCT_FILES } = await import("../../ops/local-console/release.ts");
+  const { default: dependencies } = await import(
+    "../../ops/local-console/runtime-dependencies.json"
+  );
+  const source = `${f.root}/development-checkout`;
+  for (const key of [...PRODUCT_FILES, ...Object.keys(dependencies)]) {
+    mkdirSync(path.dirname(`${source}/${key}`), { recursive: true, mode: 0o700 });
+    writeFileSync(`${source}/${key}`, readFileSync(`${repository}/${key}`), { mode: 0o600 });
+  }
+  return source;
+}
+async function buildSource(source: string, destination: string) {
+  return buildRelease({
+    source,
+    destination,
+    curatorPackage:
+      "/Volumes/AIMATE_WORK/Developer/CodeX/osborn-skill-catalog-curator/skills/content/osborn-vault-curator",
+    curatorManifest:
+      "/Volumes/AIMATE_WORK/Developer/CodeX/osborn-skill-catalog-curator/releases/organization__osborn/content.osborn-vault-curator/0.8.0-osborn.2.json",
+  });
+}
+test("copied runtime works after hiding the source checkout; release excludes private and development inputs", async () => {
+  const f = fixture(),
+    source = await sourceFixture(f);
+  for (const key of [
+    ".env",
+    "credentials.json",
+    ".git/config",
+    "tests/private.ts",
+    "research/raw.md",
+    "tasks/input.json",
+    "runtime/brain.sqlite",
+    "vault/private.md",
+  ]) {
+    mkdirSync(path.dirname(`${source}/${key}`), { recursive: true, mode: 0o700 });
+    writeFileSync(`${source}/${key}`, "synthetic-do-not-package", { mode: 0o600 });
+  }
+  const release = await buildSource(source, `${f.root}/release`);
+  renameSync(source, `${source}-hidden`);
+  const result = await install({ ...f.options, release: release.root, releaseId: release.id });
+  expect(result.runtime_check.composition).toBe("verified");
+  const { inventory } = await import("../../ops/local-console/files.ts");
+  const files = inventory(`${f.base}/releases/${release.id}`);
+  expect(files.some((k) => /^(tests|tasks|research|runtime|vault|\.git)\//.test(k))).toBe(false);
+  for (const key of files)
+    expect(readFileSync(`${release.root}/${key}`, "utf8")).not.toContain(
+      "synthetic-do-not-package",
+    );
+  const run = Bun.spawnSync([`${f.base}/bin/brain-local`, "check"], {
+    cwd: f.root,
+    env: {
+      PATH: "/does-not-exist",
+      NODE_OPTIONS: "--require=/missing",
+      BUN_OPTIONS: "--bad",
+      NODE_PATH: source,
+    },
+  });
+  expect(run.exitCode).toBe(0);
+  expect(JSON.parse(run.stdout.toString()).model_work).toBe("not_started");
+});
+test("failed update activation restores the prior pointer, launcher, app and loaded service; retry succeeds", async () => {
+  const f = fixture(),
+    source = await sourceFixture(f);
+  const first = await buildSource(source, `${f.root}/one`);
+  await install({ ...f.options, release: first.root, releaseId: first.id });
+  const config = readFileSync(`${f.base}/data/config/runtime.json`, "utf8");
+  const cli = `${source}/src/cli/brain-local-runtime.ts`;
+  writeFileSync(cli, `${readFileSync(cli, "utf8")}\n// synthetic update fixture\n`);
+  const next = await buildSource(source, `${f.root}/two`);
+  expect(next.id).not.toBe(first.id);
+  writeFileSync(`${f.root}/fail-bootstrap`, "once", { mode: 0o600 });
+  await expect(install({ ...f.options, release: next.root, releaseId: next.id })).rejects.toThrow(
+    "service_bootstrap_failed",
+  );
+  expect(readFileSync(`${f.base}/current-release`, "utf8").trim()).toBe(first.id);
+  expect(readFileSync(`${f.base}/data/config/runtime.json`, "utf8")).toBe(config);
+  expect(existsSync(`${f.root}/loaded`)).toBe(true);
+  expect(readdirSync(`${f.home}/Applications`)).toEqual(["OSBORN Brain.app"]);
+  expect(readdirSync(`${f.base}/releases`).some((k) => k.startsWith(".stage-"))).toBe(false);
+  expect(Bun.spawnSync([`${f.base}/bin/brain-local`, "check"]).exitCode).toBe(0);
+  await install({ ...f.options, release: next.root, releaseId: next.id });
+  expect(readFileSync(`${f.base}/current-release`, "utf8").trim()).toBe(next.id);
+  expect(readFileSync(`${f.base}/data/config/runtime.json`, "utf8")).toBe(config);
+}, 30_000);
+test("runtime check failure and plist lint failure do not activate an update or alter prior service files", async () => {
+  const f = fixture(),
+    source = await sourceFixture(f);
+  const first = await buildSource(source, `${f.root}/one`);
+  await install({ ...f.options, release: first.root, releaseId: first.id });
+  const before = readFileSync(f.log, "utf8");
+  writeFileSync(
+    `${source}/src/cli/brain-local-runtime.ts`,
+    'throw new Error("synthetic check failure");\n',
+  );
+  const bad = await buildSource(source, `${f.root}/bad`);
+  await expect(install({ ...f.options, release: bad.root, releaseId: bad.id })).rejects.toThrow(
+    "runtime_check_failed",
+  );
+  expect(readFileSync(f.log, "utf8")).toBe(before);
+  const fakePlutil = `${f.root}/plutil`;
+  writeFileSync(fakePlutil, "#!/bin/sh\nexit 7\n", { mode: 0o700 });
+  await expect(
+    install({ ...f.options, plutil: fakePlutil, release: first.root, releaseId: first.id }),
+  ).rejects.toThrow("plist_validation_failed");
+  expect(readFileSync(f.log, "utf8")).toBe(before);
+  expect(readFileSync(`${f.base}/current-release`, "utf8").trim()).toBe(first.id);
+  expect(readdirSync(`${f.home}/Applications`)).toEqual(["OSBORN Brain.app"]);
+  expect(readdirSync(`${f.base}/releases`).some((k) => k.startsWith(".stage-"))).toBe(false);
+}, 30_000);
+test("exact inventory rejects missing and extra files, rehashed dependency drift, and forged release IDs", async () => {
+  const f = fixture();
+  const release = await build(f);
+  const { copyRelease, PRODUCT_FILES } = await import("../../ops/local-console/release.ts");
+  const { sha } = await import("../../ops/local-console/files.ts");
+  for (const mutation of ["extra", "missing", "dependency"]) {
+    const copy = `${f.root}/${mutation}`;
+    copyRelease(release.root, copy, release.id);
+    chmodSync(copy, 0o700);
+    if (mutation === "extra") writeFileSync(`${copy}/.env`, "synthetic", { mode: 0o600 });
+    if (mutation === "missing") {
+      chmodSync(`${copy}/src/local-console`, 0o700);
+      rmSync(`${copy}/src/local-console/page.ts`);
+    }
+    if (mutation === "dependency") {
+      const key = "node_modules/fast-deep-equal/index.js";
+      chmodSync(`${copy}/${key}`, 0o600);
+      writeFileSync(`${copy}/${key}`, "module.exports=()=>true;");
+      const manifest = JSON.parse(readFileSync(`${copy}/release-manifest.json`, "utf8"));
+      manifest.files[key] = sha(readFileSync(`${copy}/${key}`));
+      chmodSync(`${copy}/release-manifest.json`, 0o600);
+      writeFileSync(`${copy}/release-manifest.json`, JSON.stringify(manifest));
+      expect(() => validateRelease(copy, sha(JSON.stringify(manifest)))).toThrow(
+        "dependency_package_drift",
+      );
+    } else expect(() => validateRelease(copy, release.id)).toThrow("release_inventory_mismatch");
+  }
+  expect(PRODUCT_FILES).toContain("src/local-console/backup-control.ts");
+  expect(() => validateRelease(release.root, "0".repeat(64))).toThrow("release_manifest_mismatch");
+});
+test("dependency versions, private modes, hardlinks, symlink leaves and config drift fail closed", async () => {
+  const f = fixture(),
+    release = await build(f);
+  const opts = { ...f.options, release: release.root, releaseId: release.id };
+  await expect(install({ ...opts, claudeVersion: "9.9.9" })).rejects.toThrow("dependency_version");
+  const fakeBun = `${f.root}/wrong-bun`;
+  writeFileSync(fakeBun, "#!/bin/sh\nprintf '1.3.12\\n'\n", { mode: 0o700 });
+  await expect(install({ ...opts, bun: fakeBun })).rejects.toThrow("dependency_version");
+  const fakePy = `${f.root}/wrong-python`;
+  writeFileSync(fakePy, "#!/bin/sh\nprintf 'Python 3.8.1\\n'\n", { mode: 0o700 });
+  await expect(install({ ...opts, python: fakePy })).rejects.toThrow("dependency_version");
+  await install(opts);
+  const config = `${f.base}/data/config/runtime.json`,
+    original = readFileSync(config, "utf8"),
+    before = readFileSync(f.log, "utf8");
+  for (const mutation of ["mode", "schema", "symlink", "hardlink"]) {
+    if (mutation === "mode") chmodSync(config, 0o644);
+    if (mutation === "schema")
+      writeFileSync(config, JSON.stringify({ ...JSON.parse(original), token: "synthetic-secret" }));
+    if (mutation === "symlink") {
+      renameSync(config, `${config}.safe`);
+      symlinkSync(`${config}.safe`, config);
+    }
+    if (mutation === "hardlink") {
+      const { linkSync } = await import("node:fs");
+      linkSync(config, `${f.root}/config-link`);
+    }
+    await expect(install(opts)).rejects.toThrow();
+    expect(readFileSync(f.log, "utf8")).toBe(before);
+    if (mutation === "symlink") {
+      rmSync(config);
+      renameSync(`${config}.safe`, config);
+    }
+    if (mutation === "hardlink") rmSync(`${f.root}/config-link`);
+    chmodSync(config, 0o600);
+    writeFileSync(config, original);
+  }
+  const app = `${f.home}/Applications/OSBORN Brain.app`;
+  writeFileSync(`${app}/user-file`, "keep", { mode: 0o600 });
+  await expect(uninstall(f.options)).rejects.toThrow("unmanaged_app_content");
+  expect(readFileSync(`${app}/user-file`, "utf8")).toBe("keep");
+}, 30_000);
+
+test("stable launcher and generated app modes are repaired without rewriting data; installed uninstaller survives source removal", async () => {
+  const f = fixture(),
+    source = await sourceFixture(f);
+  const release = await buildSource(source, `${f.root}/release`);
+  await install({ ...f.options, release: release.root, releaseId: release.id });
+  renameSync(source, `${source}-hidden`);
+  const launcher = `${f.base}/bin/brain-local`,
+    app = `${f.home}/Applications/OSBORN Brain.app/Contents/MacOS/OSBORN Brain`;
+  const config = `${f.base}/data/config/runtime.json`,
+    before = readFileSync(config, "utf8"),
+    mtime = lstatSync(config).mtimeMs;
+  chmodSync(launcher, 0o600);
+  chmodSync(app, 0o600);
+  writeFileSync(app, "damaged");
+  await install({ ...f.options, release: release.root, releaseId: release.id });
+  expect(lstatSync(launcher).mode & 0o777).toBe(0o700);
+  expect(lstatSync(app).mode & 0o777).toBe(0o700);
+  expect(lstatSync(config).mtimeMs).toBe(mtime);
+  expect(readFileSync(config, "utf8")).toBe(before);
+  const command = `${f.base}/releases/${release.id}/ops/local-console/cli.ts`;
+  const result = Bun.spawnSync(
+    [
+      f.options.bun,
+      "--no-env-file",
+      command,
+      "uninstall",
+      "--home",
+      f.home,
+      "--python",
+      f.options.python,
+      "--launchctl",
+      f.options.launchctl,
+    ],
+    { cwd: f.root, env: { PATH: "/missing" } },
+  );
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(result.stdout.toString())).toEqual({ ok: true, preserved: true });
+  expect(existsSync(launcher)).toBe(false);
+  expect(existsSync(config)).toBe(true);
+  expect(readFileSync(f.log, "utf8")).toContain(
+    JSON.stringify(["bootout", `gui/${process.getuid?.()}/com.osborn.brain-local`]),
+  );
+}, 30_000);
+
+test("rejects overlapping installation containers and non-normal trailing separators", async () => {
+  const f = fixture(),
+    release = await build(f);
+  for (const base of [
+    `${f.home}/Library`,
+    `${f.home}/Library/LaunchAgents`,
+    `${f.home}/Applications`,
+    `${f.root}/target/`,
+  ]) {
+    await expect(
+      install({ ...f.options, base, release: release.root, releaseId: release.id }),
+    ).rejects.toThrow();
+    expect(existsSync(f.log)).toBe(false);
+  }
+});
+
+test("release inventory rejects unexpected empty directories and unsafe directory modes", async () => {
+  const f = fixture(),
+    release = await build(f);
+  chmodSync(release.root, 0o700);
+  mkdirSync(`${release.root}/.git`, { mode: 0o700 });
+  expect(() => validateRelease(release.root, release.id)).toThrow("release_inventory_mismatch");
+  rmSync(`${release.root}/.git`, { recursive: true });
+  chmodSync(`${release.root}/src/local-console`, 0o777);
+  expect(() => validateRelease(release.root, release.id)).toThrow();
+});
+
+test("existing data and config are never reconstructed or adopted implicitly", async () => {
+  const f = fixture(),
+    release = await build(f);
+  const opts = { ...f.options, release: release.root, releaseId: release.id };
+  await install(opts);
+  const before = readFileSync(f.log, "utf8");
+  rmSync(`${f.base}/data/config/local-console.json`);
+  await expect(install(opts)).rejects.toThrow();
+  expect(existsSync(`${f.base}/data/config/local-console.json`)).toBe(false);
+  rmSync(`${f.base}/data/receipts`, { recursive: true });
+  await expect(install(opts)).rejects.toThrow();
+  expect(existsSync(`${f.base}/data/receipts`)).toBe(false);
+  expect(readFileSync(f.log, "utf8")).toBe(before);
+  const other = `${f.root}/unowned`;
+  mkdirSync(`${other}/data`, { recursive: true, mode: 0o700 });
+  writeFileSync(`${other}/data/brain.sqlite`, "existing data", { mode: 0o600 });
+  await expect(install({ ...opts, base: other })).rejects.toThrow("unmanaged_destination");
+  expect(readdirSync(`${other}/data`)).toEqual(["brain.sqlite"]);
+});
+
+test("a failed first install cleans transaction-owned data and releases and can be retried", async () => {
+  const f = fixture(),
+    release = await build(f);
+  const plutil = `${f.root}/plutil`;
+  writeFileSync(plutil, "#!/bin/sh\nexit 7\n", { mode: 0o700 });
+  await expect(
+    install({ ...f.options, plutil, release: release.root, releaseId: release.id }),
+  ).rejects.toThrow("plist_validation_failed");
+  expect(existsSync(`${f.base}/data`)).toBe(false);
+  expect(existsSync(`${f.base}/current-release`)).toBe(false);
+  expect(readdirSync(`${f.base}/releases`)).toEqual([]);
+  expect(existsSync(f.log)).toBe(false);
+  await install({ ...f.options, release: release.root, releaseId: release.id });
+  expect(Bun.spawnSync([`${f.base}/bin/brain-local`, "check"]).exitCode).toBe(0);
+});
+
+test("partial bootstrap failure is booted out before restoring the previous service", async () => {
+  const f = fixture(),
+    source = await sourceFixture(f);
+  const first = await buildSource(source, `${f.root}/one`);
+  await install({ ...f.options, release: first.root, releaseId: first.id });
+  const file = `${source}/src/cli/brain-local-runtime.ts`;
+  writeFileSync(file, `${readFileSync(file, "utf8")}\n// update\n`);
+  const next = await buildSource(source, `${f.root}/two`);
+  writeFileSync(`${f.root}/partial-bootstrap`, "once", { mode: 0o600 });
+  await expect(install({ ...f.options, release: next.root, releaseId: next.id })).rejects.toThrow(
+    "service_bootstrap_failed",
+  );
+  expect(readFileSync(`${f.base}/current-release`, "utf8").trim()).toBe(first.id);
+  expect(readFileSync(`${f.root}/loaded`, "utf8")).toBe("");
+  expect(Bun.spawnSync([`${f.base}/bin/brain-local`, "check"]).exitCode).toBe(0);
+}, 30_000);
+
+test("uninstall rejects extra empty app directories and a failed bootout preserves every entry", async () => {
+  const f = fixture(),
+    release = await build(f);
+  await install({ ...f.options, release: release.root, releaseId: release.id });
+  const app = `${f.home}/Applications/OSBORN Brain.app`;
+  mkdirSync(`${app}/user-directory`, { mode: 0o700 });
+  await expect(uninstall(f.options)).rejects.toThrow("unmanaged_app_content");
+  expect(existsSync(`${app}/user-directory`)).toBe(true);
+  rmSync(`${app}/user-directory`, { recursive: true });
+  writeFileSync(`${f.root}/fail-bootout`, "", { mode: 0o600 });
+  await expect(uninstall(f.options)).rejects.toThrow("service_bootout_failed");
+  expect(existsSync(app)).toBe(true);
+  expect(existsSync(`${f.base}/bin/brain-local`)).toBe(true);
+  expect(existsSync(`${f.home}/Library/LaunchAgents/com.osborn.brain-local.plist`)).toBe(true);
+});
+
+test("same release is data-idempotent and never reloads an already loaded exact service", async () => {
+  const f = fixture(),
+    release = await build(f);
+  const options = { ...f.options, release: release.root, releaseId: release.id };
+  await install(options);
+  const { inventory } = await import("../../ops/local-console/files.ts");
+  const snapshot = () =>
+    Object.fromEntries(
+      inventory(`${f.base}/data`).map((key) => [
+        key,
+        {
+          bytes: readFileSync(`${f.base}/data/${key}`).toString("hex"),
+          mtime: lstatSync(`${f.base}/data/${key}`).mtimeMs,
+        },
+      ]),
+    );
+  const before = snapshot();
+  writeFileSync(f.log, "");
+  await install(options);
+  expect(snapshot()).toEqual(before);
+  expect(
+    readFileSync(f.log, "utf8")
+      .trim()
+      .split("\n")
+      .map((s) => JSON.parse(s)),
+  ).toEqual([["print", `gui/${process.getuid?.()}/com.osborn.brain-local`]]);
+});
+
+test("an unowned loaded label is not replaced or booted out", async () => {
+  const f = fixture(),
+    release = await build(f);
+  writeFileSync(`${f.root}/loaded`, "preexisting", { mode: 0o600 });
+  await expect(
+    install({ ...f.options, release: release.root, releaseId: release.id }),
+  ).rejects.toThrow("unmanaged_service");
+  expect(readFileSync(`${f.root}/loaded`, "utf8")).toBe("preexisting");
+  expect(readFileSync(f.log, "utf8")).not.toMatch(/bootout|bootstrap/);
+  expect(existsSync(`${f.base}/data`)).toBe(false);
+});
+
+test("first activation failure preserves anything the newly started service could have written", async () => {
+  const f = fixture(),
+    release = await build(f);
+  const fake = readFileSync(f.options.launchctl, "utf8");
+  writeFileSync(
+    f.options.launchctl,
+    fake.replace(
+      "writeFileSync(root+'/loaded','partial');",
+      `writeFileSync(root+'/loaded','partial');writeFileSync(${JSON.stringify(`${f.base}/data/brain.sqlite`)},'newly written data',{mode:0o600});`,
+    ),
+  );
+  writeFileSync(`${f.root}/partial-bootstrap`, "once", { mode: 0o600 });
+  const options = { ...f.options, release: release.root, releaseId: release.id };
+  await expect(install(options)).rejects.toThrow("service_bootstrap_failed");
+  expect(readFileSync(`${f.base}/data/brain.sqlite`, "utf8")).toBe("newly written data");
+  await install(options);
+  expect(readFileSync(`${f.base}/data/brain.sqlite`, "utf8")).toBe("newly written data");
+});

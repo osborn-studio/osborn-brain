@@ -1,0 +1,164 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/canonical-fixture-note-v1.json",
+  "title": "OSBORN Brain Generated Canonical Fixture Frontmatter",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "canonical_id",
+    "type",
+    "title",
+    "maturity",
+    "lifecycle",
+    "review_state",
+    "confidence",
+    "sensitivity",
+    "provider_policy",
+    "created",
+    "updated",
+    "provenance",
+    "related",
+    "derived_from",
+    "merged_into",
+    "fixture"
+  ],
+  "properties": {
+    "schema_version": { "const": "osborn-core-v1" },
+    "canonical_id": {
+      "type": "string",
+      "pattern": "^cnt_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "type": {
+      "enum": ["source", "person", "company", "thesis", "evidence", "decision", "verbatim", "daily"]
+    },
+    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "maturity": { "enum": ["seed", "developing", "mature", "evergreen"] },
+    "lifecycle": { "enum": ["active", "archived", "tombstone"] },
+    "review_state": {
+      "enum": ["not_reviewed", "needs_review", "approved", "rejected"]
+    },
+    "confidence": { "enum": ["high", "medium", "low"] },
+    "sensitivity": { "const": "internal" },
+    "provider_policy": { "const": "local_only" },
+    "effective_date": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+    },
+    "created": { "$ref": "#/definitions/timestamp" },
+    "updated": { "$ref": "#/definitions/timestamp" },
+    "provenance": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source_event_id", "channel", "source_url", "captured_at"],
+        "properties": {
+          "source_event_id": {
+            "type": "string",
+            "pattern": "^evt_[0-9A-HJKMNP-TV-Z]{26}$"
+          },
+          "channel": { "const": "manual" },
+          "source_url": { "type": "string", "pattern": "^fixture://[a-z0-9/_-]+$" },
+          "captured_at": { "$ref": "#/definitions/timestamp" }
+        }
+      }
+    },
+    "related": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^\\[\\[[^\\]]+\\]\\]$" }
+    },
+    "derived_from": {
+      "type": "array",
+      "items": { "type": "string", "pattern": "^cnt_[0-9A-HJKMNP-TV-Z]{26}$" },
+      "uniqueItems": true
+    },
+    "merged_into": {
+      "anyOf": [{ "type": "null" }, { "type": "string", "pattern": "^cnt_[0-9A-HJKMNP-TV-Z]{26}$" }]
+    },
+    "fixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fixture_id", "scenario", "case"],
+      "properties": {
+        "fixture_id": { "type": "string", "pattern": "^fx_[a-z0-9_-]{3,64}$" },
+        "scenario": {
+          "enum": ["person_meeting", "investment", "project_decision", "verbatim_writing"]
+        },
+        "case": {
+          "enum": ["standard", "rename", "duplicate_candidate", "gap", "temporal"]
+        },
+        "previous_path": { "type": "string", "pattern": "^[^/].*\\.md$" },
+        "previous_slug": { "type": "string", "pattern": "^[^/].*$" },
+        "expected_gap": { "type": "string", "minLength": 1, "maxLength": 300 }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "fixture": {
+            "type": "object",
+            "properties": { "case": { "const": "rename" } },
+            "required": ["case"]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "fixture": {
+            "type": "object",
+            "properties": {
+              "previous_path": {},
+              "previous_slug": {}
+            },
+            "required": ["previous_path", "previous_slug"]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "fixture": {
+            "type": "object",
+            "properties": { "case": { "const": "gap" } },
+            "required": ["case"]
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "fixture": {
+            "type": "object",
+            "properties": { "expected_gap": {} },
+            "required": ["expected_gap"]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "fixture": {
+            "type": "object",
+            "properties": { "case": { "const": "temporal" } },
+            "required": ["case"]
+          }
+        }
+      },
+      "then": {
+        "properties": { "effective_date": {} },
+        "required": ["effective_date"]
+      }
+    }
+  ],
+  "definitions": {
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    }
+  }
+}

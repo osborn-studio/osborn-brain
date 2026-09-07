@@ -1,0 +1,50 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/heldout-candidate-lock.schema.json",
+  "title": "OSBORN Held-out Candidate Lock",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "candidate_commit", "candidate_files", "fixture_corpus", "policy"],
+  "properties": {
+    "schema_version": { "const": "osborn-heldout-lock-v1" },
+    "candidate_commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "candidate_files": {
+      "type": "array",
+      "minItems": 5,
+      "maxItems": 5,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "sha256"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+        }
+      }
+    },
+    "fixture_corpus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "count", "sha256"],
+      "properties": {
+        "path": { "const": "fixtures/canonical" },
+        "count": { "const": 40 },
+        "sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+      }
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "aggregate_only",
+        "invalidated_by_candidate_change",
+        "baseline_precedes_heldout"
+      ],
+      "properties": {
+        "aggregate_only": { "const": true },
+        "invalidated_by_candidate_change": { "const": true },
+        "baseline_precedes_heldout": { "const": true }
+      }
+    }
+  }
+}

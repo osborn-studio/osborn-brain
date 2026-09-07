@@ -1,0 +1,34 @@
+{
+  "$schema": "./version-manifest.schema.json",
+  "manifestVersion": 1,
+  "project": {
+    "commit": "874656356bea8ae807243679f0628762b77bf4fb",
+    "version": "0.1.0"
+  },
+  "gbrain": {
+    "commit": "f72de97943eb9dc1292a80f85d19db7e311855dc",
+    "dirty": false,
+    "source": "official-upstream",
+    "version": "0.42.62.0"
+  },
+  "schemaPack": {
+    "hash": "unknown",
+    "name": "unresolved"
+  },
+  "storage": {
+    "engine": "pglite",
+    "imageDigest": "sha256:1d533553fefe4f12e5d80c7b80622ba0c382abb5758856f52983d8789179f0fb"
+  },
+  "runtime": {
+    "bunVersion": "1.3.13"
+  },
+  "models": {
+    "embedding": {
+      "dimension": null,
+      "id": "unknown"
+    },
+    "reranker": {
+      "id": "unknown"
+    }
+  }
+}

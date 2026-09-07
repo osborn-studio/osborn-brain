@@ -1,0 +1,179 @@
+{
+  "config_version": "2.0.0-osborn.1",
+  "framework": "8-dimension article quality rating (110-point scale, deterministic, zero-LLM)",
+  "provenance": {
+    "finance_profile": "Exact rules from source framework V2.0 (rating_config.json v2.0, content_quality.py)",
+    "other_profiles": "biopharma/technology/socio-political/linguistics/mindset lists are conservative OSBORN reconstructions; the source only names them and gives partial mindset keywords + reserved source_weight_bonus values. See release/provenance.md.",
+    "source_weight_bonus": "Reserved for future source weighting; NOT scored in V2. Values preserved from the source: finance 15, technology 10, linguistics 5, mindset 5."
+  },
+  "max_score": 110,
+  "fast_reject": {
+    "min_body_length": 200,
+    "title_blacklist": ["早报", "晚安", "快讯", "一图读懂", "速看", "速报", "早安"]
+  },
+  "thresholds": {
+    "levels": { "S": 80, "A": 60, "B": 40 },
+    "below": "C"
+  },
+  "dimensions": {
+    "depth": {
+      "max": 30,
+      "ladder": [
+        { "min_chars": 5000, "score": 30, "label": "deep" },
+        { "min_chars": 2000, "score": 20, "label": "medium" },
+        { "min_chars": 500, "score": 10, "label": "shallow" },
+        { "min_chars": 0, "score": 0, "label": "minimal" }
+      ]
+    },
+    "data_indicators": {
+      "max": 10,
+      "pattern": "\\d+\\.?\\d*%?|[¥$]\\d+",
+      "ladder": [
+        { "min_count": 10, "score": 10 },
+        { "min_count": 5, "score": 7 },
+        { "min_count": 1, "score": 3 },
+        { "min_count": 0, "score": 0 }
+      ]
+    },
+    "domain_terms": {
+      "max": 8,
+      "terms": [
+        "估值",
+        "DCF",
+        "营收",
+        "利润",
+        "毛利率",
+        "临床",
+        "靶点",
+        "FDA",
+        "Phase",
+        "NDA",
+        "AI",
+        "模型",
+        "Agent",
+        "API",
+        "ROI",
+        "TAM"
+      ],
+      "ladder": [
+        { "min_count": 5, "score": 8 },
+        { "min_count": 2, "score": 5 },
+        { "min_count": 1, "score": 2 },
+        { "min_count": 0, "score": 0 }
+      ]
+    },
+    "citations": {
+      "max": 7,
+      "tiers": [
+        { "name": "tier1", "pattern": "来源|作者|引用|根据|数据显示|报告", "score": 7 },
+        { "name": "tier2", "pattern": "据|报道|分析|研究", "score": 4 }
+      ]
+    },
+    "headings": {
+      "max": 10,
+      "pattern": "[一二三四五六七八九十]+[、.]\\s*[^，。！？\\n]{3,20}",
+      "ladder": [
+        { "min_count": 3, "score": 10 },
+        { "min_count": 1, "score": 5 },
+        { "min_count": 0, "score": 0 }
+      ]
+    },
+    "lists": {
+      "max": 8,
+      "pattern": "[•·\\-]\\s*[^，。！？\\n]{3,}",
+      "ladder": [
+        { "min_count": 3, "score": 8 },
+        { "min_count": 1, "score": 4 },
+        { "min_count": 0, "score": 0 }
+      ]
+    },
+    "conclusion": {
+      "max": 7,
+      "pattern": "总结|结论|综上|因此|所以|建议|展望",
+      "score": 7
+    },
+    "research_value": {
+      "max": 30,
+      "matching": {
+        "exact_categories": [
+          "finance",
+          "biopharma",
+          "technology",
+          "socio-political",
+          "linguistics",
+          "mindset"
+        ],
+        "fuzzy": [
+          {
+            "category_contains": ["biopharma", "clinical", "drug", "medical", "pharma"],
+            "profile": "biopharma"
+          },
+          { "category_contains": ["tech", "ai", "code", "engineering"], "profile": "technology" }
+        ],
+        "default_profile": "finance"
+      }
+    }
+  },
+  "domain_profiles": {
+    "finance": {
+      "keywords": {
+        "primary": { "list": ["投资", "估值", "财务", "分析", "策略", "研报"], "score": 10 },
+        "secondary": { "list": ["市场", "竞争", "格局", "趋势"], "score": 5 },
+        "tertiary": { "list": ["数据", "统计", "增长", "规模"], "score": 5 },
+        "research_weight_bonus": { "list": ["投资", "估值", "财务"], "score": 10 }
+      },
+      "source_weight_bonus": 15
+    },
+    "biopharma": {
+      "_derivation": "OSBORN conservative reconstruction (source names the profile only)",
+      "keywords": {
+        "primary": { "list": ["临床", "靶点", "FDA", "Phase", "NDA", "药物"], "score": 10 },
+        "secondary": { "list": ["管线", "适应症", "疗效", "安全性"], "score": 5 },
+        "tertiary": { "list": ["患者", "试验", "医学", "疾病"], "score": 5 },
+        "research_weight_bonus": { "list": ["临床", "靶点", "FDA"], "score": 10 }
+      }
+    },
+    "technology": {
+      "_derivation": "OSBORN conservative reconstruction (source names the profile only)",
+      "keywords": {
+        "primary": { "list": ["技术", "架构", "算法", "代码", "工程", "系统"], "score": 10 },
+        "secondary": { "list": ["性能", "部署", "平台", "协议"], "score": 5 },
+        "tertiary": { "list": ["数据", "模型", "API", "AI"], "score": 5 },
+        "research_weight_bonus": { "list": ["架构", "算法", "工程"], "score": 10 }
+      },
+      "source_weight_bonus": 10
+    },
+    "socio-political": {
+      "_derivation": "OSBORN conservative reconstruction (source names the profile only)",
+      "keywords": {
+        "primary": { "list": ["政策", "制度", "治理", "社会", "选举", "国际"], "score": 10 },
+        "secondary": { "list": ["法律", "监管", "改革", "外交"], "score": 5 },
+        "tertiary": { "list": ["人口", "民意", "经济", "文化"], "score": 5 },
+        "research_weight_bonus": { "list": ["政策", "制度", "治理"], "score": 10 }
+      }
+    },
+    "linguistics": {
+      "_derivation": "OSBORN conservative reconstruction (source names the profile only; reserved source_weight_bonus value present in source)",
+      "keywords": {
+        "primary": { "list": ["语法", "语义", "语用", "句法", "音系", "词汇"], "score": 10 },
+        "secondary": { "list": ["语料", "话语", "方言", "习得"], "score": 5 },
+        "tertiary": { "list": ["语言", "文本", "翻译", "语篇"], "score": 5 },
+        "research_weight_bonus": { "list": ["语法", "语义", "语用"], "score": 10 }
+      },
+      "source_weight_bonus": 5
+    },
+    "mindset": {
+      "_derivation": "Primary keyword list taken verbatim from the source (mindset 主词为 提问/思维/思考/认知/逻辑/模型/框架/苏格拉底); remaining tiers are conservative reconstruction",
+      "keywords": {
+        "primary": {
+          "list": ["提问", "思维", "思考", "认知", "逻辑", "模型", "框架", "苏格拉底"],
+          "score": 10
+        },
+        "secondary": { "list": ["反思", "批判", "推理", "心智"], "score": 5 },
+        "tertiary": { "list": ["学习", "方法", "洞察", "决策"], "score": 5 },
+        "research_weight_bonus": { "list": ["思维", "认知", "逻辑"], "score": 10 }
+      },
+      "source_weight_bonus": 5
+    }
+  }
+}

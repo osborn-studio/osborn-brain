@@ -1,0 +1,23 @@
+{
+  "event_version": 1,
+  "event_id": "evt_01J00000000000000000000000",
+  "offset": 1,
+  "event_type": "canonical.created",
+  "aggregate_type": "canonical",
+  "aggregate_id": "cnt_01J00000000000000000000000",
+  "occurred_at": "2026-07-18T10:00:00.000Z",
+  "recorded_at": "2026-07-18T10:00:01.000Z",
+  "actor": {
+    "actor_type": "system",
+    "actor_id": "osborn-brain"
+  },
+  "idempotency_key": "canonical:create:alpha",
+  "causation_event_id": null,
+  "correlation_id": "cor_fixture_alpha",
+  "payload": {
+    "canonical_id": "cnt_01J00000000000000000000000",
+    "object_type": "decision",
+    "path": "decisions/alpha.md",
+    "slug": "decisions/alpha"
+  }
+}

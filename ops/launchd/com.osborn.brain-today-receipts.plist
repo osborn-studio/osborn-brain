@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.osborn.brain-today-receipts</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/osborn/.osborn/bin/osborn-brain-today</string>
+    <string>receipts</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>300</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>ThrottleInterval</key>
+  <integer>60</integer>
+  <key>StandardOutPath</key>
+  <string>/Users/osborn/Library/Logs/osborn-brain/today-receipts.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/osborn/Library/Logs/osborn-brain/today-receipts.err.log</string>
+</dict>
+</plist>

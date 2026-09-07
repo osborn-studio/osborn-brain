@@ -1,0 +1,13 @@
+* text=auto eol=lf
+*.md text diff=markdown
+*.json text
+*.jsonl text
+*.yaml text
+*.yml text
+*.ts text
+*.tsx text
+*.sql text
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.pdf binary

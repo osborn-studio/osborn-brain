@@ -1,0 +1,21 @@
+{
+  "event_version": 1,
+  "event_id": "evt_01J00000000000000000000001",
+  "offset": 2,
+  "event_type": "canonical.deleted",
+  "aggregate_type": "canonical",
+  "aggregate_id": "cnt_01J00000000000000000000000",
+  "occurred_at": "2026-07-18T11:00:00.000Z",
+  "recorded_at": "2026-07-18T11:00:01.000Z",
+  "actor": {
+    "actor_type": "user",
+    "actor_id": "user_fixture"
+  },
+  "idempotency_key": "canonical:delete:alpha:1",
+  "causation_event_id": "evt_01J00000000000000000000000",
+  "correlation_id": "cor_fixture_alpha",
+  "payload": {
+    "canonical_id": "cnt_01J00000000000000000000000",
+    "reason": "fixture_cleanup"
+  }
+}

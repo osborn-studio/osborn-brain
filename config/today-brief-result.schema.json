@@ -1,0 +1,183 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/today-brief-result-v1.json",
+  "title": "OSBORN Brain P1 Today Brief Result v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "state",
+    "cards",
+    "source_event_offset",
+    "generated_at",
+    "empty_message",
+    "decision"
+  ],
+  "properties": {
+    "schema_version": { "const": "osborn-today-brief-v1" },
+    "state": { "enum": ["brief", "empty"] },
+    "cards": {
+      "type": "array",
+      "maxItems": 3,
+      "items": { "$ref": "#/definitions/card" }
+    },
+    "source_event_offset": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "generated_at": { "$ref": "#/definitions/timestamp" },
+    "empty_message": {
+      "oneOf": [{ "type": "null" }, { "const": "今天没有值得打扰你的内容" }]
+    },
+    "decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "budget",
+        "eligible",
+        "selected",
+        "omitted_by_category_limit",
+        "omitted_by_budget",
+        "displacements"
+      ],
+      "properties": {
+        "budget": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "eligible": { "type": "integer", "minimum": 0 },
+        "selected": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "omitted_by_category_limit": { "$ref": "#/definitions/categoryCounts" },
+        "omitted_by_budget": { "$ref": "#/definitions/categoryCounts" },
+        "displacements": {
+          "type": "array",
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["selected_card_id", "displaced_category", "reason_code"],
+            "properties": {
+              "selected_card_id": { "$ref": "#/definitions/cardId" },
+              "displaced_category": { "const": "forgotten" },
+              "reason_code": {
+                "enum": [
+                  "time_critical_gap_before_forgotten",
+                  "high_severity_contradiction_before_forgotten"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "state": { "const": "brief" } } },
+      "then": {
+        "properties": {
+          "cards": { "type": "array", "minItems": 1 },
+          "empty_message": { "type": "null" }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "state": { "const": "empty" } } },
+      "then": {
+        "properties": {
+          "cards": { "type": "array", "maxItems": 0 },
+          "empty_message": { "const": "今天没有值得打扰你的内容" }
+        }
+      }
+    }
+  ],
+  "definitions": {
+    "cardId": { "type": "string", "pattern": "^card_[0-9a-f]{32}$" },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "categoryCounts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "forgotten": { "type": "integer", "minimum": 1 },
+        "contradiction": { "type": "integer", "minimum": 1 },
+        "gap": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_event_id", "source_url", "captured_at"],
+      "properties": {
+        "source_event_id": {
+          "type": "string",
+          "pattern": "^evt_[0-9A-HJKMNP-TV-Z]{26}$"
+        },
+        "source_url": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "captured_at": { "$ref": "#/definitions/timestamp" }
+      }
+    },
+    "card": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "card_id",
+        "canonical_id",
+        "category",
+        "kind",
+        "title",
+        "path",
+        "trigger_at",
+        "severity",
+        "time_critical",
+        "reason",
+        "provenance",
+        "actions"
+      ],
+      "properties": {
+        "card_id": { "$ref": "#/definitions/cardId" },
+        "canonical_id": {
+          "type": "string",
+          "pattern": "^cnt_[0-9A-HJKMNP-TV-Z]{26}$"
+        },
+        "category": { "enum": ["forgotten", "contradiction", "gap"] },
+        "kind": {
+          "enum": ["explicit_reminder", "verified_contradiction", "evidence_gap"]
+        },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "path": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 1024,
+          "pattern": "^(?!/)(?!.*\\\\)(?!.*(?:^|/)\\.\\.(?:/|$)).+\\.md$"
+        },
+        "trigger_at": { "$ref": "#/definitions/timestamp" },
+        "severity": {
+          "oneOf": [{ "type": "null" }, { "enum": ["low", "medium", "high", "critical"] }]
+        },
+        "time_critical": { "type": "boolean" },
+        "reason": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "detail", "priority_tier", "window_start", "window_end"],
+          "properties": {
+            "code": {
+              "enum": ["explicit_reminder_due", "verified_contradiction", "actionable_evidence_gap"]
+            },
+            "detail": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "priority_tier": { "type": "integer", "minimum": 1, "maximum": 5 },
+            "window_start": { "$ref": "#/definitions/timestamp" },
+            "window_end": { "$ref": "#/definitions/timestamp" }
+          }
+        },
+        "provenance": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": { "$ref": "#/definitions/provenance" }
+        },
+        "actions": { "const": ["open_source", "mark_acted", "snooze", "dismiss"] }
+      }
+    }
+  }
+}

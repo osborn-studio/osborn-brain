@@ -1,0 +1,45 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+.turbo/
+
+# Environment and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+secrets/
+
+# Runtime databases and projections
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.pglite/
+.gbrain/
+.runtime/
+runtime/
+inbox/
+private-candidates/
+config/real-today-candidates-*.json
+tasks/
+LOOP-STATE.json
+STATE.md
+
+# Generated reports and temporary files
+*.log
+*.tmp
+*.swp
+.tmp/
+tmp/
+
+# Platform and editor state
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

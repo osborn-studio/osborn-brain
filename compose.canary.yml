@@ -1,0 +1,20 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16@sha256:1d533553fefe4f12e5d80c7b80622ba0c382abb5758856f52983d8789179f0fb
+    environment:
+      POSTGRES_DB: osborn_canary
+      POSTGRES_PASSWORD: osborn_canary_fixture
+      POSTGRES_USER: osborn_canary
+    ports:
+      - "127.0.0.1:${OSBORN_BRAIN_CANARY_PORT:?set OSBORN_BRAIN_CANARY_PORT}:5432"
+    tmpfs:
+      - "/var/lib/postgresql/data:rw,nosuid,nodev,size=1g"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U osborn_canary -d osborn_canary
+      interval: 1s
+      timeout: 3s
+      retries: 30
+      start_period: 2s
+    stop_grace_period: 5s

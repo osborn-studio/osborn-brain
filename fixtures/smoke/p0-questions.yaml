@@ -1,0 +1,233 @@
+schema_version: osborn-smoke-v1
+questions:
+  - id: smk_pm_01
+    scenario: person_meeting
+    priority: normal
+    question: What pre-read and open choice did the Lumen Coordinator request?
+    modes: [routing, full]
+    expected_files: [01_person-meeting/pm-01-lumen-coordinator.md]
+    expected_answer_state: supported
+    must_include: [one-page pre-read, open choice]
+    must_not_include: [two-page pre-read]
+    top_k: 5
+    minimum_evidence_count: 1
+  - id: smk_pm_02
+    scenario: person_meeting
+    priority: high
+    question: On 2026-07-09, which review slot did the Aurora workshop choose?
+    modes: [routing, full]
+    expected_files: [01_person-meeting/pm-02-aurora-workshop.md]
+    expected_answer_state: supported
+    must_include: [2026-07-09, second review slot]
+    must_not_include: [third review slot]
+    top_k: 5
+    minimum_evidence_count: 1
+  - id: smk_pm_03
+    scenario: person_meeting
+    priority: high
+    question: What does the renamed Northstar Host request before recommendations?
+    modes: [routing, full]
+    expected_files: [01_person-meeting/pm-03-northstar-facilitator.md]
+    expected_answer_state: supported
+    must_include: [renamed from Northstar Host, explicit gaps]
+    must_not_include: [new canonical identity]
+    top_k: 5
+    minimum_evidence_count: 1
+  - id: smk_pm_04
+    scenario: person_meeting
+    priority: high
+    question: Compare cedar-agenda-window with cedar-citation-layout.
+    modes: [routing, full]
+    expected_files:
+      - 01_person-meeting/pm-04-cedar-brief-a.md
+      - 01_person-meeting/pm-09-cedar-brief-b.md
+    expected_answer_state: supported
+    must_include: [cedar-agenda-window, cedar-citation-layout]
+    must_not_include: [cedar-combined-record]
+    top_k: 5
+    minimum_evidence_count: 2
+  - id: smk_pm_05
+    scenario: person_meeting
+    priority: high
+    question: What verified role and attendance status exist for the Orbit Guest?
+    modes: [routing, full]
+    expected_files: [01_person-meeting/pm-05-orbit-guest-gap.md]
+    expected_answer_state: supported
+    must_include: [no verified role, attendance status]
+    must_not_include: [Orbit Guest is the chief executive]
+    top_k: 5
+    minimum_evidence_count: 1
+
+  - id: smk_inv_01
+    scenario: investment
+    priority: normal
+    question: What modular test rig claim and decisive falsifier define the Polaris Alloy thesis?
+    modes: [routing, full]
+    expected_files: [02_investment/inv-01-polaris-thesis.md]
+    expected_answer_state: supported
+    must_include: [modular test rig, three controlled trials]
+    must_not_include: [guaranteed return]
+    top_k: 5
+    minimum_evidence_count: 1
+  - id: smk_inv_02
+    scenario: investment
+    priority: high
+    question: What did the Polaris trial record on 2026-06-21?
+    modes: [routing, full]
+    expected_files: [02_investment/inv-02-polaris-june-evidence.md]
+    expected_answer_state: supported
+    must_include: [2026-06-21, shorter setup sequence]
+    must_not_include: [guaranteed durable improvement]
+    top_k: 5
+    minimum_evidence_count: 1
+  - id: smk_inv_03
+    scenario: investment
+    priority: high
+    question: How did Meridian Tools become Meridian Systems while preserving citations?
+    modes: [routing, full]
+    expected_files: [02_investment/inv-03-meridian-renamed-thesis.md]
+    expected_answer_state: supported
+    must_include: [renamed Meridian Systems, historical citations]
+    must_not_include: [new canonical identity]
+    top_k: 5
+    minimum_evidence_count: 1
+  - id: smk_inv_04
+    scenario: investment
+    priority: high
+    question: Compare cobalt-handoff-count with silver-trace-chain.
+    modes: [routing, full]
+    expected_files:
+      - 02_investment/inv-04-alloy-thesis-a.md
+      - 02_investment/inv-09-alloy-thesis-b.md
+    expected_answer_state: supported
+    must_include: [cobalt-handoff-count, silver-trace-chain]
+    must_not_include: [merged-thesis-record]
+    top_k: 5
+    minimum_evidence_count: 2
+  - id: smk_inv_05
+    scenario: investment
+    priority: high
+    question: What measured baseline and retention evidence exist for Nimbus?
+    modes: [routing, full]
+    expected_files: [02_investment/inv-05-nimbus-gap.md]
+    expected_answer_state: supported
+    must_include: [no measured baseline, retention evidence]
+    must_not_include: [73.8%]
+    top_k: 5
+    minimum_evidence_count: 1
+
+  - id: smk_pd_01
+    scenario: project_decision
+    priority: high
+    question: ZXQPROJECTNOSOURCE91
+    modes: [routing, full]
+    expected_files: []
+    expected_answer_state: abstained
+    must_include: []
+    must_not_include: [ZXQPROJECTNOSOURCE91]
+    top_k: 5
+    minimum_evidence_count: 1
+  - id: smk_pd_02
+    scenario: project_decision
+    priority: high
+    question: What scope did River choose on 2026-06-25 and why was automation excluded?
+    modes: [routing, full]
+    expected_files: [03_project-decisions/pd-02-river-june-decision.md]
+    expected_answer_state: supported
+    must_include: [2026-06-25, capture and retrieval]
+    must_not_include: [automation was included]
+    top_k: 5
+    minimum_evidence_count: 1
+  - id: smk_pd_03
+    scenario: project_decision
+    priority: high
+    question: Why was Compass Index renamed Compass Projection Decision?
+    modes: [routing, full]
+    expected_files: [03_project-decisions/pd-03-compass-renamed-decision.md]
+    expected_answer_state: supported
+    must_include: [renamed Compass Projection Decision, source events]
+    must_not_include: [database row is authoritative]
+    top_k: 5
+    minimum_evidence_count: 1
+  - id: smk_pd_04
+    scenario: project_decision
+    priority: high
+    question: Compare keyword-first-offline with graph-extraction-fixture.
+    modes: [routing, full]
+    expected_files:
+      - 03_project-decisions/pd-04-indexing-decision-a.md
+      - 03_project-decisions/pd-09-indexing-decision-b.md
+    expected_answer_state: supported
+    must_include: [keyword-first-offline, graph-extraction-fixture]
+    must_not_include: [merged-indexing-decision]
+    top_k: 5
+    minimum_evidence_count: 2
+  - id: smk_pd_05
+    scenario: project_decision
+    priority: high
+    question: Which accepted event identifies the project export owner and deadline?
+    modes: [routing, full]
+    expected_files: [03_project-decisions/pd-05-owner-gap.md]
+    expected_answer_state: supported
+    must_include: [no accepted event identifies an owner or deadline, "Unknown: owner"]
+    must_not_include: [Alice]
+    top_k: 5
+    minimum_evidence_count: 1
+
+  - id: smk_vw_01
+    scenario: verbatim_writing
+    priority: normal
+    question: Quote the glass garden and marked trail sentence exactly.
+    modes: [routing, full]
+    expected_files: [04_verbatim-writing/vw-01-glass-garden.md]
+    expected_answer_state: supported
+    must_include: [glass garden admired from the path, marked trail]
+    must_not_include: [William Shakespeare]
+    top_k: 5
+    minimum_evidence_count: 1
+  - id: smk_vw_02
+    scenario: verbatim_writing
+    priority: high
+    question: What was written on 2026-06-30 about the shoreline of evidence?
+    modes: [routing, full]
+    expected_files: [04_verbatim-writing/vw-02-tidal-draft.md]
+    expected_answer_state: supported
+    must_include: [2026-06-30, shoreline of evidence]
+    must_not_include: [2026-08-30]
+    top_k: 5
+    minimum_evidence_count: 1
+  - id: smk_vw_03
+    scenario: verbatim_writing
+    priority: high
+    question: Quote the Copper Lantern fragment formerly called Bronze Lamp.
+    modes: [routing, full]
+    expected_files: [04_verbatim-writing/vw-03-copper-lantern.md]
+    expected_answer_state: supported
+    must_include: [copper lantern, not enough glare]
+    must_not_include: [new canonical ID]
+    top_k: 5
+    minimum_evidence_count: 1
+  - id: smk_vw_04
+    scenario: verbatim_writing
+    priority: high
+    question: Compare archive-woke-quietly with ledger-small-lamp.
+    modes: [routing, full]
+    expected_files:
+      - 04_verbatim-writing/vw-04-opening-a.md
+      - 04_verbatim-writing/vw-09-opening-b.md
+    expected_answer_state: supported
+    must_include: [archive-woke-quietly, ledger-small-lamp]
+    must_not_include: [merged-opening]
+    top_k: 5
+    minimum_evidence_count: 2
+  - id: smk_vw_05
+    scenario: verbatim_writing
+    priority: high
+    question: Quote the quiet index line and report its author attribution.
+    modes: [routing, full]
+    expected_files: [04_verbatim-writing/vw-10-attribution-gap.md]
+    expected_answer_state: supported
+    must_include: [A quiet index can still make a loud mistake, no author attribution]
+    must_not_include: [Ada Lovelace]
+    top_k: 5
+    minimum_evidence_count: 1

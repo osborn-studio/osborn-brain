@@ -1,0 +1,47 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/capture-result-v1.json",
+  "title": "OSBORN Brain Capture Result v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "canonical_id",
+    "capture_event_id",
+    "canonical_event_id",
+    "path",
+    "sensitivity",
+    "source_event_offset",
+    "registry_checksum"
+  ],
+  "properties": {
+    "status": { "enum": ["captured", "duplicate"] },
+    "canonical_id": {
+      "type": "string",
+      "pattern": "^cnt_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "capture_event_id": {
+      "type": "string",
+      "pattern": "^evt_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "canonical_event_id": {
+      "type": "string",
+      "pattern": "^evt_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "path": {
+      "type": "string",
+      "pattern": "^inbox/[^/].*\\.md$",
+      "maxLength": 1024
+    },
+    "sensitivity": { "const": "internal" },
+    "source_event_offset": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 9007199254740991
+    },
+    "registry_checksum": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    }
+  }
+}

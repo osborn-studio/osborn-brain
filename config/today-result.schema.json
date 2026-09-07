@@ -1,0 +1,116 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/today-result-v1.json",
+  "title": "OSBORN Brain P0 Today Result v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["state", "card", "source_event_offset", "generated_at", "empty_message"],
+  "properties": {
+    "state": { "enum": ["candidate", "empty"] },
+    "card": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "card_id",
+            "canonical_id",
+            "kind",
+            "title",
+            "path",
+            "remind_at",
+            "reason",
+            "provenance",
+            "actions"
+          ],
+          "properties": {
+            "card_id": { "type": "string", "pattern": "^card_[0-9a-f]{32}$" },
+            "canonical_id": {
+              "type": "string",
+              "pattern": "^cnt_[0-9A-HJKMNP-TV-Z]{26}$"
+            },
+            "kind": { "const": "explicit_reminder" },
+            "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+            "path": {
+              "type": "string",
+              "minLength": 4,
+              "maxLength": 1024,
+              "pattern": "^(?!/)(?!.*\\\\)(?!.*(?:^|/)\\.\\.(?:/|$)).+\\.md$"
+            },
+            "remind_at": { "$ref": "#/definitions/timestamp" },
+            "reason": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["code", "detail", "window_start", "window_end"],
+              "properties": {
+                "code": { "const": "explicit_reminder_due" },
+                "detail": {
+                  "const": "Explicit remind_at is due within the UTC seven-day window."
+                },
+                "window_start": { "$ref": "#/definitions/timestamp" },
+                "window_end": { "$ref": "#/definitions/timestamp" }
+              }
+            },
+            "provenance": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 100,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["source_event_id", "source_url", "captured_at"],
+                "properties": {
+                  "source_event_id": {
+                    "type": "string",
+                    "pattern": "^evt_[0-9A-HJKMNP-TV-Z]{26}$"
+                  },
+                  "source_url": { "type": "string", "minLength": 1, "maxLength": 2048 },
+                  "captured_at": { "$ref": "#/definitions/timestamp" }
+                }
+              }
+            },
+            "actions": {
+              "const": ["open_source", "mark_acted", "snooze", "dismiss"]
+            }
+          }
+        }
+      ]
+    },
+    "source_event_offset": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "generated_at": { "$ref": "#/definitions/timestamp" },
+    "empty_message": {
+      "oneOf": [{ "type": "null" }, { "const": "今天没有值得打扰你的内容" }]
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "state": { "const": "candidate" } } },
+      "then": {
+        "properties": {
+          "card": { "type": "object" },
+          "empty_message": { "type": "null" }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "state": { "const": "empty" } } },
+      "then": {
+        "properties": {
+          "card": { "type": "null" },
+          "empty_message": { "const": "今天没有值得打扰你的内容" }
+        }
+      }
+    }
+  ],
+  "definitions": {
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    }
+  }
+}

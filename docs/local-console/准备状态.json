@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "checked_at": "2026-09-06T05:45:02.321696+00:00",
+  "status": "READY_TO_DEVELOP",
+  "approved_scope": "T01 first; T02–T08 subject to specified task gates",
+  "baseline_commit": "a7f465212e29482597e8dc2d58d67a18a946bcba",
+  "worktree": "/Volumes/AIMATE_WORK/Developer/CodeX/Osborn-brain-local-console",
+  "branch": "codex/brain-local-console",
+  "active_documents": [
+    {
+      "path": "README.md",
+      "sha256": "e4e062e269780c612ad087cc931991409eff9ea91c288009697ef5b3f9f4840e"
+    },
+    {
+      "path": "01-首版实施方案.md",
+      "sha256": "c8bae8d41f55741e1e840739372e0881742ac1a59e78537c70eb0703c0241f17"
+    },
+    {
+      "path": "02-运行与数据契约.md",
+      "sha256": "f9791bfc56829c2c298ce12f98084c295481504a9a005848fdba654d9e5c67ff"
+    },
+    {
+      "path": "03-操作与恢复手册.md",
+      "sha256": "698146a5d9028a8cd73a52656407d0bd727f0aa973551b03ec5cd1ec5ea06800"
+    },
+    {
+      "path": "04-任务与验收.md",
+      "sha256": "2cbc310eff74174894ebe678aa45aaa6eb80ddd029163b923133e0bfe178450a"
+    },
+    {
+      "path": "05-Codex开工指令.md",
+      "sha256": "c58d6c05298feb41499d496733be8ec4fb35c7ce3dc02b68d96e9c6603e11595"
+    },
+    {
+      "path": "06-双模型审查记录.md",
+      "sha256": "f195dfc4966f0dad8b7290ef3436b4182dadc483c553d9139ac7774ed276d73a"
+    }
+  ],
+  "active_link_and_fence_errors": [],
+  "reviews": {
+    "astra-readiness-round1.md": "817953a402d9ca8beb69b0a571c712a3903e5534c3fa8914f4a6313480c6a531",
+    "astra-readiness-round2.md": "05f93a4a9d2e9013936f437442208e9ded8b2ce0dbdcd26982d3414277541a38",
+    "fable-readiness-round1.md": "1ca9dff30f5229a0b19bf5836e9a1377e6e27e0bded30d2a65fb62f737410ef1",
+    "fable-readiness-round2.md": "48a744b6a0233878ca370b32de03573827a5346e2b21b72307268c5acf258992"
+  },
+  "review_verdicts": {
+    "gpt-6-astra": "READY_TO_DEVELOP",
+    "claude-fable-5-1": "READY_TO_DEVELOP"
+  },
+  "baseline": {
+    "lint": "pass",
+    "typecheck": "pass",
+    "tests_pass": 181,
+    "tests_fail": 0,
+    "docs_lint": "pass",
+    "markdown_files": 112,
+    "json_schemas": 25,
+    "gbrain_bootstrap": "pass"
+  },
+  "runtime_gates": {
+    "real_article_pipeline": "not_started",
+    "gui_runtime": "T01_READ_ONLY_VERIFIED; task control not implemented",
+    "login_installation": "not_started",
+    "machine_restart": "not_run",
+    "backup_restore": "not_run",
+    "user_reading": "WAITING_USER_USE"
+  },
+  "loop": {
+    "cli_version": "0.18.0",
+    "mode": "finite local execute wrapper",
+    "codex_sandbox": "workspace-write",
+    "reason": "default built-in adapter is read-only",
+    "cycles": 1,
+    "max_iterations": 2,
+    "max_runtime_ms": 1200000,
+    "command_timeout_ms": 900000,
+    "auto_merge": false,
+    "daemon_install": false
+  },
+  "development": {
+    "T01": "verified",
+    "implementation_commit": "2196f19",
+    "T02_to_T08": "not_started",
+    "running_development_loop": false,
+    "preview_server_running": false
+  }
+}

@@ -1,0 +1,213 @@
+import { mkdtempSync, renameSync } from "node:fs";
+import path from "node:path";
+import pins from "../../config/local-curator-package.json";
+import {
+  bytes,
+  directory,
+  expectedDirectories,
+  freeze,
+  inspect,
+  inventory,
+  normal,
+  privatePath,
+  removeTree,
+  sha,
+  write,
+} from "./files.ts";
+import dependencyPins from "./runtime-dependencies.json";
+
+// Explicit runtime closure. Worker modules remain individual files so import.meta.url
+// continues to refer to backup-control.ts after the development checkout is removed.
+export const PRODUCT_FILES = [
+  "package.json",
+  "bun.lock",
+  "src/cli/brain-local-runtime.ts",
+  ...[
+    "cli.ts",
+    "files.ts",
+    "generated.ts",
+    "install.ts",
+    "release.ts",
+    "runtime-dependencies.json",
+  ].map((n) => `ops/local-console/${n}`),
+  ...[
+    "api",
+    "artifacts",
+    "backup-control",
+    "backup",
+    "client",
+    "control",
+    "curation",
+    "health",
+    "instance-lock",
+    "page",
+    "pipeline",
+    "provider",
+    "reader",
+    "runtime",
+    "scoring",
+    "server",
+    "store",
+  ].map((n) => `src/local-console/${n}.ts`),
+  "src/capture/local-source.ts",
+  "src/domain/canonical-identity.ts",
+  "src/domain/event-ledger.ts",
+  "src/security/provider-policy.ts",
+  ...[
+    "article-quality-rating.json",
+    "event.schema.json",
+    "local-backup-manifest.schema.json",
+    "local-curation-artifact.schema.json",
+    "local-curator-package.json",
+    "local-provider-result.schema.json",
+    "local-runtime.schema.json",
+    "local-semantic-score.schema.json",
+    "provider-policy.schema.json",
+  ].map((n) => `config/${n}`),
+].sort();
+const PACKAGES: Record<string, string> = {
+  ajv: "8.20.0",
+  "fast-deep-equal": "3.1.3",
+  "fast-uri": "3.1.3",
+  "json-schema-traverse": "1.0.0",
+  "require-from-string": "2.0.2",
+};
+interface Manifest {
+  schema_version: 1;
+  bun: "1.3.13";
+  curator_digest: string;
+  files: Record<string, string>;
+}
+function manifestId(m: Manifest) {
+  return sha(JSON.stringify(m));
+}
+function allowed(key: string) {
+  return (
+    PRODUCT_FILES.includes(key) ||
+    key === "curator-release/release.json" ||
+    (key.startsWith("curator/") && Object.hasOwn(pins.files, key.slice(8))) ||
+    Object.hasOwn(dependencyPins, key)
+  );
+}
+export function validateRelease(root: string, id: string) {
+  if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("invalid_release_id");
+  privatePath(root, true);
+  const m = JSON.parse(bytes(`${root}/release-manifest.json`).toString()) as Manifest;
+  if (
+    Object.keys(m).sort().join() !== "bun,curator_digest,files,schema_version" ||
+    m.schema_version !== 1 ||
+    m.bun !== "1.3.13" ||
+    m.curator_digest !== pins.release_digest ||
+    manifestId(m) !== id
+  )
+    throw new Error("release_manifest_mismatch");
+  const expected = Object.keys(m.files).sort();
+  const directories: string[] = [];
+  if (
+    inventory(root, false, directories).join() !==
+      [...expected, "release-manifest.json"].sort().join() ||
+    directories.sort().join() !== expectedDirectories(expected).join() ||
+    expected.some((k) => !allowed(k))
+  )
+    throw new Error("release_inventory_mismatch");
+  for (const dir of directories) privatePath(`${root}/${dir}`, true);
+  for (const key of [
+    ...PRODUCT_FILES,
+    ...Object.keys(dependencyPins),
+    "curator-release/release.json",
+    ...Object.keys(pins.files).map((k) => `curator/${k}`),
+  ])
+    if (!Object.hasOwn(m.files, key)) throw new Error("release_inventory_mismatch");
+  for (const key of expected) {
+    if (sha(bytes(`${root}/${key}`)) !== m.files[key]) throw new Error("release_hash_mismatch");
+    const pin = key.startsWith("curator/")
+      ? (pins.files as Record<string, string>)[key.slice(8)]
+      : key === "curator-release/release.json"
+        ? pins.release_manifest_sha256
+        : undefined;
+    const dependencyPin = (dependencyPins as Record<string, string>)[key];
+    if (dependencyPin && m.files[key] !== dependencyPin)
+      throw new Error("dependency_package_drift");
+    if (pin && m.files[key] !== pin) throw new Error("curator_package_drift");
+  }
+  if (
+    bytes(`${root}/config/local-curator-package.json`).toString().trim() !==
+    JSON.stringify(pins, null, 2)
+  ) {
+    if (
+      JSON.stringify(JSON.parse(bytes(`${root}/config/local-curator-package.json`).toString())) !==
+      JSON.stringify(pins)
+    )
+      throw new Error("curator_package_drift");
+  }
+  for (const [name, version] of Object.entries(PACKAGES)) {
+    const pkg = JSON.parse(bytes(`${root}/node_modules/${name}/package.json`).toString());
+    if (pkg.name !== name || pkg.version !== version) throw new Error("package_version_mismatch");
+  }
+  return { id, manifest: m };
+}
+export interface BuildOptions {
+  source: string;
+  destination: string;
+  curatorPackage: string;
+  curatorManifest: string;
+}
+export async function buildRelease(o: BuildOptions) {
+  if (Bun.version !== "1.3.13") throw new Error("dependency_version");
+  for (const p of [o.source, o.destination, o.curatorPackage, o.curatorManifest]) normal(p);
+  if (inspect(o.destination, true)) throw new Error("destination_exists");
+  if (o.destination.startsWith(`${o.source}/`)) throw new Error("path_overlap");
+  directory(path.dirname(o.destination));
+  const stage = mkdtempSync(`${path.dirname(o.destination)}/.release-stage-`);
+  try {
+    const files: Record<string, string> = {};
+    const copy = (source: string, key: string) => {
+      const b = bytes(source, 16 * 1024 * 1024, key.startsWith("node_modules/"));
+      write(`${stage}/${key}`, b);
+      files[key] = sha(b);
+    };
+    for (const key of PRODUCT_FILES) copy(`${o.source}/${key}`, key);
+    for (const key of Object.keys(dependencyPins)) copy(`${o.source}/${key}`, key);
+    for (const key of Object.keys(pins.files)) copy(`${o.curatorPackage}/${key}`, `curator/${key}`);
+    copy(o.curatorManifest, "curator-release/release.json");
+    const sorted = Object.fromEntries(
+      Object.entries(files).sort(([a], [b]) => a.localeCompare(b, "en")),
+    );
+    const manifest: Manifest = {
+      schema_version: 1,
+      bun: "1.3.13",
+      curator_digest: pins.release_digest,
+      files: sorted,
+    };
+    const id = manifestId(manifest);
+    write(`${stage}/release-manifest.json`, JSON.stringify(manifest));
+    validateRelease(stage, id);
+    freeze(stage);
+    renameSync(stage, o.destination);
+    return { root: o.destination, id };
+  } finally {
+    removeTree(stage);
+  }
+}
+export function copyRelease(source: string, destination: string, id: string) {
+  validateRelease(source, id);
+  directory(destination);
+  for (const key of inventory(source)) write(`${destination}/${key}`, bytes(`${source}/${key}`));
+  validateRelease(destination, id);
+  freeze(destination);
+}
+export function verifyFrozen(root: string) {
+  for (const key of ["", ...inventory(root)]) {
+    const s = inspect(key ? `${root}/${key}` : root);
+    if (!s || s.mode & 0o222 || s.uid !== process.getuid?.()) throw new Error("release_not_frozen");
+  }
+  // inventory checks symlinks; visit intermediate directories as well.
+  for (const key of inventory(root)) {
+    let parent = path.dirname(`${root}/${key}`);
+    while (parent.startsWith(root)) {
+      if ((inspect(parent)?.mode ?? 0o222) & 0o222) throw new Error("release_not_frozen");
+      if (parent === root) break;
+      parent = path.dirname(parent);
+    }
+  }
+}

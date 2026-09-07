@@ -1,0 +1,25 @@
+{
+  "skill_id": "content.osborn-vault-curator",
+  "version": "0.8.0-osborn.2",
+  "release_id": "organization__osborn/content.osborn-vault-curator@0.8.0-osborn.2",
+  "release_digest": "sha256:83374a75e917cb4635b273d42f2cb146437b311e58035e268828578aca0efbe4",
+  "source_commit": "c815d6e2c5e1a2e0c366da54a91223ce5084b388",
+  "curator_sha256": "8a5b6c5574e81386055c6103dbbb49466325075a531d904417b2754b4c3e0a39",
+  "release_manifest_sha256": "be93a4d7d7e668a6f1d9e38a2f4ec9b068b152c27750c264204c365aacfbe713",
+  "files": {
+    "CHANGELOG.md": "dea8ba30efae21b69be1113b66bca26f3e8e5e1f847e5db53e2377d26c72aa37",
+    "LICENSE.txt": "b703c64fb5b60ade1023f4b28a7a161339174088db3a40f11bff74e365ea6a3e",
+    "SKILL.md": "b4179160fb632144451e719365c6de74220eac77ad7517a3c6fb48ba95688f56",
+    "evals/evals.json": "e34d6fa88813e3a971bf63da8227eaea3b602ef42c9b5649501db0295942c8ae",
+    "references/evaluation.md": "fff84c211197ef6aa42137031b14795dc3bbc6b715eb639504dac242f717ac5e",
+    "references/providers.md": "8f9bcfab4f70043b9dee0b3460b22a0f31ba9cacda846d3170ad0f7670fc20f3",
+    "references/workflow.md": "cc372205b888d3ef460d466500d2d2c9ba3bbb8a7e8a6508db1bff7abcf64c37",
+    "release/provenance.md": "f2b48f24a6d1e0fc62e72a685767da7713592bf6682fd9d9d3d8ba42e529925e",
+    "release/scorecard.json": "01e61fdc03d8663938f35c84840393b92d3aefb89901dbf092fc90ebca3399ed",
+    "release/security-review.md": "2b518538149650fb84be882770cf974ec3d1d0e4501b477e6b1eb7c04c8c421c",
+    "release/validation.json": "03af689f8a85447ebab5259bede27d7b458e09618156a7bb446248f1a4277df7",
+    "scripts/curator.py": "8a5b6c5574e81386055c6103dbbb49466325075a531d904417b2754b4c3e0a39",
+    "skill.json": "273c7b1f6be65c058911445b2c93031628cdd5d25459615e301ea1a8fcc660aa",
+    "tests/test_curator.py": "3bc01c32da7631892a7e3c0dfc906097b20ae45fe1c3b11ff0068f23d9618ff0"
+  }
+}

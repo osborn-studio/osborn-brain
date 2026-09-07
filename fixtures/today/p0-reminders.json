@@ -1,0 +1,19 @@
+{
+  "schema_version": "osborn-today-reminders-v1",
+  "reminders": [
+    {
+      "canonical_id": "cnt_01J20000000000000000000026",
+      "title": "Synthetic Summit Decision — July Revision",
+      "path": "03_project-decisions/pd-07-summit-july-decision.md",
+      "remind_at": "2026-07-20T08:30:00.000Z",
+      "sensitivity": "internal",
+      "provenance": [
+        {
+          "source_event_id": "evt_01J20000000000000000000026",
+          "source_url": "fixture://project_decision/pd_07",
+          "captured_at": "2026-07-16T08:30:00.000Z"
+        }
+      ]
+    }
+  ]
+}

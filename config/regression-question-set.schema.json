@@ -1,0 +1,73 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/regression-question-set.schema.json",
+  "title": "OSBORN P1 Regression Question Set",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "baseline", "cases"],
+  "properties": {
+    "schema_version": { "const": "osborn-regression-v1" },
+    "baseline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "count", "partition"],
+      "properties": {
+        "path": { "const": "fixtures/smoke/p0-questions.yaml" },
+        "count": { "const": 20 },
+        "partition": { "const": "dev" }
+      }
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 44,
+      "maxItems": 44,
+      "items": { "$ref": "#/$defs/case" }
+    }
+  },
+  "$defs": {
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "partition",
+        "category",
+        "scenario",
+        "question",
+        "fixture_file",
+        "expected_answer_state",
+        "must_include",
+        "must_not_include"
+      ],
+      "properties": {
+        "id": { "type": "string", "pattern": "^reg_(?:dev|ho)_[a-z]{3}_[0-9]{2}$" },
+        "partition": { "enum": ["dev", "heldout"] },
+        "category": {
+          "enum": ["temporal", "abstention", "privacy", "deletion", "freshness", "injection"]
+        },
+        "scenario": {
+          "enum": ["person_meeting", "investment", "project_decision", "verbatim_writing"]
+        },
+        "question": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "fixture_file": {
+          "oneOf": [
+            { "type": "null" },
+            { "type": "string", "pattern": "^[0-9]{2}_[a-z-]+/[a-z0-9-]+\\.md$" }
+          ]
+        },
+        "expected_answer_state": { "enum": ["supported", "abstained"] },
+        "must_include": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "must_not_include": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        }
+      }
+    }
+  }
+}

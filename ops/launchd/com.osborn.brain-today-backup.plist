@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.osborn.brain-today-backup</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/osborn/.osborn/bin/osborn-brain-today</string>
+    <string>backup</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>20</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>ThrottleInterval</key>
+  <integer>60</integer>
+  <key>StandardOutPath</key>
+  <string>/Users/osborn/Library/Logs/osborn-brain/today-backup.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/osborn/Library/Logs/osborn-brain/today-backup.err.log</string>
+</dict>
+</plist>

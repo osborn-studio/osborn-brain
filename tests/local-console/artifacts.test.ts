@@ -1,0 +1,206 @@
+import { afterEach, expect, test } from "bun:test";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import path from "node:path";
+import { hashBytes, snapshotLocalSource } from "../../src/capture/local-source.ts";
+import { ArtifactStore, buildArtifact } from "../../src/local-console/artifacts.ts";
+import { stableJson } from "../../src/local-console/curation.ts";
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+async function fixture() {
+  const root = mkdtempSync("/private/tmp/brain-artifact-");
+  roots.push(root);
+  for (const name of ["sources", "snapshots", "artifacts"])
+    mkdirSync(path.join(root, name), { mode: 0o700 });
+  const locator = path.join(root, "sources", "synthetic.md");
+  const bytes = Buffer.from("# Synthetic\n😀证据\n证据\n");
+  writeFileSync(locator, bytes);
+  const snapshotRoot = path.join(root, "snapshots");
+  const snapshot = await snapshotLocalSource({
+    locator,
+    allowlist: [path.dirname(locator)],
+    sourceKey: "fixture",
+    snapshots: snapshotRoot,
+    sourceCompleteness: "partial",
+  });
+  const source = {
+    source_id: hashBytes("synthetic-private-markdown-path"),
+    content_hash: snapshot.raw_sha256,
+    filename: `${snapshot.raw_sha256}.md`,
+  };
+  const result = {
+    schema_version: 1,
+    skill_version: "0.8.0-osborn.2",
+    source,
+    provider: "unknown",
+    model: "unknown",
+    kind: "article",
+    summary: "Synthetic claim",
+    relevance: "unknown",
+    claims: [{ claim: "The source says this", quote: "证据", epistemic_type: "source_claim" }],
+    topics: [],
+    projects: [],
+    entities: [],
+    concept_candidates: [],
+    next_actions: [],
+    related_notes: [],
+    review_queue: [],
+  };
+  // Synthetic Provider envelope, never a claimed live model receipt.
+  const provider = {
+    schema_version: 1,
+    operation: "curate",
+    run_id: "run_synthetic",
+    trace_id: "trc_synthetic",
+    input_hash: hashBytes("synthetic prompt"),
+    provider: "claude-cli",
+    requested_model: "synthetic",
+    actual_models: ["unknown"],
+    started_at: "2026-09-06T00:00:00.000Z",
+    finished_at: "2026-09-06T00:00:00.000Z",
+    status: "succeeded",
+    output: result,
+    usage: null,
+    cost_usd: null,
+    cost_basis: "unknown",
+    error_class: null,
+    raw_receipt_hash: hashBytes("synthetic fixture receipt"),
+  };
+  const input = {
+    canonical_id: "cnt_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    version_id: "ver_01234567-89ab-4cde-8fab-0123456789ab",
+    snapshotRoot,
+    snapshot,
+    providerEnvelope: provider,
+    processing_coverage: 1 as const,
+  };
+  const artifact = buildArtifact(input);
+  const store = new ArtifactStore({
+    artifactRoot: path.join(root, "artifacts"),
+    sourceRoots: [path.dirname(locator), snapshotRoot],
+  });
+  return { root, bytes, input, artifact, store };
+}
+test("strict Brain envelope retains provenance, partial source, all offsets and unchecked semantics", async () => {
+  const f = await fixture();
+  expect(f.artifact.source_completeness).toBe("partial");
+  expect(f.artifact.processing_coverage).toBe(1);
+  expect(f.artifact.quote_mappings[0]?.locations).toHaveLength(2);
+  expect(f.artifact.semantic_support).toBe("unchecked");
+  expect(f.artifact.provider_envelope_hash).toBe(hashBytes(stableJson(f.input.providerEnvelope)));
+  expect(f.artifact.curator_source).toEqual(f.input.providerEnvelope.output.source);
+  expect(() => buildArtifact({ ...f.input, processing_coverage: 2 })).toThrow("invalid_schema");
+  expect(() =>
+    buildArtifact({
+      ...f.input,
+      providerEnvelope: { ...f.input.providerEnvelope, operation: "score" },
+    }),
+  ).toThrow();
+  expect(readFileSync(f.input.snapshot.raw_path)).toEqual(f.bytes);
+});
+test("create-only atomic artifact publication and identical/different replay", async () => {
+  const f = await fixture();
+  expect(f.store.publish(f.artifact).status).toBe("created");
+  expect(f.store.publish(JSON.parse(stableJson(f.artifact))).status).toBe("existing");
+  expect(f.store.read(f.artifact.artifact_id)).toEqual(f.artifact);
+  const changed = buildArtifact({ ...f.input, processing_coverage: 0.5 });
+  expect(changed.artifact_id).toBe(f.artifact.artifact_id);
+  expect(() => f.store.publish(changed)).toThrow("output_conflict");
+  expect(f.store.read(f.artifact.artifact_id)).toEqual(f.artifact);
+});
+test("interrupted staging and payload publication are invisible, recoverable only by identical replay", async () => {
+  for (const point of ["after_staging", "after_payload"] as const) {
+    const f = await fixture();
+    expect(() =>
+      f.store.publish(f.artifact, (p) => {
+        if (p === point) throw new Error("interrupted");
+      }),
+    ).toThrow("interrupted");
+    expect(() => f.store.read(f.artifact.artifact_id)).toThrow();
+    expect(f.store.list()).toEqual([]);
+    expect(f.store.publish(f.artifact).status).toBe("created");
+    expect(f.store.read(f.artifact.artifact_id)).toEqual(f.artifact);
+  }
+});
+test("locks, traversal, symlink payloads and corrupt manifests fail closed", async () => {
+  const f = await fixture();
+  const directory = path.join(f.root, "artifacts", f.artifact.artifact_id);
+  mkdirSync(directory, { mode: 0o700 });
+  writeFileSync(path.join(directory, ".lock"), "unverified writer");
+  expect(() => f.store.publish(f.artifact)).toThrow("output_conflict");
+  rmSync(path.join(directory, ".lock"));
+  for (const id of ["../sources", ".pending-x", `${f.artifact.artifact_id}/../x`])
+    expect(() => f.store.read(id)).toThrow();
+  symlinkSync(f.input.snapshot.raw_path, path.join(directory, "artifact.json"));
+  expect(() => f.store.publish(f.artifact)).toThrow();
+  rmSync(path.join(directory, "artifact.json"));
+  f.store.publish(f.artifact);
+  const manifest = path.join(directory, "manifest.json");
+  const original = readFileSync(manifest);
+  const data = JSON.parse(original.toString());
+  writeFileSync(manifest, JSON.stringify({ ...data, path: "../../sources/synthetic.md" }));
+  expect(() => f.store.read(f.artifact.artifact_id)).toThrow();
+  writeFileSync(manifest, original);
+  writeFileSync(path.join(directory, "artifact.json"), "{}");
+  expect(() => f.store.read(f.artifact.artifact_id)).toThrow();
+  expect(readFileSync(f.input.snapshot.raw_path)).toEqual(f.bytes);
+  expect(readdirSync(path.join(f.root, "sources"))).toEqual(["synthetic.md"]);
+});
+test("schema and provenance tampering never publish an artifact", async () => {
+  const f = await fixture();
+  for (const change of [
+    { extra: true },
+    { semantic_support: "supported" },
+    { provider_envelope_hash: "a".repeat(64) },
+    { source_completeness: "full" },
+    { quote_mappings: [] },
+    { package: { version: "latest" } },
+  ])
+    expect(() => f.store.publish({ ...f.artifact, ...change })).toThrow();
+});
+
+test("publication interrupted after manifest is durably readable and replay is existing", async () => {
+  const f = await fixture();
+  expect(() =>
+    f.store.publish(f.artifact, (point) => {
+      if (point === "after_manifest") throw new Error("interrupted");
+    }),
+  ).toThrow("interrupted");
+  expect(f.store.read(f.artifact.artifact_id)).toEqual(f.artifact);
+  expect(f.store.publish(f.artifact).status).toBe("existing");
+});
+
+test("empty claims keep evidence gaps; missing quotes and invented execution identity are rejected", async () => {
+  const f = await fixture();
+  const output = f.input.providerEnvelope.output;
+  const withOutput = (changed: unknown) => ({
+    ...f.input,
+    providerEnvelope: { ...f.input.providerEnvelope, output: changed },
+  });
+  const empty = buildArtifact(
+    withOutput({
+      ...output,
+      claims: [],
+      review_queue: ["Synthetic source has insufficient evidence"],
+    }),
+  );
+  expect(empty.quote_mappings).toEqual([]);
+  expect(empty.limitations.join(" ")).toContain("No claims");
+  for (const changed of [
+    { ...output, claims: [] },
+    { ...output, model: "invented-model" },
+    { ...output, source: { ...output.source, content_hash: "a".repeat(64) } },
+    { ...output, claims: [{ claim: "x", quote: "absent", epistemic_type: "source_claim" }] },
+  ])
+    expect(() => buildArtifact(withOutput(changed))).toThrow();
+});

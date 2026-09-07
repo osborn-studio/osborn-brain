@@ -1,0 +1,243 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/today-runtime-input-v1.json",
+  "title": "OSBORN Brain Today Runtime Input v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "sourceEventOffset",
+    "registry",
+    "authorizedCanonicalIds",
+    "candidates",
+    "cardBudget"
+  ],
+  "properties": {
+    "schema_version": { "const": "osborn-today-runtime-input-v1" },
+    "sourceEventOffset": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "registry": { "$ref": "#/definitions/registry" },
+    "authorizedCanonicalIds": {
+      "type": "array",
+      "maxItems": 10000,
+      "uniqueItems": true,
+      "items": { "$ref": "#/definitions/canonicalId" }
+    },
+    "candidates": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "oneOf": [
+          { "$ref": "#/definitions/forgottenCandidate" },
+          { "$ref": "#/definitions/contradictionCandidate" },
+          { "$ref": "#/definitions/gapCandidate" }
+        ]
+      }
+    },
+    "cardBudget": { "type": "integer", "minimum": 0, "maximum": 3 },
+    "sensitiveSourcesEnabled": { "type": "boolean" }
+  },
+  "definitions": {
+    "canonicalId": {
+      "type": "string",
+      "pattern": "^cnt_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "eventId": {
+      "type": "string",
+      "pattern": "^evt_[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$"
+    },
+    "path": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 1024,
+      "pattern": "^(?!/)(?!.*\\\\)(?!.*(?:^|/)\\.\\.(?:/|$)).+\\.md$"
+    },
+    "registry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["objects", "aliases"],
+      "properties": {
+        "objects": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": { "$ref": "#/definitions/canonicalObject" }
+        },
+        "aliases": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": { "$ref": "#/definitions/canonicalAlias" }
+        }
+      }
+    },
+    "canonicalObject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "canonicalId",
+        "objectType",
+        "currentPath",
+        "currentSlug",
+        "lifecycle",
+        "mergedInto",
+        "derivedFrom",
+        "createdAt",
+        "updatedAt"
+      ],
+      "properties": {
+        "canonicalId": { "$ref": "#/definitions/canonicalId" },
+        "objectType": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "currentPath": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/definitions/path" }]
+        },
+        "currentSlug": {
+          "oneOf": [{ "type": "null" }, { "type": "string", "minLength": 1, "maxLength": 300 }]
+        },
+        "lifecycle": { "enum": ["active", "tombstone"] },
+        "mergedInto": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/definitions/canonicalId" }]
+        },
+        "derivedFrom": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "$ref": "#/definitions/canonicalId" }
+        },
+        "createdAt": { "$ref": "#/definitions/timestamp" },
+        "updatedAt": { "$ref": "#/definitions/timestamp" }
+      }
+    },
+    "canonicalAlias": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["aliasType", "aliasValue", "canonicalId", "validFrom", "validTo", "reason"],
+      "properties": {
+        "aliasType": { "enum": ["path", "slug"] },
+        "aliasValue": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "canonicalId": { "$ref": "#/definitions/canonicalId" },
+        "validFrom": { "$ref": "#/definitions/timestamp" },
+        "validTo": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/definitions/timestamp" }]
+        },
+        "reason": { "enum": ["delete", "merge", "move", "rename"] }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceEventId", "sourceUrl", "capturedAt"],
+      "properties": {
+        "sourceEventId": { "$ref": "#/definitions/eventId" },
+        "sourceUrl": { "type": "string", "minLength": 1, "maxLength": 2048 },
+        "capturedAt": { "$ref": "#/definitions/timestamp" }
+      }
+    },
+    "forgottenCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "canonicalId",
+        "title",
+        "path",
+        "sensitivity",
+        "provenance",
+        "category",
+        "kind",
+        "remindAt"
+      ],
+      "properties": {
+        "canonicalId": { "$ref": "#/definitions/canonicalId" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "path": { "$ref": "#/definitions/path" },
+        "sensitivity": { "enum": ["public", "internal", "sensitive", "restricted"] },
+        "provenance": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": { "$ref": "#/definitions/provenance" }
+        },
+        "category": { "const": "forgotten" },
+        "kind": { "const": "explicit_reminder" },
+        "remindAt": {
+          "type": "string",
+          "pattern": "^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]+)?Z)$"
+        }
+      }
+    },
+    "contradictionCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "canonicalId",
+        "title",
+        "path",
+        "sensitivity",
+        "provenance",
+        "category",
+        "kind",
+        "detectedAt",
+        "severity",
+        "verified"
+      ],
+      "properties": {
+        "canonicalId": { "$ref": "#/definitions/canonicalId" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "path": { "$ref": "#/definitions/path" },
+        "sensitivity": { "enum": ["public", "internal", "sensitive", "restricted"] },
+        "provenance": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": { "$ref": "#/definitions/provenance" }
+        },
+        "category": { "const": "contradiction" },
+        "kind": { "const": "verified_contradiction" },
+        "detectedAt": { "$ref": "#/definitions/timestamp" },
+        "severity": { "enum": ["low", "medium", "high", "critical"] },
+        "verified": { "type": "boolean" }
+      }
+    },
+    "gapCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "canonicalId",
+        "title",
+        "path",
+        "sensitivity",
+        "provenance",
+        "category",
+        "kind",
+        "detectedAt",
+        "dueAt",
+        "actionable",
+        "timeCritical"
+      ],
+      "properties": {
+        "canonicalId": { "$ref": "#/definitions/canonicalId" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "path": { "$ref": "#/definitions/path" },
+        "sensitivity": { "enum": ["public", "internal", "sensitive", "restricted"] },
+        "provenance": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": { "$ref": "#/definitions/provenance" }
+        },
+        "category": { "const": "gap" },
+        "kind": { "const": "evidence_gap" },
+        "detectedAt": { "$ref": "#/definitions/timestamp" },
+        "dueAt": {
+          "oneOf": [{ "type": "null" }, { "$ref": "#/definitions/timestamp" }]
+        },
+        "actionable": { "type": "boolean" },
+        "timeCritical": { "type": "boolean" }
+      }
+    }
+  }
+}
