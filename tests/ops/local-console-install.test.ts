@@ -15,9 +15,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { removeTree } from "../../ops/local-console/files.ts";
+import { freeze, removeTree, renameFrozenDirectory } from "../../ops/local-console/files.ts";
 import { install, uninstall } from "../../ops/local-console/install.ts";
-import { buildRelease, validateRelease } from "../../ops/local-console/release.ts";
+import { buildRelease, validateRelease, verifyFrozen } from "../../ops/local-console/release.ts";
 import {
   CURATOR_FIXTURE_MANIFEST,
   CURATOR_FIXTURE_ROOT,
@@ -29,6 +29,24 @@ afterEach(() => {
   for (const root of roots.splice(0)) removeTree(root);
 });
 const repository = realpathSync(path.join(import.meta.dir, "../.."));
+test("frozen directory publication preserves permissions and never adopts an existing target", () => {
+  const root = mkdtempSync("/private/tmp/osborn-freeze-publish-");
+  roots.push(root);
+  const stage = `${root}/stage`;
+  const destination = `${root}/destination`;
+  mkdirSync(stage, { mode: 0o700 });
+  writeFileSync(`${stage}/source.txt`, "unchanged", { mode: 0o600 });
+  freeze(stage);
+  mkdirSync(destination, { mode: 0o700 });
+  writeFileSync(`${destination}/owned.txt`, "existing", { mode: 0o600 });
+  expect(() => renameFrozenDirectory(stage, destination)).toThrow("destination_exists");
+  verifyFrozen(stage);
+  expect(readFileSync(`${destination}/owned.txt`, "utf8")).toBe("existing");
+  renameFrozenDirectory(stage, `${root}/published`);
+  expect(existsSync(stage)).toBe(false);
+  verifyFrozen(`${root}/published`);
+  expect(readFileSync(`${root}/published/source.txt`, "utf8")).toBe("unchanged");
+});
 function fixture() {
   const root = mkdtempSync("/private/tmp/osborn-install-");
   roots.push(root);

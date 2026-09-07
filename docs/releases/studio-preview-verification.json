@@ -59,7 +59,9 @@
   "hosted_ci": {
     "initial_run": "https://github.com/osborn-studio/osborn-brain/actions/runs/34141948357",
     "initial_result": "failure: 390 pass, 69 fail; missing machine-specific dependencies and home isolation",
-    "after_repair": "Pending independent rerun on the next pushed commit; exact result remains in GitHub Actions"
+    "after_repair": "The exact final commit result is recorded in GitHub Actions and the source-preview release notes; this file captures checks before push.",
+    "second_run": "https://github.com/osborn-studio/osborn-brain/actions/runs/34142528277",
+    "second_result": "441 passed, 18 installer failures: macOS 14 refused renaming a read-only directory"
   },
   "portability_fix": {
     "tested_tree": "1b1f4c31a7b4e2ab80533f9903d7845758f2ad14",
@@ -82,5 +84,18 @@
       "Resolve test Python using PATH then realpath",
       "Keep GBrain test state outside user home"
     ]
+  },
+  "latest_local_verification": {
+    "tested_tree": "f90b281649968aa4b5962c82ab8fa655aee1d081",
+    "loop_id": "loop_a84a5ab8-b6e4-44be-87ab-79396bc863ce",
+    "outcome": "success",
+    "full_tests": {
+      "passed": 460,
+      "failed": 0,
+      "assertions": 4338,
+      "files": 69
+    },
+    "log_sha256": "7c134c7164b082acc0f2513bcd8d367f48b15d25f59d3bf48699bed783dbb040",
+    "change": "Publish frozen release directories with owner-writable root only during rename; restore read-only mode and preserve existing destinations."
   }
 }

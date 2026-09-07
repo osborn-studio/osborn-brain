@@ -1,4 +1,4 @@
-import { mkdtempSync, renameSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import path from "node:path";
 import pins from "../../config/local-curator-package.json";
 import {
@@ -11,6 +11,7 @@ import {
   normal,
   privatePath,
   removeTree,
+  renameFrozenDirectory,
   sha,
   write,
 } from "./files.ts";
@@ -183,7 +184,7 @@ export async function buildRelease(o: BuildOptions) {
     write(`${stage}/release-manifest.json`, JSON.stringify(manifest));
     validateRelease(stage, id);
     freeze(stage);
-    renameSync(stage, o.destination);
+    renameFrozenDirectory(stage, o.destination);
     return { root: o.destination, id };
   } finally {
     removeTree(stage);

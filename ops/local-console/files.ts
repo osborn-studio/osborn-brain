@@ -210,6 +210,26 @@ export function freeze(root: string) {
   }
   chmodSync(root, 0o500);
 }
+/** Publish a transaction-owned frozen tree; older macOS needs owner-write on the moved root. */
+export function renameFrozenDirectory(stage: string, destination: string) {
+  privatePath(stage, true);
+  if ((inspect(stage)?.mode ?? 0) & 0o222) throw new Error("release_not_frozen");
+  if (inspect(destination, true)) throw new Error("destination_exists");
+  directory(path.dirname(destination));
+  let moved = false;
+  try {
+    // Only the container becomes owner-writable, never its frozen files or descendants.
+    chmodSync(stage, 0o700);
+    renameSync(stage, destination);
+    moved = true;
+    chmodSync(destination, 0o500);
+  } catch (error) {
+    if (moved)
+      removeTree(destination); // Only the new transaction-owned tree can be removed.
+    else chmodSync(stage, 0o500);
+    throw error;
+  }
+}
 /** Only for transaction-owned staging trees, never data, user notes or arbitrary cleanup. */
 export function removeTree(root: string) {
   const s = lstatSync(root, { throwIfNoEntry: false });

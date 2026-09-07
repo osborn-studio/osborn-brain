@@ -17,6 +17,7 @@ import {
   privatePath,
   regular,
   removeTree,
+  renameFrozenDirectory,
   replaceFile,
   write,
 } from "./files.ts";
@@ -307,7 +308,7 @@ export async function install(o: InstallOptions) {
     } else {
       stage = mkdtempSync(`${c.base}/releases/.stage-`);
       copyRelease(o.release, stage, o.releaseId);
-      renameSync(stage, release);
+      renameFrozenDirectory(stage, release);
       createdRelease = release;
       stage = "";
     }
