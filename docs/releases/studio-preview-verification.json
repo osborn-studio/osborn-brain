@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "status": "DEVELOPMENT_PREVIEW",
+  "user_acceptance": "WAITING_USER_USE",
+  "source_under_test": "e888ff65d478e796c2b63fb4910dc2475684c524",
+  "verified_on": "2026-09-07",
+  "checks": {
+    "osstack_loop": {
+      "id": "loop_cbba509a-505a-4345-a8ec-46e21fee695b",
+      "cycles": 1,
+      "task": "studio-source-preview-20260907",
+      "outcome": "success",
+      "executor": "local-command",
+      "command": "bun run verify",
+      "exit_code": 0,
+      "duration_ms": 74261,
+      "model_calls": 0
+    },
+    "new_cli_tests": {
+      "passed": 3,
+      "failed": 0,
+      "assertions": 12
+    },
+    "lint": {
+      "errors": 0,
+      "existing_warnings": 35
+    },
+    "docs": {
+      "markdown_files": 122,
+      "json_schemas": 30,
+      "issues": 0
+    },
+    "gitleaks": {
+      "version": "8.30.1",
+      "mode": "tracked source archive",
+      "initial_findings": 2,
+      "reviewed_false_positives": 2,
+      "unresolved_findings": 0,
+      "report_sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"
+    },
+    "bootstrap": {
+      "gbrain_commit": "f72de97943eb9dc1292a80f85d19db7e311855dc",
+      "local_object_cache_used": true,
+      "note": "Slow full remote clone was stopped. Reused the existing pinned public upstream object cache; official remote restored; frozen dependency install passed."
+    },
+    "live_runtime": {
+      "http_status": 200,
+      "mutated": false
+    }
+  },
+  "not_verified": [
+    "Reproducible Dock installation",
+    "Formal Kimi provider identity and budget enforcement",
+    "Automatic IMA inbox import",
+    "Independent backup restore in the current environment",
+    "Owner reading, judgment, WikiRevision and two real retrieval questions",
+    "Public-cloud deployment"
+  ],
+  "hosted_ci": "will run after source push; see GitHub Actions for the exact commit result"
+}
