@@ -439,6 +439,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
       control,
       backupControl: backup,
     });
+    backup.rediscover();
     if (!store.isPaused()) control.resume();
     const liveStore = store,
       liveServer = server;

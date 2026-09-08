@@ -161,6 +161,51 @@ test("verification rediscovers backups after restart and corruption removes prot
   );
 });
 
+test("startup discovery verifies existing backups without creating or restoring anything", async () => {
+  const f = await fixture(true);
+  for (const target of ["internal", "independent"] as const) {
+    f.control.execute(target, "create", {});
+    await f.control.idle();
+  }
+  const files = readdirSync(f.options.internalBackupRoot);
+  const restarted = new FixedBackupControl({ ...f.options, store: f.store });
+  restarted.rediscover();
+  expect(restarted.status().internal.state).toBe("running");
+  expect(() => restarted.execute("internal", "create", {})).toThrow("control_busy");
+  await restarted.idle();
+  for (const target of ["internal", "independent"] as const) {
+    expect(restarted.status()[target].latest_backup_id).toBe(
+      f.control.status()[target].latest_backup_id,
+    );
+    expect(restarted.status()[target].verified).toBe(true);
+  }
+  expect(readdirSync(f.options.internalBackupRoot)).toEqual(files);
+  expect(readdirSync(f.root)).not.toContain("candidate");
+});
+
+test("empty startup has no backup protection and corruption is visible after discovery", async () => {
+  const f = await fixture();
+  f.control.rediscover();
+  await f.control.idle();
+  expect(f.control.status().internal).toMatchObject({
+    state: "idle",
+    verified: false,
+    last_error: null,
+  });
+  f.control.execute("internal", "create", {});
+  await f.control.idle();
+  const id = f.control.status().internal.latest_backup_id!;
+  writeFileSync(path.join(f.options.internalBackupRoot, id, "brain.sqlite"), "corrupt");
+  const restarted = new FixedBackupControl({ ...f.options, store: f.store });
+  restarted.rediscover();
+  await restarted.idle();
+  expect(restarted.status().internal).toMatchObject({
+    state: "failed",
+    verified: false,
+    last_error: "integrity_mismatch",
+  });
+});
+
 test("authenticated service startup option reports transitions and never returns paths or manifests", async () => {
   const f = await fixture();
   const { handleConsoleRequest } = await import("../../src/local-console/server.ts");

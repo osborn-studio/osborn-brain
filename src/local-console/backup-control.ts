@@ -174,8 +174,7 @@ function runWork(work: Work) {
   candidates.sort(
     (a, b) => b.captured_at.localeCompare(a.captured_at) || b.backup_id.localeCompare(a.backup_id),
   );
-  if (!candidates[0]) throw new BackupError("incomplete_backup");
-  return candidates[0];
+  return candidates[0] ?? null;
 }
 
 if (import.meta.main) {
@@ -207,6 +206,8 @@ export class FixedBackupControl {
   readonly #paths: FixedPaths;
   readonly #status: BackupStatus;
   #working: Promise<void> | null = null;
+  #discovery: Promise<void> | null = null;
+  #aborted = false;
   #child: { kill(signal?: number): unknown } | null = null;
   constructor(options: FixedBackupOptions) {
     const { store, ...paths } = options;
@@ -234,7 +235,24 @@ export class FixedBackupControl {
       !["create", "verify", "restore-candidate"].includes(operation)
     )
       throw new Error("invalid_input");
-    if (this.#working) throw new Error("control_busy");
+    if (this.#working || this.#discovery || this.#aborted) throw new Error("control_busy");
+    return this.#execute(target, operation);
+  }
+  /** Startup-only read/verify pass. Never creates a backup or restores business data. */
+  rediscover(): void {
+    if (this.#working || this.#discovery || this.#aborted) throw new Error("control_busy");
+    this.#discovery = (async () => {
+      for (const target of ["internal", "independent"] as const) {
+        if (this.#aborted) break;
+        if (!this.#status[target].configured) continue;
+        this.#execute(target, "verify");
+        await this.#working;
+      }
+    })().finally(() => {
+      this.#discovery = null;
+    });
+  }
+  #execute(target: BackupTarget, operation: BackupOperation): BackupStatus {
     const status = this.#status[target];
     if (!status.configured) throw new Error("backup_unconfigured");
     if (
@@ -252,6 +270,10 @@ export class FixedBackupControl {
     this.#working = (async () => {
       const finish = () => {
         try {
+          if (operation === "verify" && result?.manifest === null) {
+            Object.assign(status, targetStatus(true));
+            return;
+          }
           if (!result?.manifest) throw new BackupError(result?.error ?? "io_error");
           const manifest = checked(result.manifest, result.manifest.backup_id, target);
           Object.assign(status, {
@@ -277,7 +299,7 @@ export class FixedBackupControl {
             this.#status.recovery = { state: "failed", offline: true, last_error: code };
         }
       };
-      let result: { manifest?: BackupManifest; error?: BackupErrorCode } | undefined;
+      let result: { manifest?: BackupManifest | null; error?: BackupErrorCode } | undefined;
       try {
         const child = Bun.spawn(
           [
@@ -322,9 +344,11 @@ export class FixedBackupControl {
     return this.status();
   }
   async idle(): Promise<void> {
+    await this.#discovery;
     await this.#working;
   }
   abort(): void {
+    this.#aborted = true;
     // Used only after the runtime graceful window expires. The child owns an
     // unpublished staging directory, so forced exit cannot corrupt a verified backup.
     this.#child?.kill(9);

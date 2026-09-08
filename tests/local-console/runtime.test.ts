@@ -527,6 +527,7 @@ test("production composition creates and verifies an internal backup with the bo
   const f = fixture();
   const runtime = await serveRuntime(f.file, { probe, listen });
   cleanups.push(() => runtime.shutdown());
+  await runtime.backup.idle();
   runtime.backup.execute("internal", "create", {});
   await runtime.backup.idle();
   expect(runtime.backup.status().internal).toMatchObject({
