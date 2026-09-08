@@ -40,15 +40,38 @@ cd ${quote(base)}
 exec ${quote(bun)} --no-env-file ${quote(`${base}/releases/`)}"$release"/src/cli/brain-local-runtime.ts "$mode" --config ${quote(`${base}/data/config/runtime.json`)}
 `;
 }
-export function appEntry(uid: number, launchctl: string, open: string) {
+export function appEntry(
+  uid: number,
+  launchctl: string,
+  open: string,
+  agentPlist?: string,
+  readinessProbe?: string | null,
+) {
   const target = quote(`gui/${uid}/${LABEL}`);
+  const startMissing = agentPlist
+    ? `${quote(launchctl)} bootstrap ${quote(`gui/${uid}`)} ${quote(agentPlist)}`
+    : `${quote(launchctl)} kickstart ${target}`;
+  const readiness = readinessProbe
+    ? `attempt=0
+until ${quote(readinessProbe)} --noproxy '*' --silent --fail --connect-timeout 1 --max-time 1 --output /dev/null ${quote(URL)}; do
+  attempt=$((attempt + 1))
+  [ "$attempt" -lt 20 ] || exit 69
+  /bin/sleep 0.25
+done
+`
+    : "";
   return `#!/bin/sh
 set -eu
 export PATH=/usr/bin:/bin
 [ "$#" -eq 0 ] || exit 64
-state=$(${quote(launchctl)} print ${target} 2>/dev/null) || state=''
-case "$state" in *'state = running'*) ;; *) ${quote(launchctl)} kickstart ${target} ;; esac
-exec ${quote(open)} ${quote(URL)}
+status=0
+state=$(${quote(launchctl)} print ${target} 2>/dev/null) || status=$?
+case "$status" in
+  0) case "$state" in *'state = running'*) ;; *) ${quote(launchctl)} kickstart ${target} ;; esac ;;
+  113) ${startMissing} ;;
+  *) exit "$status" ;;
+esac
+${readiness}exec ${quote(open)} ${quote(URL)}
 `;
 }
 export const appInfo = `<?xml version="1.0" encoding="UTF-8"?>
@@ -59,6 +82,6 @@ export const appInfo = `<?xml version="1.0" encoding="UTF-8"?>
 <key>CFBundleDisplayName</key><string>OSBORN Brain</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleExecutable</key><string>OSBORN Brain</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleVersion</key><string>2</string>
 <key>LSUIElement</key><true/>
 </dict></plist>\n`;

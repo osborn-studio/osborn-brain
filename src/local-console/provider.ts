@@ -642,9 +642,38 @@ export const spawnClaudeProcess: SpawnProvider = ({ argv, stdin, cwd }) => {
   const child = spawnProcess(binary, argv.slice(1), {
     cwd,
     shell: false,
+    // A dedicated POSIX process group lets cancellation stop inherited CLI workers.
+    // This is lifecycle containment, not a sandbox for a malicious/detaching executable.
+    detached: process.platform !== "win32",
     stdio: ["pipe", "pipe", "pipe"],
   });
   let failed = false;
+  let terminationSent = false;
+  let closed = false;
+  const stopGroup = () => {
+    if (terminationSent || closed || child.pid === undefined) return;
+    terminationSent = true;
+    try {
+      if (process.platform === "win32") child.kill("SIGKILL");
+      else process.kill(-child.pid, "SIGKILL");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") failed = true;
+    }
+  };
+  const groupGone = async () => {
+    if (process.platform === "win32" || child.pid === undefined) return;
+    for (;;) {
+      try {
+        process.kill(-child.pid, 0);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+        failed = true;
+      }
+      // Keep the provider slot and runtime drain fence until the owned group is gone.
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  };
+  child.once("exit", stopGroup);
   child.stdin.on("error", () => {
     failed = true;
   });
@@ -652,7 +681,10 @@ export const spawnClaudeProcess: SpawnProvider = ({ argv, stdin, cwd }) => {
     child.once("error", () => {
       failed = true;
     });
-    child.once("close", (code) => {
+    child.once("close", async (code) => {
+      stopGroup();
+      await groupGone();
+      closed = true;
       if (child.pid === undefined)
         reject(new ProviderError("dependency_unavailable", "Provider binary unavailable."));
       else if (failed) reject(new ProviderError("unknown_outcome", "Provider process failed."));
@@ -666,7 +698,7 @@ export const spawnClaudeProcess: SpawnProvider = ({ argv, stdin, cwd }) => {
     stderr: child.stderr,
     exited,
     kill() {
-      child.kill("SIGKILL");
+      stopGroup();
       child.stdin.destroy();
       child.stdout.destroy();
       child.stderr.destroy();

@@ -57,9 +57,53 @@ function fixture() {
   writeFileSync(
     launchctl,
     `#!${process.execPath}
-import {appendFileSync,existsSync,writeFileSync,unlinkSync} from 'node:fs';
+import {appendFileSync,existsSync,readFileSync,writeFileSync,unlinkSync} from 'node:fs';
 const root=${JSON.stringify(root)},a=process.argv.slice(2);
 appendFileSync(${JSON.stringify(log)},JSON.stringify(a)+'\\n');
+if(a[0]==='print' && existsSync(root+'/fail-next-print')) {
+  unlinkSync(root+'/fail-next-print');process.exit(9);
+}
+if(a[0]==='print' && existsSync(root+'/fail-print-after')) {
+  const remaining=Number(readFileSync(root+'/fail-print-after','utf8'));
+  if(remaining===0) {unlinkSync(root+'/fail-print-after');process.exit(9);}
+  writeFileSync(root+'/fail-print-after',String(remaining-1));
+}
+if(a[0]==='bootout' && existsSync(root+'/fail-inspection-after-stop')) {
+  unlinkSync(root+'/fail-inspection-after-stop');writeFileSync(root+'/fail-next-print','');
+}
+if(a[0]==='bootout' && existsSync(root+'/fail-rollback-bootout') &&
+   existsSync(root+'/loaded') && readFileSync(root+'/loaded','utf8')==='partial') process.exit(9);
+const stopping=root+'/stopping-print-count',snapshot=root+'/stopping-snapshot';
+const pointer=root+'/home/Library/Application Support/OSBORN Brain/local-v0/current-release';
+if(existsSync(stopping) && existsSync(snapshot)) {
+  for(const [file,expected] of Object.entries(JSON.parse(readFileSync(snapshot,'utf8')))) {
+    if(!existsSync(file) || readFileSync(file,'utf8')!==expected)
+      appendFileSync(root+'/unsafe-transition',JSON.stringify({command:a,file})+'\\n');
+  }
+}
+if(a[0]==='print' && existsSync(stopping)) {
+  const remaining=Number(readFileSync(stopping,'utf8'));
+  if(remaining>0) {writeFileSync(stopping,String(remaining-1));console.log('state = waiting');process.exit(0);}
+  unlinkSync(stopping);if(existsSync(root+'/loaded')) unlinkSync(root+'/loaded');process.exit(113);
+}
+if(a[0]==='bootout' && existsSync(root+'/deferred-bootout')) {
+  unlinkSync(root+'/deferred-bootout');writeFileSync(stopping,'3');process.exit(0);
+}
+if(a[0]==='bootout' && existsSync(stopping)) process.exit(0);
+if(a[0]==='bootstrap' && existsSync(stopping)) {
+  appendFileSync(root+'/unsafe-transition','bootstrap before old job unloaded\\n');
+  console.error('Bootstrap failed: 5: Input/output error');process.exit(5);
+}
+if(a[0]==='bootstrap' && existsSync(root+'/transient-bootstrap')) {
+  const transient=JSON.parse(readFileSync(root+'/transient-bootstrap','utf8'));
+  if(!transient.release_id || readFileSync(pointer,'utf8').trim()===transient.release_id) {
+    if(transient.remaining>0) {
+      transient.remaining--;writeFileSync(root+'/transient-bootstrap',JSON.stringify(transient));
+      console.error('Bootstrap failed: 5: Input/output error');process.exit(5);
+    }
+    unlinkSync(root+'/transient-bootstrap');
+  }
+}
 if(a[0]==='print') {if(existsSync(root+'/running')) console.log('state = running'); else if(existsSync(root+'/loaded')) console.log('state = waiting'); else process.exit(113);}
 if(a[0]==='bootout') {if(existsSync(root+'/fail-bootout')) process.exit(9); if(existsSync(root+'/loaded')) unlinkSync(root+'/loaded');}
 if(a[0]==='bootstrap') {if(existsSync(root+'/fail-bootstrap')) {unlinkSync(root+'/fail-bootstrap');process.exit(9);} if(existsSync(root+'/partial-bootstrap')) {unlinkSync(root+'/partial-bootstrap');writeFileSync(root+'/loaded','partial');process.exit(9);} if(existsSync(root+'/loaded')) process.exit(10); writeFileSync(root+'/loaded','');}
@@ -105,6 +149,39 @@ function build(f: ReturnType<typeof fixture>) {
     curatorManifest: CURATOR_FIXTURE_MANIFEST,
   });
 }
+test("installed App is a native macOS application and repeated opens preserve running work", async () => {
+  const f = fixture();
+  const open = `${f.root}/open`;
+  writeFileSync(open, `#!/bin/sh\nprintf '%s\\n' "$@" >> '${f.root}/opened'\n`, { mode: 0o700 });
+  const release = await build(f);
+  await install({ ...f.options, open, release: release.root, releaseId: release.id });
+  const app = `${f.home}/Applications/OSBORN Brain.app`;
+  const binary = readFileSync(`${app}/Contents/MacOS/OSBORN Brain`);
+  expect(binary.subarray(0, 2).toString()).not.toBe("#!");
+  expect(Bun.spawnSync(["/usr/bin/codesign", "--verify", "--strict", app]).exitCode).toBe(0);
+  writeFileSync(`${f.root}/running`, "active work");
+  writeFileSync(f.log, "");
+  for (let i = 0; i < 2; i++) {
+    const result = Bun.spawnSync([
+      "/usr/bin/osascript",
+      `${app}/Contents/Resources/Scripts/main.scpt`,
+    ]);
+    expect(result.exitCode).toBe(0);
+  }
+  expect(readFileSync(`${f.root}/opened`, "utf8").trim().split("\n")).toEqual([
+    "http://127.0.0.1:43127/",
+    "http://127.0.0.1:43127/",
+  ]);
+  expect(readFileSync(f.log, "utf8")).not.toMatch(/kickstart|bootout|bootstrap/);
+  expect(readFileSync(`${f.root}/running`, "utf8")).toBe("active work");
+  rmSync(`${f.root}/running`);
+  rmSync(`${f.root}/loaded`);
+  expect(
+    Bun.spawnSync(["/usr/bin/osascript", `${app}/Contents/Resources/Scripts/main.scpt`]).exitCode,
+  ).toBe(0);
+  expect(existsSync(`${f.root}/loaded`)).toBe(true);
+  expect(readFileSync(f.log, "utf8")).not.toContain('"-k"');
+}, 30_000);
 test("release is content addressed, exact, read-only and rejects changed, extra and missing files", async () => {
   const f = fixture();
   const release = await build(f);
@@ -176,7 +253,7 @@ test("fixture install checks copied runtime, repairs generated files, preserves 
   expect(existsSync(installedClaude)).toBe(true);
   expect(readFileSync(`${f.home}/Library/LaunchAgents/com.other.plist`, "utf8")).toBe("unrelated");
   await uninstall(f.options);
-});
+}, 30_000);
 test("unsafe destinations and symlink ancestors fail before generated service or data changes", async () => {
   const f = fixture();
   const release = await build(f);
@@ -343,6 +420,146 @@ test("failed update activation restores the prior pointer, launcher, app and loa
   expect(readFileSync(`${f.base}/current-release`, "utf8").trim()).toBe(next.id);
   expect(readFileSync(`${f.base}/data/config/runtime.json`, "utf8")).toBe(config);
 }, 30_000);
+
+async function pendingUpdateFixture() {
+  const f = fixture();
+  const source = await sourceFixture(f);
+  const first = await buildSource(source, `${f.root}/one`);
+  await install({ ...f.options, release: first.root, releaseId: first.id });
+  const cli = `${source}/src/cli/brain-local-runtime.ts`;
+  writeFileSync(cli, `${readFileSync(cli, "utf8")}\n// synthetic asynchronous restart fixture\n`);
+  const next = await buildSource(source, `${f.root}/two`);
+  return { ...f, first, next };
+}
+
+test("asynchronous bootout finishes before an update changes the old pointer or launcher", async () => {
+  const f = await pendingUpdateFixture();
+  const snapshot = Object.fromEntries(
+    [`${f.base}/current-release`, `${f.base}/bin/brain-local`].map((file) => [
+      file,
+      readFileSync(file, "utf8"),
+    ]),
+  );
+  writeFileSync(`${f.root}/stopping-snapshot`, JSON.stringify(snapshot), { mode: 0o600 });
+  writeFileSync(`${f.root}/deferred-bootout`, "once", { mode: 0o600 });
+  const outcome = await install({
+    ...f.options,
+    release: f.next.root,
+    releaseId: f.next.id,
+  }).then(
+    () => "installed",
+    (error: Error) => error.message,
+  );
+  expect(existsSync(`${f.root}/unsafe-transition`)).toBe(false);
+  expect(outcome).toBe("installed");
+  expect(readFileSync(`${f.base}/current-release`, "utf8").trim()).toBe(f.next.id);
+  expect(existsSync(`${f.root}/loaded`)).toBe(true);
+  expect(existsSync(`${f.root}/stopping-print-count`)).toBe(false);
+}, 30_000);
+
+test("transient bootstrap code 5 recovers without rolling back a valid update", async () => {
+  const f = await pendingUpdateFixture();
+  const config = readFileSync(`${f.base}/data/config/runtime.json`, "utf8");
+  writeFileSync(`${f.root}/transient-bootstrap`, JSON.stringify({ remaining: 2 }), {
+    mode: 0o600,
+  });
+  await expect(
+    install({ ...f.options, release: f.next.root, releaseId: f.next.id }),
+  ).resolves.toMatchObject({ ok: true, release_id: f.next.id });
+  expect(readFileSync(`${f.base}/current-release`, "utf8").trim()).toBe(f.next.id);
+  expect(readFileSync(`${f.base}/data/config/runtime.json`, "utf8")).toBe(config);
+  expect(existsSync(`${f.root}/loaded`)).toBe(true);
+  expect(existsSync(`${f.root}/transient-bootstrap`)).toBe(false);
+}, 30_000);
+
+test("permanent update activation failure still restores the old service through transient rollback code 5", async () => {
+  const f = await pendingUpdateFixture();
+  const config = readFileSync(`${f.base}/data/config/runtime.json`, "utf8");
+  writeFileSync(`${f.root}/fail-bootstrap`, "once", { mode: 0o600 });
+  writeFileSync(
+    `${f.root}/transient-bootstrap`,
+    JSON.stringify({ release_id: f.first.id, remaining: 2 }),
+    { mode: 0o600 },
+  );
+  await expect(
+    install({ ...f.options, release: f.next.root, releaseId: f.next.id }),
+  ).rejects.toThrow("service_bootstrap_failed");
+  expect(readFileSync(`${f.base}/current-release`, "utf8").trim()).toBe(f.first.id);
+  expect(readFileSync(`${f.base}/data/config/runtime.json`, "utf8")).toBe(config);
+  expect(existsSync(`${f.root}/loaded`)).toBe(true);
+  expect(existsSync(`${f.root}/transient-bootstrap`)).toBe(false);
+}, 30_000);
+
+test("failed pre-stop inspection does not boot out the service or change its pointer", async () => {
+  const f = await pendingUpdateFixture();
+  const app = `${f.home}/Applications/OSBORN Brain.app`;
+  const originalApp = lstatSync(app).ino;
+  // The install's initial loaded check succeeds; the inspection immediately before bootout fails.
+  writeFileSync(`${f.root}/fail-print-after`, "1", { mode: 0o600 });
+  writeFileSync(f.log, "");
+  const outcome = await install({
+    ...f.options,
+    release: f.next.root,
+    releaseId: f.next.id,
+  }).catch((error: Error) => error.message);
+  expect(readFileSync(f.log, "utf8")).not.toMatch(/bootout|bootstrap/);
+  expect(outcome).toBe("service_inspection_failed");
+  expect(readFileSync(`${f.base}/current-release`, "utf8").trim()).toBe(f.first.id);
+  expect(lstatSync(app).ino).toBe(originalApp);
+  expect(existsSync(`${f.root}/loaded`)).toBe(true);
+}, 30_000);
+
+test("an accepted stop with unknown completion preserves the old pointer without restarting", async () => {
+  const f = await pendingUpdateFixture();
+  const app = `${f.home}/Applications/OSBORN Brain.app`;
+  const originalApp = lstatSync(app).ino;
+  writeFileSync(`${f.root}/fail-inspection-after-stop`, "once", { mode: 0o600 });
+  writeFileSync(f.log, "");
+  const outcome = await install({
+    ...f.options,
+    release: f.next.root,
+    releaseId: f.next.id,
+  }).catch((error: Error) => error.message);
+  expect(readFileSync(f.log, "utf8")).toContain('"bootout"');
+  expect(readFileSync(f.log, "utf8")).not.toContain('"bootstrap"');
+  expect(outcome).toBe("activation_failed_recovery_required");
+  expect(readFileSync(`${f.base}/current-release`, "utf8").trim()).toBe(f.first.id);
+  expect(lstatSync(app).ino).toBe(originalApp);
+}, 30_000);
+
+test("failed rollback stop retains the active release and both Apps for explicit recovery", async () => {
+  const f = await pendingUpdateFixture();
+  const applications = `${f.home}/Applications`;
+  const app = `${applications}/OSBORN Brain.app`;
+  const originalApp = lstatSync(app).ino;
+  writeFileSync(`${f.root}/partial-bootstrap`, "once", { mode: 0o600 });
+  writeFileSync(`${f.root}/fail-rollback-bootout`, "permanent", { mode: 0o600 });
+  writeFileSync(f.log, "");
+  const outcome = await install({
+    ...f.options,
+    release: f.next.root,
+    releaseId: f.next.id,
+  }).catch((error: Error) => error.message);
+  expect(outcome).toBe("activation_failed_recovery_required");
+  // The new worker may still be alive: do not give it a restored pointer or swap its App.
+  expect(readFileSync(`${f.base}/current-release`, "utf8").trim()).toBe(f.next.id);
+  expect(lstatSync(app).ino).not.toBe(originalApp);
+  expect(readFileSync(`${f.root}/loaded`, "utf8")).toBe("partial");
+  const commands = readFileSync(f.log, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as string[]);
+  expect(commands.filter((args) => args[0] === "bootstrap")).toHaveLength(1);
+  const retainedOldApp = readdirSync(applications).find(
+    (name) =>
+      name.startsWith(".osborn-app-stage-") &&
+      lstatSync(`${applications}/${name}`).ino === originalApp,
+  );
+  expect(retainedOldApp).toBeDefined();
+  expect(existsSync(`${f.base}/releases/${f.first.id}`)).toBe(true);
+  expect(existsSync(`${f.base}/releases/${f.next.id}`)).toBe(true);
+}, 30_000);
+
 test("runtime check failure and plist lint failure do not activate an update or alter prior service files", async () => {
   const f = fixture(),
     source = await sourceFixture(f);
@@ -546,7 +763,7 @@ test("a failed first install cleans transaction-owned data and releases and can 
   expect(existsSync(f.log)).toBe(false);
   await install({ ...f.options, release: release.root, releaseId: release.id });
   expect(Bun.spawnSync([`${f.base}/bin/brain-local`, "check"]).exitCode).toBe(0);
-});
+}, 30_000);
 
 test("partial bootstrap failure is booted out before restoring the previous service", async () => {
   const f = fixture(),

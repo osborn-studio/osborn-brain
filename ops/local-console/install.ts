@@ -5,6 +5,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import pins from "../../config/local-curator-package.json";
 import { type RuntimeConfig, readRuntimeConfig } from "../../src/local-console/runtime.ts";
+import { APP_FILES, buildApp } from "./app.ts";
 import {
   bytes,
   copyPrivateExecutable,
@@ -21,7 +22,7 @@ import {
   replaceFile,
   write,
 } from "./files.ts";
-import { appEntry, appInfo, LABEL, launcher, plist, URL } from "./generated.ts";
+import { LABEL, launcher, plist, URL } from "./generated.ts";
 import { copyRelease, validateRelease, verifyFrozen } from "./release.ts";
 
 export interface Destination {
@@ -182,7 +183,7 @@ function checkOwned(c: Context) {
   if (inspect(c.app, true)) {
     privatePath(c.app, true);
     if (!owned) throw new Error("unmanaged_destination");
-    const allowed = ["Contents/Info.plist", "Contents/MacOS/OSBORN Brain"];
+    const allowed = APP_FILES;
     const dirs: string[] = [];
     const files = inventory(c.app, false, dirs);
     if (
@@ -213,11 +214,42 @@ function loaded(c: Context) {
   if (r.error || (r.status !== 0 && r.status !== 113)) throw new Error("service_inspection_failed");
   return r.status === 0;
 }
-function bootout(c: Context) {
+async function bootout(c: Context, accepted?: () => void) {
+  const before = run(c.launchctl, ["print", c.target]);
+  if (before.error || before.status !== 0) throw new Error("service_inspection_failed");
+  const match = before.stdout?.match(/^\s*pid = (\d+)\s*$/m);
+  const pid = match ? Number(match[1]) : undefined;
   requireSuccess(c.launchctl, ["bootout", c.target], "service_bootout_failed", 310_000);
+  accepted?.();
+  const deadline = Date.now() + 310_000;
+  for (;;) {
+    let alive = false;
+    if (pid !== undefined && Number.isSafeInteger(pid) && pid > 1) {
+      try {
+        // Read-only liveness probe: never signal/kill an observed PID. A reused PID
+        // makes the update wait/fail conservatively rather than guessing it is gone.
+        process.kill(pid, 0);
+        alive = true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH")
+          throw new Error("service_liveness_unknown");
+      }
+    }
+    if (!loaded(c) && !alive) return;
+    if (Date.now() >= deadline) throw new Error("service_stop_timeout");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
 }
-function bootstrap(c: Context) {
-  requireSuccess(c.launchctl, ["bootstrap", c.domain, c.agent], "service_bootstrap_failed");
+async function bootstrap(c: Context) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const result = run(c.launchctl, ["bootstrap", c.domain, c.agent]);
+    if (!result.error && result.status === 0) return;
+    // launchd can still be removing an exited job after bootout succeeds. Retry
+    // only that bounded OS error with no loaded target; other failures roll back.
+    if (result.error || result.status !== 5 || attempt === 4 || loaded(c))
+      throw new Error("service_bootstrap_failed");
+    await new Promise((resolve) => setTimeout(resolve, 100 * 2 ** attempt));
+  }
 }
 function runtimeCheck(release: string, bun: string, config: string) {
   const result = run(
@@ -381,8 +413,9 @@ export async function install(o: InstallOptions) {
     verifyFrozen(release);
     containers(c);
     appStage = mkdtempSync(`${c.apps}/.osborn-app-stage-`);
-    write(`${appStage}/Contents/Info.plist`, appInfo);
-    write(`${appStage}/Contents/MacOS/OSBORN Brain`, appEntry(c.uid, c.launchctl, c.open), 0o700);
+    renameSync(appStage, `${appStage}.app`);
+    appStage = `${appStage}.app`;
+    buildApp(appStage, c.uid, c.launchctl, c.open, c.agent, o.fixture ? null : "/usr/bin/curl");
     stage ||= mkdtempSync(`${c.base}/releases/.stage-`);
     const stagedPlist = `${stage}/agent.plist`;
     write(stagedPlist, plist(c.base));
@@ -405,12 +438,15 @@ export async function install(o: InstallOptions) {
     const restart =
       previous[0] !== values[0] || previous[1] !== values[1] || previous[2] !== values[2];
     let swapped = false,
+      stopAccepted = false,
       stopped = false,
       activationAttempted = false;
     try {
       // Stop the old job while its pointer and launcher still name the old release.
       if (wasLoaded && restart) {
-        bootout(c);
+        await bootout(c, () => {
+          stopAccepted = true;
+        });
         stopped = true;
       }
       if (hadApp) exchange(c, appStage, c.app);
@@ -427,15 +463,23 @@ export async function install(o: InstallOptions) {
       if (!wasLoaded || restart) {
         activationAttempted = true;
         serviceMayHaveStarted = true;
-        bootstrap(c);
+        await bootstrap(c);
       }
     } catch (error) {
+      if (stopAccepted && !stopped) {
+        recoveryRequired = true;
+        throw new Error("activation_failed_recovery_required");
+      }
+      if (!stopped && !swapped && !activationAttempted) throw error;
       let recoveryFailed = false;
       if (activationAttempted) {
         try {
-          if (loaded(c)) bootout(c);
+          if (loaded(c)) await bootout(c);
         } catch {
-          recoveryFailed = true;
+          // The new worker may still own data. Keep its current pointer/App and
+          // the prior App staging copy; never start an old worker beside it.
+          recoveryRequired = true;
+          throw new Error("activation_failed_recovery_required");
         }
       }
       for (let i = files.length - 1; i >= 0; i--) {
@@ -465,7 +509,7 @@ export async function install(o: InstallOptions) {
       }
       if (stopped) {
         try {
-          bootstrap(c);
+          await bootstrap(c);
         } catch {
           recoveryFailed = true;
         }
@@ -489,7 +533,7 @@ export async function install(o: InstallOptions) {
     }
     if (dependencyStage) removeTree(dependencyStage);
     if (stage) removeTree(stage);
-    if (appStage) removeTree(appStage);
+    if (appStage && !recoveryRequired) removeTree(appStage);
     rmdirSync(lock);
   }
 }
@@ -500,7 +544,7 @@ export async function uninstall(o: Destination) {
   mkdirSync(lock, { mode: 0o700 });
   try {
     if (!checkOwned(c)) throw new Error("unmanaged_destination");
-    if (loaded(c)) bootout(c);
+    if (loaded(c)) await bootout(c);
     for (const file of [c.agent, `${c.base}/bin/brain-local`])
       if (inspect(file, true)) unlinkSync(file);
     if (inspect(c.app, true)) removeTree(c.app);

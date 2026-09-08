@@ -24,6 +24,7 @@ export const PRODUCT_FILES = [
   "bun.lock",
   "src/cli/brain-local-runtime.ts",
   ...[
+    "app.ts",
     "cli.ts",
     "files.ts",
     "generated.ts",
