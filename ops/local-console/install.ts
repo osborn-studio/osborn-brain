@@ -1,9 +1,11 @@
+import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, renameSync, rmdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import pins from "../../config/local-curator-package.json";
+import type { ImaInboxConfig } from "../../src/local-console/inbox-types.ts";
 import { type RuntimeConfig, readRuntimeConfig } from "../../src/local-console/runtime.ts";
 import { APP_FILES, buildApp } from "./app.ts";
 import {
@@ -23,7 +25,12 @@ import {
   write,
 } from "./files.ts";
 import { LABEL, launcher, plist, URL } from "./generated.ts";
-import { copyRelease, validateRelease, verifyFrozen } from "./release.ts";
+import {
+  copyRelease,
+  validateInstalledDependencyRelease,
+  validateRelease,
+  verifyFrozen,
+} from "./release.ts";
 
 export interface Destination {
   home?: string;
@@ -41,6 +48,27 @@ export interface InstallOptions extends Destination {
   bun: string;
   claude: string;
   claudeVersion: string;
+  imaInbox?: ImaInboxConfig;
+}
+function inboxOption(value: ImaInboxConfig | undefined): ImaInboxConfig | undefined {
+  if (value === undefined) return undefined;
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.keys(value).sort().join() !== "captured_after,interval_seconds,root" ||
+    typeof value.root !== "string" ||
+    typeof value.captured_after !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value.captured_after) ||
+    !Number.isFinite(Date.parse(value.captured_after)) ||
+    new Date(value.captured_after).toISOString() !== value.captured_after ||
+    !Number.isSafeInteger(value.interval_seconds) ||
+    value.interval_seconds < 60 ||
+    value.interval_seconds > 3600
+  )
+    throw new Error("invalid_ima_inbox");
+  normal(value.root);
+  return { ...value };
 }
 function context(o: Destination) {
   if (process.platform !== "darwin") throw new Error("macos_required");
@@ -214,6 +242,37 @@ function loaded(c: Context) {
   if (r.error || (r.status !== 0 && r.status !== 113)) throw new Error("service_inspection_failed");
   return r.status === 0;
 }
+function verifyRollbackDatabase(c: Context, previousPointer: string) {
+  const id = previousPointer.trim();
+  if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("rollback_schema_unknown");
+  const release = `${c.base}/releases/${id}`;
+  const { manifest } = validateInstalledDependencyRelease(release, id);
+  verifyFrozen(release);
+  // The previous closure understands v1-v3. Inbox modules first shipped with v4;
+  // the immutable inventory validator accepts only a complete old or new closure.
+  const maximum = Object.hasOwn(manifest.files, "src/local-console/inbox-types.ts") ? 4 : 3;
+  const file = `${c.base}/data/brain.sqlite`;
+  const exists = !!privatePath(file, false, true);
+  for (const suffix of ["-wal", "-shm", "-journal"]) {
+    if (privatePath(`${file}${suffix}`, false, true) && !exists)
+      throw new Error("rollback_schema_unknown");
+  }
+  if (!exists) return; // No business database was created or migrated.
+  const db = new Database(file, { readonly: true });
+  try {
+    const application = db.query<{ application_id: number }, []>("PRAGMA application_id").get();
+    const version = db.query<{ user_version: number }, []>("PRAGMA user_version").get();
+    if (
+      application?.application_id !== 1329744972 ||
+      !version ||
+      ![1, 2, 3, 4].includes(version.user_version) ||
+      version.user_version > maximum
+    )
+      throw new Error("rollback_schema_incompatible");
+  } finally {
+    db.close();
+  }
+}
 async function bootout(c: Context, accepted?: () => void) {
   const before = run(c.launchctl, ["print", c.target]);
   if (before.error || before.status !== 0) throw new Error("service_inspection_failed");
@@ -276,6 +335,7 @@ function runtimeCheck(release: string, bun: string, config: string) {
   }
 }
 export async function install(o: InstallOptions) {
+  const requestedInbox = inboxOption(o.imaInbox);
   const c = context(o);
   normal(o.release);
   validateRelease(o.release, o.releaseId);
@@ -303,6 +363,8 @@ export async function install(o: InstallOptions) {
   mkdirSync(lock, { mode: 0o700 }); // exclusive: concurrent installation/uninstallation fails closed
   let stage = "",
     appStage = "",
+    configStage = "",
+    nextConfig: string | undefined,
     dependencyStage = "",
     createdDependency = "",
     createdRelease = "",
@@ -351,6 +413,7 @@ export async function install(o: InstallOptions) {
       service: { label: LABEL, uid: c.uid, port: 43127 },
       runtime_root: data,
       source_roots: [`${c.base}/inbox`],
+      ...(requestedInbox ? { ima_inbox: requestedInbox } : {}),
       ...(c.independentBackupRoot ? { independent_backup_root: c.independentBackupRoot } : {}),
       dependencies: {
         bun: { path: o.bun, version: "1.3.13" },
@@ -369,20 +432,29 @@ export async function install(o: InstallOptions) {
       if (((privatePath(configFile, false)?.mode ?? 0) & 0o777) !== 0o600)
         throw new Error("unsafe_private_path");
       const old = await readRuntimeConfig(configFile);
+      if (requestedInbox && old.ima_inbox && !isDeepStrictEqual(requestedInbox, old.ima_inbox))
+        throw new Error("incompatible_config");
       if (
         c.independentBackupRoot !== undefined &&
         old.independent_backup_root !== c.independentBackupRoot
       )
         throw new Error("incompatible_config");
+      const { ima_inbox: _requested, ...withoutInbox } = wanted;
       const expected = {
-        ...wanted,
+        ...withoutInbox,
         dependencies: { ...wanted.dependencies, curator: old.dependencies.curator },
+        ...(old.ima_inbox ? { ima_inbox: old.ima_inbox } : {}),
         ...(old.independent_backup_root
           ? { independent_backup_root: old.independent_backup_root }
           : {}),
       };
       // Same-schema updates retain the exact config bytes and the identical pinned Curator.
       if (!isDeepStrictEqual(old, expected)) throw new Error("incompatible_config");
+      if (requestedInbox && !old.ima_inbox) {
+        nextConfig = JSON.stringify({ ...old, ima_inbox: requestedInbox });
+        configStage = `${c.base}/.runtime-config-stage-${crypto.randomUUID()}.json`;
+        write(configStage, nextConfig);
+      }
       const oldRelease = path.dirname(old.dependencies.curator.package_root);
       if (
         path.dirname(oldRelease) !== `${c.base}/releases` ||
@@ -390,7 +462,7 @@ export async function install(o: InstallOptions) {
         old.dependencies.curator.release_manifest !== `${oldRelease}/curator-release/release.json`
       )
         throw new Error("incompatible_config");
-      validateRelease(oldRelease, path.basename(oldRelease));
+      validateInstalledDependencyRelease(oldRelease, path.basename(oldRelease));
       verifyFrozen(oldRelease);
       privatePath(`${c.base}/inbox`, true);
     } else {
@@ -408,7 +480,7 @@ export async function install(o: InstallOptions) {
         createdInbox = true;
       } else privatePath(`${c.base}/inbox`, true);
     }
-    const report = runtimeCheck(release, o.bun, configFile);
+    const report = runtimeCheck(release, o.bun, configStage || configFile);
     validateRelease(release, o.releaseId);
     verifyFrozen(release);
     containers(c);
@@ -426,8 +498,15 @@ export async function install(o: InstallOptions) {
       `${c.base}/bin/brain-local`,
       `${c.base}/current-release`,
       `${c.base}/install-owner.json`,
+      configFile,
     ];
-    const values = [plist(c.base), launcher(c.base, o.bun), `${o.releaseId}\n`, ownership(c)];
+    const values = [
+      plist(c.base),
+      launcher(c.base, o.bun),
+      `${o.releaseId}\n`,
+      ownership(c),
+      nextConfig ?? bytes(configFile).toString(),
+    ];
     const previous = files.map((file) => {
       privatePath(file, false, true);
       return inspect(file, true) ? bytes(file).toString() : undefined;
@@ -436,7 +515,10 @@ export async function install(o: InstallOptions) {
       wasLoaded = loaded(c);
     if (!owned && wasLoaded) throw new Error("unmanaged_service");
     const restart =
-      previous[0] !== values[0] || previous[1] !== values[1] || previous[2] !== values[2];
+      previous[0] !== values[0] ||
+      previous[1] !== values[1] ||
+      previous[2] !== values[2] ||
+      previous[4] !== values[4];
     let swapped = false,
       stopAccepted = false,
       stopped = false,
@@ -478,6 +560,16 @@ export async function install(o: InstallOptions) {
         } catch {
           // The new worker may still own data. Keep its current pointer/App and
           // the prior App staging copy; never start an old worker beside it.
+          recoveryRequired = true;
+          throw new Error("activation_failed_recovery_required");
+        }
+        try {
+          // A new worker can migrate data before bootstrap reports failure. Inspect
+          // only after it has stopped and before changing any pointer/config/App.
+          // Recovery uses a verified backup in a new directory, never an in-place
+          // downgrade or an old worker pointed at a newer database.
+          if (previous[2] !== undefined) verifyRollbackDatabase(c, previous[2]);
+        } catch {
           recoveryRequired = true;
           throw new Error("activation_failed_recovery_required");
         }
@@ -532,6 +624,7 @@ export async function install(o: InstallOptions) {
       if (createdDependency && inspect(createdDependency, true)) unlinkSync(createdDependency);
     }
     if (dependencyStage) removeTree(dependencyStage);
+    if (configStage && inspect(configStage, true)) unlinkSync(configStage);
     if (stage) removeTree(stage);
     if (appStage && !recoveryRequired) removeTree(appStage);
     rmdirSync(lock);

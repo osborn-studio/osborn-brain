@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { appEntry } from "../../ops/local-console/generated.ts";
+import { appEntry, appInfo } from "../../ops/local-console/generated.ts";
+
+test("native App explicitly disables the AppleScript startup Run dialog", () => {
+  expect(appInfo).toMatch(/<key>OSAAppletShowStartupScreen<\/key>\s*<false\s*\/>/);
+});
 
 test("App waits for a cold local server before opening its page", () => {
   const root = mkdtempSync("/private/tmp/brain-app-readiness-");

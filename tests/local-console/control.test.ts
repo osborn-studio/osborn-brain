@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -7,6 +8,10 @@ import type { ArticleReader } from "../../src/local-console/reader.ts";
 import { LocalConsoleStore } from "../../src/local-console/store.ts";
 
 const cleanup: (() => void)[] = [];
+function required<T>(value: T | null | undefined): T {
+  if (value === null || value === undefined) throw new Error("required fixture value missing");
+  return value;
+}
 afterEach(() => {
   for (const fn of cleanup.splice(0).reverse()) fn();
 });
@@ -144,6 +149,125 @@ test("pause survives an active call and restart; resume uses persisted exact pub
   expect(reopened.isPaused()).toBe(false);
 });
 
+for (const state of ["failed", "blocked", "outcome_unknown", "conflict", "running"] as const) {
+  test(`resume skips an old revision whose first unfinished stage is ${state}, preserving downstream jobs and receipts`, async () => {
+    const f = await fixture();
+    const versionId = required(f.ids[0]);
+    const plan = f.pipeline.plan({
+      version_id: versionId,
+      revision: "old-prompt",
+      policy: f.input.policy,
+      redactionApplied: false,
+      question: f.input.question,
+    });
+    f.store.registerProcessingBatch(
+      [{ ...plan, spec: { ...plan.spec, prompt_version: "old-prompt-version" } }],
+      "cbatch_resume_old_prompt",
+    );
+    const rule = required(
+      f.store
+        .jobs(versionId)
+        .find((job) => job.processing_revision === "old-prompt" && job.stage === "rule_score"),
+    );
+    const ruleAttempt = required(f.store.claim(rule.job_id, { manual: true }));
+    f.store.saveValidatedReceipt(rule.job_id, ruleAttempt.lease_token, {
+      receipt_id: "fixture-rule-receipt",
+      input_hash: ruleAttempt.input_hash,
+      output: "fixture deterministic rule result",
+      raw_receipt: "fixture rule receipt bytes; no model call",
+      validator: "fixture-rule/v1",
+    });
+    f.store.finish(rule.job_id, ruleAttempt.lease_token);
+    const semantic = required(
+      f.store
+        .jobs(versionId)
+        .find((job) => job.processing_revision === "old-prompt" && job.stage === "semantic_score"),
+    );
+    const attempt = required(f.store.claim(semantic.job_id, { manual: true }));
+    if (state !== "running")
+      f.store.fail(semantic.job_id, attempt.lease_token, state, "fixture_terminal_failure");
+    const db = new Database(f.options.path, { readonly: true });
+    cleanup.push(() => db.close());
+    const beforeReceipts = db.query("SELECT * FROM receipts ORDER BY receipt_id").all();
+    expect(beforeReceipts).toHaveLength(1);
+    const beforeJobs = f.store.jobs(versionId);
+    const beforeAttempts = beforeJobs.map((job) => f.store.attempts(job.job_id));
+    const beforeBudget = f.store.budgetSummary("cbatch_resume_old_prompt");
+    expect(
+      beforeJobs.some(
+        (job) =>
+          job.processing_revision === "old-prompt" &&
+          job.stage === "curate" &&
+          job.state === "queued",
+      ),
+    ).toBe(true);
+    let pipelineRequests = 0;
+    const upgraded = new ConsoleControl({
+      store: f.store,
+      reader: f.reader,
+      pipeline() {
+        pipelineRequests++;
+        throw new Error("processing_revision_conflict");
+      },
+    });
+    expect(f.store.pendingControlInputs()).toEqual([]);
+    upgraded.resume();
+    await upgraded.idle();
+    upgraded.resume();
+    await upgraded.idle();
+    expect(pipelineRequests).toBe(0);
+    expect(upgraded.status().background_error).toBeNull();
+    if (state === "failed") {
+      const manual = new ConsoleControl({ store: f.store, reader: f.reader, pipeline: f.pipeline });
+      const beforeEvents = f.store.events();
+      expect(() => manual.retry(semantic.job_id)).toThrow("processing_revision_conflict");
+      await manual.idle();
+      expect(manual.status().background_error).toBeNull();
+      expect(f.store.events()).toEqual(beforeEvents);
+      expect(f.store.pendingControlInputs()).toEqual([]);
+    }
+    expect(f.store.jobs(versionId)).toEqual(beforeJobs);
+    expect(beforeJobs.map((job) => f.store.attempts(job.job_id))).toEqual(beforeAttempts);
+    expect(f.store.budgetSummary("cbatch_resume_old_prompt")).toEqual(beforeBudget);
+    expect(db.query("SELECT * FROM receipts ORDER BY receipt_id").all()).toEqual(beforeReceipts);
+    expect(f.visits).toEqual([]);
+  });
+}
+
+test("resume discovery retains queued and interrupted first stages and honors an explicit retry", async () => {
+  const f = await fixture();
+  const versionId = required(f.ids[0]);
+  const plan = f.pipeline.plan({
+    version_id: versionId,
+    revision: "runnable",
+    policy: f.input.policy,
+    redactionApplied: false,
+    question: f.input.question,
+  });
+  f.store.registerProcessingBatch([plan], "cbatch_runnable");
+  const pending = () =>
+    f.store.pendingControlInputs().map((id) => f.store.processingInput(id).revision);
+  expect(pending()).toEqual(["runnable"]);
+  const rule = required(
+    f.store
+      .jobs(versionId)
+      .find((job) => job.processing_revision === "runnable" && job.stage === "rule_score"),
+  );
+  f.store.claim(rule.job_id, { manual: true });
+  f.store.recoverAttempts(() => false);
+  expect(f.store.readJob(rule.job_id).state).toBe("interrupted");
+  expect(pending()).toEqual(["runnable"]);
+  const attempt = required(f.store.claim(rule.job_id, { manual: true }));
+  f.store.fail(rule.job_id, attempt.lease_token, "failed", "fixture_failure");
+  expect(pending()).toEqual([]);
+  f.store.retry(rule.job_id);
+  expect(pending()).toEqual(["runnable"]);
+  const retried = required(f.store.claim(rule.job_id, { manual: true }));
+  f.store.finish(rule.job_id, retried.lease_token, { output: "fixture deterministic rule result" });
+  expect(pending()).toEqual(["runnable"]); // The queued semantic stage is now first unfinished.
+  expect(f.visits).toEqual([]);
+});
+
 test("invalid batch inputs and late registration conflicts create no partial jobs or budgets", async () => {
   const f = await fixture();
   const before = f.store.listJobs(100);
@@ -217,4 +341,43 @@ test("optional fixed backup capability preserves existing ConsoleControl constru
   expect(control.status().backup?.internal.state).toBe("succeeded");
   expect(f.store.isPaused()).toBe(paused);
   expect(f.visits).toEqual([]);
+});
+
+test("inbox control exposes unconfigured state and accepts one fixed scan without dispatching article work", async () => {
+  const f = await fixture();
+  expect(f.control.inbox().scan.configured).toBe(false);
+  expect(f.control.inbox().items).toEqual([]);
+  expect(() => f.control.scanInbox({})).toThrow("inbox_unavailable");
+  let scans = 0;
+  let release!: () => void;
+  const work = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const inbox = {
+    view: () => ({ ...f.control.inbox(), scan: { ...f.control.inbox().scan, configured: true } }),
+    scan: () => {
+      scans++;
+      return work;
+    },
+    source: () => {
+      throw new Error("not_found");
+    },
+  };
+  const control = new ConsoleControl({
+    store: f.store,
+    pipeline: f.pipeline,
+    reader: f.reader,
+    inbox,
+  });
+  expect(control.inbox().scan.configured).toBe(true);
+  expect(control.scanInbox({})).toEqual({ accepted: true });
+  expect(scans).toBe(1);
+  expect(f.visits).toHaveLength(0);
+  expect(f.store.isPaused()).toBe(true);
+  expect(() => control.scanInbox({ root: "/private/injected" })).toThrow("invalid_input");
+  expect(() => control.inboxSource("../../private")).toThrow("invalid_read_id");
+  control.beginDrain();
+  expect(() => control.scanInbox({})).toThrow("control_busy");
+  release();
+  await work;
 });

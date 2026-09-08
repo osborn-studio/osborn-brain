@@ -12,6 +12,7 @@ import path from "node:path";
 import { hashBytes, snapshotLocalSource } from "../../src/capture/local-source.ts";
 import { ArtifactStore, buildArtifact } from "../../src/local-console/artifacts.ts";
 import { stableJson } from "../../src/local-console/curation.ts";
+import { buildQuoteCatalog } from "../../src/local-console/quote-references.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -107,6 +108,56 @@ test("strict Brain envelope retains provenance, partial source, all offsets and 
     }),
   ).toThrow();
   expect(readFileSync(f.input.snapshot.raw_path)).toEqual(f.bytes);
+});
+test("reference artifact retains wire output, resolves a source span and rejects mapping or wire tampering", async () => {
+  const f = await fixture();
+  const catalog = buildQuoteCatalog(f.bytes, f.input.snapshot.source_key);
+  const span = catalog.spans.find((s) => s.quote.includes("😀"));
+  if (!span) throw new Error("missing_fixture");
+  const output = {
+    ...f.input.providerEnvelope.output,
+    schema_version: 2,
+    claims: [{ claim: "Source statement", quote_ref: span.ref, epistemic_type: "source_claim" }],
+  };
+  const provider = { ...f.input.providerEnvelope, output };
+  const artifact = buildArtifact({ ...f.input, providerEnvelope: provider });
+  expect(artifact.schema_version).toBe(2);
+  expect(artifact.provider_envelope.output).toEqual(output);
+  expect(artifact.provider_envelope_hash).toBe(hashBytes(stableJson(provider)));
+  expect(artifact.curator_result.claims[0]?.quote).toBe(span.quote);
+  expect(artifact.quote_resolution?.catalog_sha256).toBe(catalog.catalog_sha256);
+  expect(artifact.semantic_support).toBe("unchecked");
+  expect(f.store.publish(artifact).status).toBe("created");
+  expect(f.store.read(artifact.artifact_id)).toEqual(artifact);
+  for (const mutate of [
+    (a: typeof artifact) => {
+      a.curator_result.claims[0]!.quote = "invented";
+    },
+    (a: typeof artifact) => {
+      a.schema_version = 1;
+    },
+    (a: typeof artifact) => {
+      delete a.quote_resolution;
+    },
+    (a: typeof artifact) => {
+      a.curator_result.summary = "unrecorded change";
+    },
+  ]) {
+    const changed = structuredClone(artifact);
+    mutate(changed);
+    expect(() => f.store.publish(changed)).toThrow();
+  }
+  expect(() =>
+    buildArtifact({
+      ...f.input,
+      providerEnvelope: {
+        ...provider,
+        output: { ...output, claims: [{ ...output.claims[0], quote_ref: "e999999" }] },
+      },
+    }),
+  ).toThrow("evidence_mismatch");
+  expect(f.artifact.schema_version).toBe(1);
+  expect(f.store.publish(f.artifact).status).toBe("created");
 });
 test("create-only atomic artifact publication and identical/different replay", async () => {
   const f = await fixture();

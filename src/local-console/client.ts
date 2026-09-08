@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 import type { BackupStatus } from "./backup-control.ts";
 import type { BatchInput } from "./control.ts";
+import type { InboxItem, InboxView } from "./inbox-types.ts";
 import type { ArticleReader } from "./reader.ts";
 import type { OwnerJudgmentInput, SafeJob, WikiRevisionInput } from "./store.ts";
 
@@ -61,12 +62,42 @@ export function mountConsole(
   let failures = 0;
   let articleSequence = 0;
   let jobsSignature = "";
+  let inbox: InboxView | null = null;
+  let inboxAvailable = false;
+  let inboxManagedSelection = false;
+  let inboxSignature = "";
+  let previewLoading = false;
+  const inboxPattern = /^inb_[a-f0-9]{64}$/;
   const pending = new Map<string, { signature: string; key: string }>();
   const errors: Record<string, string> = {
     invalid_session: "会话已过期。请先复制未保存文字，再重新打开控制台。",
     invalid_csrf: "会话校验失效，请先复制未保存文字，再重新打开控制台。",
     invalid_origin: "请求来源校验失败，请使用本机控制台入口。",
     control_unavailable: "控制服务尚未接入，请检查服务配置。",
+    inbox_unavailable: "收件服务尚未接入，请核对服务版本与固定来源配置。",
+    ima_invalid_frontmatter: "文章头部信息不符合 IMA 同步格式，请核对同步版本。",
+    ima_invalid_id: "IMA 文章身份无效，未登记为可加工材料。",
+    ima_source_too_large: "文章超过本轮收件大小上限，系统没有截断原文。",
+    ima_frontmatter_too_large: "文章头部信息超过上限，请核对同步文件。",
+    ima_invalid_text: "文章文本编码或控制字符异常，请核对原始同步文件。",
+    ima_wrong_source: "文件不是已识别的 IMA 同步材料，已跳过。",
+    ima_invalid_media_type: "文章来源类型无效，请核对 IMA 同步信息。",
+    ima_invalid_title: "文章缺少有效标题，请核对同步状态。",
+    ima_invalid_synced_at: "文章同步时间无效，请核对同步文件。",
+    ima_invalid_source_url: "文章来源地址无效，请核对原始链接。",
+    ima_source_unavailable: "IMA 来源目录不可访问，请检查磁盘挂载与同步目录。",
+    ima_unsafe_path: "IMA 来源位置未通过检查，已跳过不安全文件。",
+    ima_scan_limit: "本次扫描达到数量或大小上限，请核对来源范围。",
+    ima_source_changed: "文件仍在变化，等待稳定后再收件。",
+    ima_read_failed: "读取 IMA 文件失败，请检查同步状态和文件权限。",
+    ima_ingest_failed: "原文登记失败，请核对同步文件与本地服务。",
+    locator_conflict: "来源身份发生冲突，请核对原有登记，系统没有覆盖原文。",
+    missing_body: "缺少正文，请等待同步完成或补全来源。",
+    ima_missing_body: "缺少正文，请等待 IMA 同步完成或补全来源。",
+    ima_unsupported: "该 IMA 材料格式暂不支持正文处理，原文件保持原样。",
+    ima_identity_conflict: "多份材料使用相同 IMA 身份且内容有差异，请先核对来源。",
+    ima_source_missing: "原来的来源文件已不在该目录中，已保存的快照仍可阅读。",
+    inbox_stopped: "服务正在停止，后续收件将在服务启动后继续。",
     backup_unconfigured: "备份目标尚未配置，请在服务启动配置中核对。",
     backup_not_verified: "请先校验最新备份；仅完整且已校验的备份可创建离线候选。",
     invalid_arguments: "备份启动配置无效，请核对固定配置。",
@@ -290,6 +321,45 @@ export function mountConsole(
     disabled("pause", unavailable || !ready);
     disabled("resume", unavailable || !ready);
     disabled("refresh", expired || polling);
+    disabled(
+      "inbox-scan",
+      unavailable ||
+        !ready ||
+        polling ||
+        !inboxAvailable ||
+        !inbox?.scan.configured ||
+        inbox.scan.state === "running",
+    );
+    const chosen = selectedVersions();
+    for (const checkbox of Array.from(
+      get("inbox-items").querySelectorAll<HTMLInputElement>("input"),
+    )) {
+      checkbox.checked = chosen.includes(checkbox.dataset.version ?? "");
+      checkbox.disabled =
+        unavailable ||
+        !ready ||
+        !inboxAvailable ||
+        checkbox.dataset.eligible !== "true" ||
+        (!checkbox.checked && chosen.length >= 5);
+    }
+    for (const button of Array.from(
+      get("inbox-items").querySelectorAll<HTMLButtonElement>("button"),
+    ))
+      button.disabled = unavailable || !ready || !inboxAvailable || previewLoading;
+    put(
+      "inbox-selection",
+      `已选 ${chosen.length} / 5 篇。选择只填写处理表单，点击“运行本批”才会调用模型。`,
+    );
+    const selectedTitles = chosen.map(
+      (version) =>
+        inbox?.items.find((item) => item.version_id === version)?.title ?? "高级设置中的已登记版本",
+    );
+    put(
+      "batch-selection",
+      selectedTitles.length
+        ? `已选 ${selectedTitles.length} 篇：${selectedTitles.join("；")}`
+        : "尚未选文。请在收件箱选择 1–5 篇，或展开高级设置输入已登记版本。",
+    );
     disabled("load-records", unavailable || loadingRecords);
     input("wiki-previous").disabled = value("wiki-mode") !== "next";
     input("wiki-previous").required = value("wiki-mode") === "next";
@@ -437,6 +507,12 @@ export function mountConsole(
       ["处理修订", data.provenance.processing_revision],
       ["语义评分来源", data.provenance.scoring],
       ["Curator 来源映射", data.provenance.curator_source],
+      [
+        "引用取得方式",
+        data.provenance.quotation_method === "source-lines-v1"
+          ? "模型选择原文片段，系统提取原文"
+          : "模型引用文字，系统逐字校验",
+      ],
     ]);
     const raw = node("details");
     raw.append(node("summary", "原文 · 纯文本（展开核对引用）"));
@@ -554,6 +630,293 @@ export function mountConsole(
     }
     if (focused?.startsWith("retry-")) document.getElementById(focused)?.focus();
   }
+  function selectedVersions() {
+    return value("batch-versions")
+      .trim()
+      .split(/[\s,，]+/)
+      .filter(Boolean);
+  }
+  function selectable(item: InboxItem) {
+    return (
+      item.state === "captured" &&
+      typeof item.version_id === "string" &&
+      versionPattern.test(item.version_id) &&
+      ["unprocessed", "needs_attention"].includes(item.processing_state)
+    );
+  }
+  function inboxDate(date: string | number | null) {
+    if (date === null || !Number.isFinite(new Date(date).getTime())) return "未知";
+    return new Date(date).toLocaleString("zh-CN");
+  }
+  function validateInbox(data: InboxView) {
+    if (
+      !data ||
+      !Array.isArray(data.items) ||
+      data.items.length > 100 ||
+      !data.scan ||
+      typeof data.scan.configured !== "boolean" ||
+      !["idle", "running", "succeeded", "failed"].includes(data.scan.state)
+    )
+      throw new Error("invalid_response");
+    if (!Array.isArray(data.scan.issues) || data.scan.issues.length > 100)
+      throw new Error("invalid_response");
+    const counts = [
+      data.scan.discovered,
+      data.scan.imported,
+      data.scan.unchanged,
+      data.scan.waiting_stable,
+      data.scan.excluded,
+      data.scan.failed,
+    ];
+    if (counts.some((count) => !Number.isSafeInteger(count) || count < 0))
+      throw new Error("invalid_response");
+    for (const item of data.items) {
+      if (
+        !item ||
+        typeof item.title !== "string" ||
+        !inboxPattern.test(item.entry_id) ||
+        typeof item.media_type !== "string" ||
+        typeof item.synced_at !== "string" ||
+        !Number.isFinite(item.updated_at) ||
+        !["captured", "missing_body", "unsupported", "failed"].includes(item.state) ||
+        !["partial", "unknown"].includes(item.observed_source_completeness) ||
+        !["unprocessed", "queued", "running", "ready", "needs_attention"].includes(
+          item.processing_state,
+        )
+      )
+        throw new Error("invalid_response");
+    }
+  }
+  function renderInbox(data: InboxView) {
+    validateInbox(data);
+    inbox = data;
+    inboxAvailable = true;
+    const scan = data.scan;
+    const scanStates = {
+      idle: "待检查",
+      running: "检查中",
+      succeeded: "检查完成",
+      failed: "检查失败",
+    };
+    put(
+      "inbox-status",
+      scan.configured
+        ? `${scanStates[scan.state]} · 最近检查：${inboxDate(scan.last_scan_at)}。本次发现 ${scan.discovered} 篇，新增 ${scan.imported} 篇，内容未变 ${scan.unchanged} 篇，等待文件稳定 ${scan.waiting_stable} 篇，范围外 ${scan.excluded} 篇，失败 ${scan.failed} 篇。显示最近 ${data.items.length} 篇（最多 100 篇）${scan.error_class ? ` · ${explanation(new Error(scan.error_class))}` : ""}`
+        : "尚未配置 IMA 自动收件。请在本机服务配置中指定既有同步目录；本页不接受文件路径。",
+    );
+    const issues = get("inbox-issues");
+    issues.replaceChildren();
+    issues.hidden = !scan.issues.length;
+    if (scan.issues.length) {
+      issues.append(
+        node(
+          "p",
+          "已有的旧快照保留；以下源文件的新变化未接收。请核对同步文件或恢复来源后再次检查。",
+        ),
+      );
+      const list = node("ul");
+      for (const issue of scan.issues.slice(0, 20)) {
+        const filename =
+          typeof issue?.filename === "string" && issue.filename.length <= 512
+            ? issue.filename
+            : "文件名不可用";
+        const code = typeof issue?.error_class === "string" ? issue.error_class : "internal_error";
+        list.append(node("li", `${filename} · ${explanation(new Error(code))}`));
+      }
+      issues.append(list, node("p", "仅列出本次检查记录的前 20 项异常；完整失败数量见收件状态。"));
+    }
+    if (inboxManagedSelection) {
+      const selected = selectedVersions();
+      const remaining = selected.filter((version) =>
+        data.items.some((item) => item.version_id === version && selectable(item)),
+      );
+      if (remaining.length !== selected.length)
+        input("batch-versions").value = remaining.join("\n");
+    }
+    const signature = JSON.stringify(data.items);
+    if (signature === inboxSignature) return;
+    inboxSignature = signature;
+    const root = get("inbox-items");
+    const focused = (document.activeElement as HTMLElement | null)?.dataset.inboxFocus;
+    root.replaceChildren();
+    const captureLabels = {
+      captured: "已保存快照",
+      missing_body: "缺少正文",
+      unsupported: "格式暂不支持",
+      failed: "收件失败",
+    };
+    const processingLabels = {
+      unprocessed: "尚未加工",
+      queued: "等待加工",
+      running: "正在加工",
+      ready: "成果可读",
+      needs_attention: "加工待检查",
+    };
+    const mediaLabels: Record<string, string> = {
+      wechat: "微信",
+      article: "文章",
+      web: "网页",
+      webpage: "网页",
+      pdf: "PDF",
+      text: "文本",
+    };
+    data.items.forEach((item, index) => {
+      const row = node("li");
+      const label = node("label");
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.id = `inbox-select-${index}`;
+      checkbox.dataset.inboxFocus = `${item.entry_id}:select`;
+      checkbox.dataset.version = item.version_id ?? "";
+      checkbox.dataset.eligible = String(selectable(item));
+      checkbox.setAttribute("aria-label", `选择文章：${item.title}`);
+      // Commit the selection before the document's bubbling input listener redraws it.
+      checkbox.addEventListener("input", () => {
+        if (checkbox.disabled || !item.version_id) {
+          refreshButtons();
+          return;
+        }
+        const prior = selectedVersions().filter((version) =>
+          inbox?.items.some((record) => record.version_id === version && selectable(record)),
+        );
+        const selected = checkbox.checked
+          ? [...new Set([...prior, item.version_id])]
+          : prior.filter((version) => version !== item.version_id);
+        if (selected.length <= 5) {
+          inboxManagedSelection = true;
+          input("batch-versions").value = selected.join("\n");
+        }
+        refreshButtons();
+      });
+      label.setAttribute("for", checkbox.id);
+      label.append(checkbox, document.createTextNode(item.title || "未命名文章"));
+      row.append(label);
+      const meta = node(
+        "p",
+        `${Object.hasOwn(mediaLabels, item.media_type) ? mediaLabels[item.media_type] : "IMA 材料"} · 同步时间：${inboxDate(item.synced_at)} · 收件更新：${inboxDate(item.updated_at)}`,
+      );
+      meta.className = "meta";
+      row.append(
+        meta,
+        node(
+          "p",
+          `${captureLabels[item.state]} · ${processingLabels[item.processing_state]} · ${item.observed_source_completeness === "partial" ? "来源提示部分原文（partial），尚未取得完整内容。" : "原文完整性未知（收件不等于取得全文）。"}`,
+        ),
+      );
+      for (const error of [item.error_class, item.processing_error])
+        if (error) row.append(node("p", explanation(new Error(error))));
+      const actions = node("div");
+      actions.className = "actions";
+      if (
+        item.state === "captured" &&
+        typeof item.version_id === "string" &&
+        versionPattern.test(item.version_id)
+      ) {
+        const preview = document.createElement("button");
+        preview.type = "button";
+        preview.textContent = "预览原文";
+        preview.dataset.inboxFocus = `${item.entry_id}:preview`;
+        preview.setAttribute("aria-label", `预览原文：${item.title}`);
+        preview.addEventListener("click", () => {
+          if (!preview.disabled) void previewInbox(item);
+        });
+        actions.append(preview);
+      }
+      if (
+        item.processing_state === "ready" &&
+        typeof item.artifact_id === "string" &&
+        artifactPattern.test(item.artifact_id)
+      ) {
+        const open = document.createElement("button");
+        open.type = "button";
+        open.textContent = "打开阅读";
+        open.dataset.inboxFocus = `${item.entry_id}:open`;
+        open.setAttribute("aria-label", `打开阅读：${item.title}`);
+        open.addEventListener("click", () => {
+          if (!open.disabled && item.artifact_id) {
+            input("artifact-id").value = item.artifact_id;
+            void openArticle();
+          }
+        });
+        actions.append(open);
+      }
+      row.append(actions);
+      root.append(row);
+    });
+    if (!data.items.length)
+      root.append(
+        node(
+          "li",
+          "暂无新收件。已配置的 IMA 同步任务落盘后，系统会自动检查；也可点击“检查新收件”。",
+        ),
+      );
+    if (focused)
+      for (const element of [
+        ...Array.from(root.querySelectorAll<HTMLInputElement>("input")),
+        ...Array.from(root.querySelectorAll<HTMLButtonElement>("button")),
+      ])
+        if (element.dataset.inboxFocus === focused) element.focus();
+  }
+  async function previewInbox(item: InboxItem) {
+    if (busy || previewLoading || expired || stopped || !inboxAvailable) return;
+    previewLoading = true;
+    const root = get("inbox-preview");
+    root.hidden = true;
+    root.setAttribute("aria-busy", "true");
+    put("inbox-preview-status", "正在核对已保存的原文快照…");
+    refreshButtons();
+    try {
+      const data = await api<{
+        entry_id: string;
+        title: string;
+        version_id: string;
+        source_text: string;
+        source_url: string | null;
+        source_completeness: "complete" | "partial" | "unknown";
+      }>(`/api/inbox/${item.entry_id}/source`);
+      if (expired || stopped) return;
+      if (
+        data.entry_id !== item.entry_id ||
+        data.version_id !== item.version_id ||
+        typeof data.title !== "string" ||
+        typeof data.source_text !== "string" ||
+        !(data.source_url === null || typeof data.source_url === "string") ||
+        !["complete", "partial", "unknown"].includes(data.source_completeness)
+      )
+        throw new Error("invalid_response");
+      root.replaceChildren();
+      const heading = node("h3", data.title);
+      heading.tabIndex = -1;
+      root.append(
+        heading,
+        node(
+          "p",
+          data.source_completeness === "partial"
+            ? "部分原文；不能据此假定已取得全文。"
+            : data.source_completeness === "complete"
+              ? "来源标记完整；仍需核对文章上下文。"
+              : "原文完整性未知；当前展示已保存快照。",
+        ),
+      );
+      if (data.source_url) root.append(node("p", `来源地址（仅文字）：${data.source_url}`));
+      const pre = node("pre", data.source_text);
+      pre.tabIndex = 0;
+      pre.setAttribute("aria-label", "收件原文纯文本");
+      root.append(pre);
+      root.hidden = false;
+      put(
+        "inbox-preview-status",
+        "已核对快照并打开原文。下方成果绑定与判断草稿保持原样；尚未调用模型。",
+      );
+      heading.focus();
+    } catch (error) {
+      put("inbox-preview-status", `预览失败 · ${explanation(error)}`);
+    } finally {
+      previewLoading = false;
+      root.setAttribute("aria-busy", "false");
+      refreshButtons();
+    }
+  }
   function renderBackup(data: BackupStatus | undefined) {
     backup = data;
     const states = { idle: "空闲", running: "运行中", succeeded: "已完成", failed: "失败" };
@@ -603,9 +966,20 @@ export function mountConsole(
           backup?: BackupStatus;
         }>("/api/control/status"),
         api<SafeJob[]>("/api/jobs"),
+        api<InboxView>("/api/inbox"),
       ]);
       if (expired || stopped) return;
-      const [statusResult, jobsResult] = results;
+      const [statusResult, jobsResult, inboxResult] = results;
+      try {
+        if (inboxResult.status === "rejected") throw inboxResult.reason;
+        renderInbox(inboxResult.value);
+      } catch (error) {
+        inboxAvailable = false;
+        put(
+          "inbox-status",
+          `收件箱暂不可用 · ${explanation(error)}。其余工作台功能仍可使用；已有收件仅为上次快照。`,
+        );
+      }
       if (statusResult.status === "rejected") throw statusResult.reason;
       if (jobsResult.status === "rejected") throw jobsResult.reason;
       const status = statusResult.value;
@@ -871,6 +1245,13 @@ export function mountConsole(
   get("refresh").addEventListener("click", () => {
     failures = 0;
     void poll();
+  });
+  get("inbox-scan").addEventListener("click", () => {
+    if ((get("inbox-scan") as HTMLButtonElement).disabled) return;
+    void mutate("/api/inbox/scan", {}, "已请求检查固定 IMA 来源；收件不调用模型，请查看收件状态。");
+  });
+  input("batch-versions").addEventListener("input", () => {
+    inboxManagedSelection = false;
   });
   get("load-records").addEventListener("click", () => {
     if (!busy && !expired) void loadRecords();

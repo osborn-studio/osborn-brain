@@ -390,3 +390,86 @@ test("absent backup capability is explicit and stable BackupErrors cannot leak a
     error: { code: "internal_error" },
   });
 });
+
+test("inbox routes authenticate reads and fixed scan writes, reject paths, and return promptly", async () => {
+  const f = await fixture();
+  let scans = 0;
+  let reads = 0;
+  const id = `inb_${"a".repeat(64)}`;
+  const view = {
+    items: [],
+    scan: {
+      configured: false,
+      state: "idle",
+      last_scan_at: null,
+      error_class: null,
+      discovered: 0,
+      imported: 0,
+      unchanged: 0,
+      waiting_stable: 0,
+      excluded: 0,
+      failed: 0,
+      issues: [],
+    },
+  };
+  Object.assign(f.options.control, {
+    inbox: () => view,
+    scanInbox(body: unknown) {
+      if (JSON.stringify(body) !== "{}") throw new Error("invalid_input");
+      scans++;
+      return { accepted: true };
+    },
+    inboxSource(entry: string) {
+      reads++;
+      return {
+        entry_id: entry,
+        source_text: "Synthetic public evidence",
+        source_completeness: "unknown",
+      };
+    },
+  });
+  for (const route of ["/api/inbox", `/api/inbox/${id}/source`])
+    expect((await f.call(route)).status).toBe(401);
+  expect(reads).toBe(0);
+  expect(await (await f.call("/api/inbox", { headers: { Cookie: f.cookie } })).json()).toEqual(
+    view,
+  );
+  expect((await f.call(`/api/inbox/${id}/source`, { headers: { Cookie: f.cookie } })).status).toBe(
+    200,
+  );
+  expect(reads).toBe(1);
+  for (const body of ['{"root":"/private/injected"}', '{"version_ids":[]}'])
+    expect(
+      (await f.call("/api/inbox/scan", { method: "POST", headers: f.headers, body })).status,
+    ).toBe(400);
+  expect(scans).toBe(0);
+  expect(
+    (
+      await f.call("/api/inbox/scan", {
+        method: "POST",
+        headers: { ...f.headers, "X-CSRF-Token": "" },
+        body: "{}",
+      })
+    ).status,
+  ).toBe(403);
+  const result = await f.call("/api/inbox/scan", {
+    method: "POST",
+    headers: f.headers,
+    body: "{}",
+  });
+  expect(result.status).toBe(202);
+  expect(await result.json()).toEqual({ accepted: true });
+  expect(scans).toBe(1);
+  expect((await f.call("/api/inbox/scan", { headers: { Cookie: f.cookie } })).status).toBe(405);
+  for (const route of [
+    "/api/inbox/../../source",
+    "/api/inbox/inb_bad/source",
+    `/api/inbox/${id}/source?root=x`,
+  ])
+    expect((await f.call(route, { headers: { Cookie: f.cookie } })).status).toBe(404);
+  f.expire();
+  expect(
+    (await f.call("/api/inbox/scan", { method: "POST", headers: f.headers, body: "{}" })).status,
+  ).toBe(401);
+  expect(scans).toBe(1);
+});

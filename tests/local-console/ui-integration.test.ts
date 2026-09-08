@@ -312,7 +312,11 @@ test("served JavaScript actually boots, requests only bounded same-origin reads 
   const f = harness(undefined, true);
   await settle();
   expect(f.get("jobs-status").textContent).toContain("暂无任务");
-  expect(f.calls.map((call) => call.url)).toEqual(["/api/control/status", "/api/jobs"]);
+  expect(f.calls.map((call) => call.url)).toEqual([
+    "/api/control/status",
+    "/api/jobs",
+    "/api/inbox",
+  ]);
   for (const call of f.calls)
     expect(call.init).toMatchObject({
       method: "GET",
@@ -326,11 +330,11 @@ test("served JavaScript actually boots, requests only bounded same-origin reads 
   f.document.emit("visibilitychange");
   expect(f.tasks.size).toBe(0);
   await f.client.poll();
-  expect(f.calls).toHaveLength(2);
+  expect(f.calls).toHaveLength(3);
   f.document.hidden = false;
   f.document.emit("visibilitychange");
   await settle();
-  expect(f.calls).toHaveLength(4);
+  expect(f.calls).toHaveLength(6);
   f.events.emit("pagehide");
   expect(f.tasks.size).toBe(0);
 });
@@ -784,13 +788,15 @@ test("polls cannot overlap when one endpoint fails while the other is still pend
   const f = harness(async (url) =>
     url === "/api/control/status"
       ? apiJson({ error: { code: "control_unavailable" } }, 503)
-      : new Promise<Response>((resolve) => {
-          release = resolve;
-        }),
+      : url === "/api/inbox"
+        ? apiJson([])
+        : new Promise<Response>((resolve) => {
+            release = resolve;
+          }),
   );
   await settle();
   await f.client.poll();
-  expect(f.calls).toHaveLength(2);
+  expect(f.calls).toHaveLength(3);
   expect([...f.tasks.values()].some((task) => task.ms === 10000)).toBe(false);
   release(apiJson([]));
   await settle();

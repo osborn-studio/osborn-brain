@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import {
   chmodSync,
@@ -149,6 +150,254 @@ function build(f: ReturnType<typeof fixture>) {
     curatorManifest: CURATOR_FIXTURE_MANIFEST,
   });
 }
+test("installer release includes the complete IMA inbox module closure", async () => {
+  const { PRODUCT_FILES } = await import("../../ops/local-console/release.ts");
+  for (const name of ["ima-source", "ima-inbox", "inbox-types"])
+    expect(PRODUCT_FILES).toContain(`src/local-console/${name}.ts`);
+});
+
+async function precedingRelease(
+  f: ReturnType<typeof fixture>,
+  release: Awaited<ReturnType<typeof build>>,
+) {
+  const { inventory, sha } = await import("../../ops/local-console/files.ts");
+  const legacy = `${f.root}/legacy`;
+  const manifest = JSON.parse(readFileSync(`${release.root}/release-manifest.json`, "utf8")) as {
+    files: Record<string, string>;
+  };
+  const removed = ["ima-source", "ima-inbox", "inbox-types"].map(
+    (name) => `src/local-console/${name}.ts`,
+  );
+  for (const key of inventory(release.root)) {
+    if (removed.includes(key) || key === "release-manifest.json") continue;
+    mkdirSync(path.dirname(`${legacy}/${key}`), { recursive: true, mode: 0o700 });
+    writeFileSync(`${legacy}/${key}`, readFileSync(`${release.root}/${key}`), { mode: 0o600 });
+  }
+  for (const key of removed) delete manifest.files[key];
+  const serialized = JSON.stringify(manifest);
+  const id = sha(serialized);
+  writeFileSync(`${legacy}/release-manifest.json`, serialized, { mode: 0o600 });
+  freeze(legacy);
+  const installedLegacy = `${f.base}/releases/${id}`;
+  renameFrozenDirectory(legacy, installedLegacy);
+  return { root: installedLegacy, id };
+}
+
+test("a complete pre-inbox release can remain a frozen Curator dependency but cannot be activated", async () => {
+  const f = fixture();
+  const release = await build(f);
+  const options = { ...f.options, release: release.root, releaseId: release.id };
+  await install(options);
+  const { root: installedLegacy, id } = await precedingRelease(f, release);
+  const { validateInstalledDependencyRelease } = await import("../../ops/local-console/release.ts");
+  expect(validateInstalledDependencyRelease(installedLegacy, id).id).toBe(id);
+  expect(() => validateRelease(installedLegacy, id)).toThrow("release_inventory_mismatch");
+  const configFile = `${f.base}/data/config/runtime.json`;
+  const config = JSON.parse(readFileSync(configFile, "utf8"));
+  config.dependencies.curator.package_root = `${installedLegacy}/curator`;
+  config.dependencies.curator.release_manifest = `${installedLegacy}/curator-release/release.json`;
+  writeFileSync(configFile, JSON.stringify(config), { mode: 0o600 });
+  await install(options);
+  expect(readFileSync(`${f.base}/current-release`, "utf8").trim()).toBe(release.id);
+  expect(JSON.parse(readFileSync(configFile, "utf8")).dependencies.curator.package_root).toBe(
+    `${installedLegacy}/curator`,
+  );
+  await expect(install({ ...f.options, release: installedLegacy, releaseId: id })).rejects.toThrow(
+    "release_inventory_mismatch",
+  );
+}, 30_000);
+
+for (const databaseState of ["v3", "v4", "unreadable"] as const)
+  test(`failed activation with ${databaseState} database ${databaseState === "v3" ? "safely restores" : "cannot restore"} a pre-inbox active runtime`, async () => {
+    const f = fixture();
+    const release = await build(f);
+    const options = { ...f.options, release: release.root, releaseId: release.id };
+    await install(options);
+    const previous = await precedingRelease(f, release);
+    const pointer = `${f.base}/current-release`;
+    const configFile = `${f.base}/data/config/runtime.json`;
+    const oldConfig = JSON.parse(readFileSync(configFile, "utf8"));
+    oldConfig.dependencies.curator.package_root = `${previous.root}/curator`;
+    oldConfig.dependencies.curator.release_manifest = `${previous.root}/curator-release/release.json`;
+    writeFileSync(configFile, JSON.stringify(oldConfig), { mode: 0o600 });
+    writeFileSync(pointer, `${previous.id}\n`, { mode: 0o600 });
+    const database = `${f.base}/data/brain.sqlite`;
+    const initial = new Database(database);
+    initial.run("PRAGMA application_id=1329744972; PRAGMA user_version=3");
+    initial.close();
+    chmodSync(database, 0o600);
+    const priorImage = readFileSync(database);
+    const backup = `${f.base}/data/backups/synthetic-prior-schema.sqlite`;
+    writeFileSync(backup, priorImage, { mode: 0o600 });
+    const app = `${f.home}/Applications/OSBORN Brain.app`;
+    const oldAppInode = lstatSync(app).ino;
+    const imaInbox = {
+      root: `${f.root}/offline-ima`,
+      captured_after: "2026-09-08T00:00:00.000Z",
+      interval_seconds: 60,
+    };
+    const transition =
+      databaseState === "unreadable"
+        ? `writeFileSync(${JSON.stringify(database)},'unreadable migration state');`
+        : `const {Database}=await import('bun:sqlite');const db=new Database(${JSON.stringify(database)});db.run('PRAGMA user_version=${databaseState === "v4" ? 4 : 3}');db.close();`;
+    const fake = readFileSync(f.options.launchctl, "utf8");
+    writeFileSync(
+      f.options.launchctl,
+      fake.replace(
+        "writeFileSync(root+'/loaded','partial');",
+        `writeFileSync(root+'/loaded','partial');${transition}`,
+      ),
+    );
+    writeFileSync(`${f.root}/partial-bootstrap`, "once", { mode: 0o600 });
+    writeFileSync(f.log, "");
+
+    await expect(install({ ...options, imaInbox })).rejects.toThrow(
+      databaseState === "v3" ? "service_bootstrap_failed" : "activation_failed_recovery_required",
+    );
+    const restored = databaseState === "v3";
+    expect(readFileSync(pointer, "utf8").trim()).toBe(restored ? previous.id : release.id);
+    expect(JSON.parse(readFileSync(configFile, "utf8")).ima_inbox).toEqual(
+      restored ? undefined : imaInbox,
+    );
+    expect(lstatSync(app).ino === oldAppInode).toBe(restored);
+    expect(
+      readdirSync(`${f.home}/Applications`).some(
+        (name) =>
+          name.startsWith(".osborn-app-stage-") &&
+          lstatSync(`${f.home}/Applications/${name}`).ino === oldAppInode,
+      ),
+    ).toBe(!restored);
+    expect(existsSync(`${f.root}/loaded`)).toBe(restored);
+    const commands = readFileSync(f.log, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as string[]);
+    expect(commands.filter(([command]) => command === "bootstrap")).toHaveLength(restored ? 2 : 1);
+    expect(commands.filter(([command]) => command === "bootout")).toHaveLength(2);
+    expect(readFileSync(backup)).toEqual(priorImage);
+    if (databaseState !== "unreadable") {
+      const db = new Database(database, { readonly: true });
+      try {
+        expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: restored ? 3 : 4 });
+      } finally {
+        db.close();
+      }
+    } else expect(readFileSync(database, "utf8")).toBe("unreadable migration state");
+  }, 30_000);
+
+test("installer CLI accepts explicit IMA root and cutoff together and rejects incomplete groups", async () => {
+  const { argumentsFor } = await import("../../ops/local-console/cli.ts");
+  const flags = [
+    "--ima-inbox-root",
+    "/private/tmp/synthetic-ima",
+    "--ima-captured-after",
+    "2026-09-08T00:00:00.000Z",
+  ];
+  expect(argumentsFor(["install", ...flags]).values).toMatchObject({
+    "ima-inbox-root": "/private/tmp/synthetic-ima",
+    "ima-captured-after": "2026-09-08T00:00:00.000Z",
+  });
+  expect(
+    argumentsFor(["install", ...flags, "--ima-interval-seconds", "60"]).values[
+      "ima-interval-seconds"
+    ],
+  ).toBe("60");
+  for (const args of [
+    ["install", "--ima-inbox-root", "/private/tmp/synthetic-ima"],
+    ["install", "--ima-captured-after", "2026-09-08T00:00:00.000Z"],
+    ["install", "--ima-interval-seconds", "60"],
+    ["install", ...flags, "--ima-interval-seconds", "0"],
+    ["install", ...flags, "--ima-interval-seconds", "60.5"],
+    ["uninstall", ...flags],
+  ])
+    expect(() => argumentsFor(args)).toThrow("invalid_arguments");
+});
+
+test("typed IMA settings reject malformed or unbounded values before installation writes", async () => {
+  const f = fixture();
+  const imaInbox = {
+    root: `${f.root}/offline-ima`,
+    captured_after: "2026-09-08T00:00:00.000Z",
+    interval_seconds: 60,
+  };
+  for (const patch of [
+    { captured_after: "2026-09-99T00:00:00.000Z" },
+    { captured_after: "2026-09-08" },
+    { interval_seconds: 59 },
+    { interval_seconds: 3601 },
+    { interval_seconds: 60.5 },
+    { root: `${f.root}/../elsewhere` },
+    { extra: "forbidden" },
+  ]) {
+    await expect(
+      install({
+        ...f.options,
+        release: "/missing",
+        releaseId: "0".repeat(64),
+        imaInbox: { ...imaInbox, ...patch },
+      }),
+    ).rejects.toThrow("root" in patch ? "unsafe_path" : "invalid_ima_inbox");
+  }
+  expect(existsSync(f.base)).toBe(false);
+  expect(existsSync(f.log)).toBe(false);
+});
+
+test("first install stores an optional offline IMA root and later installs preserve exact config bytes", async () => {
+  const f = fixture();
+  const release = await build(f);
+  const imaInbox = {
+    root: `${f.root}/offline-ima`,
+    captured_after: "2026-09-08T00:00:00.000Z",
+    interval_seconds: 60,
+  };
+  const options = { ...f.options, release: release.root, releaseId: release.id };
+  await install({ ...options, imaInbox });
+  const configFile = `${f.base}/data/config/runtime.json`;
+  const original = readFileSync(configFile, "utf8");
+  expect(JSON.parse(original)).toMatchObject({
+    ima_inbox: imaInbox,
+    source_roots: [`${f.base}/inbox`],
+  });
+  expect(existsSync(imaInbox.root)).toBe(false);
+  await install(options);
+  expect(readFileSync(configFile, "utf8")).toBe(original);
+  await expect(
+    install({ ...options, imaInbox: { ...imaInbox, root: `${f.root}/broader-root` } }),
+  ).rejects.toThrow("incompatible_config");
+  expect(readFileSync(configFile, "utf8")).toBe(original);
+}, 30_000);
+
+test("explicit first inbox enablement changes config only after stop and rolls it back with the release", async () => {
+  const f = await pendingUpdateFixture();
+  const configFile = `${f.base}/data/config/runtime.json`;
+  const original = readFileSync(configFile, "utf8");
+  const imaInbox = {
+    root: `${f.root}/offline-ima`,
+    captured_after: "2026-09-08T00:00:00.000Z",
+    interval_seconds: 60,
+  };
+  writeFileSync(
+    `${f.root}/stopping-snapshot`,
+    JSON.stringify(
+      Object.fromEntries(
+        [configFile, `${f.base}/current-release`].map((file) => [file, readFileSync(file, "utf8")]),
+      ),
+    ),
+    { mode: 0o600 },
+  );
+  writeFileSync(`${f.root}/deferred-bootout`, "once", { mode: 0o600 });
+  writeFileSync(`${f.root}/fail-bootstrap`, "once", { mode: 0o600 });
+  const options = { ...f.options, release: f.next.root, releaseId: f.next.id, imaInbox };
+  await expect(install(options)).rejects.toThrow("service_bootstrap_failed");
+  expect(existsSync(`${f.root}/unsafe-transition`)).toBe(false);
+  expect(readFileSync(configFile, "utf8")).toBe(original);
+  expect(readFileSync(`${f.base}/current-release`, "utf8").trim()).toBe(f.first.id);
+  expect(existsSync(`${f.root}/loaded`)).toBe(true);
+  await install(options);
+  expect(JSON.parse(readFileSync(configFile, "utf8")).ima_inbox).toEqual(imaInbox);
+  expect(readFileSync(`${f.base}/current-release`, "utf8").trim()).toBe(f.next.id);
+}, 30_000);
+
 test("installed App is a native macOS application and repeated opens preserve running work", async () => {
   const f = fixture();
   const open = `${f.root}/open`;

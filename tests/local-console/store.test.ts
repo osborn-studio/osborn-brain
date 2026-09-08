@@ -180,7 +180,7 @@ test("document, version, jobs and append-only events roll back together on an ev
   );
   await expect(f.store.ingest(f.input)).rejects.toThrow("fixture rollback");
   expect(f.store.versions()).toEqual([]);
-  expect(f.store.events()).toHaveLength(3);
+  expect(f.store.events()).toHaveLength(4);
   for (const table of ["documents", "versions", "jobs", "attempts", "results", "locators"]) {
     expect(db.query<{ n: number }, []>(`SELECT COUNT(*) AS n FROM ${table}`).get()?.n).toBe(0);
   }
@@ -785,7 +785,7 @@ const schemaV1 = `CREATE TABLE documents (canonical_id TEXT PRIMARY KEY, source_
         PRAGMA user_version = 1;
       `;
 
-test("atomic v1-to-v3 migration preserves original rows, receipts, results and pause; failed migration stays v1", async () => {
+test("atomic v1-to-v4 migration preserves original rows, receipts, results and pause; failed migration stays v1", async () => {
   const f = await fixture();
   const version = await f.store.ingest(f.input);
   const a = required(
@@ -851,23 +851,23 @@ test("atomic v1-to-v3 migration preserves original rows, receipts, results and p
   cleanup.push(async () => migrated.close());
   expect(
     legacy.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version,
-  ).toBe(3);
+  ).toBe(4);
   for (const table of tables.filter((t) => t !== "events"))
     expect(legacy.query(`SELECT * FROM ${table}`).all()).toEqual(required(before[table]));
-  expect(migrated.events().slice(0, -2)).toEqual(f.store.events());
+  expect(migrated.events().slice(0, -3)).toEqual(f.store.events());
   expect(migrated.isPaused()).toBe(true);
   expect(migrated.readResult(a.job_id)).toBe(syntheticReceipt(a).output);
   expect(migrated.readSource(version.version_id)).toEqual(await readFile(f.locator));
   migrated.close();
   const again = new LocalConsoleStore(options);
   cleanup.push(async () => again.close());
-  expect(again.events()).toHaveLength(f.store.events().length + 2);
+  expect(again.events()).toHaveLength(f.store.events().length + 3);
   expect(legacy.query("PRAGMA foreign_key_check").all()).toEqual([]);
   legacy.close();
 });
 test("unknown schema versions and foreign application IDs are rejected without migration", async () => {
   for (const [version, app] of [
-    [4, 1329744972],
+    [5, 1329744972],
     [1, 1],
     [2, 1],
   ]) {
@@ -1385,7 +1385,7 @@ test("v3 owner records require actual text, bind sources and preserve exact appe
   const db = new Database(f.database);
   try {
     expect(db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(
-      3,
+      4,
     );
     for (const table of ["owner_judgments", "wiki_revisions"]) {
       expect(() => db.run(`DELETE FROM ${table}`)).toThrow("append-only");
@@ -1430,14 +1430,14 @@ test("safe job projections redact path-bearing adapter metadata and never return
   }
 });
 
-test("atomic v2-to-v3 migration rolls back DDL and preserves every original table on event failure", async () => {
+test("atomic v2-to-v4 migration rolls back DDL and preserves every original table on event failure", async () => {
   const f = await fixture();
   await f.store.ingest(f.input);
   f.store.setPaused(false);
   const original = new Database(f.database, { readonly: true });
   const database = path.join(f.root, "v2.sqlite");
   const v2 = new Database(database);
-  const newTables = ["owner_judgments", "wiki_revisions", "processing_inputs"];
+  const newTables = ["owner_judgments", "wiki_revisions", "processing_inputs", "inbox_entries"];
   const tables = original
     .query<{ name: string; sql: string }, []>(
       "SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
@@ -1481,10 +1481,10 @@ test("atomic v2-to-v3 migration rolls back DDL and preserves every original tabl
   v2.run("DROP TRIGGER fixture_v3_abort");
   const migrated = new LocalConsoleStore({ ...f.options, path: database });
   cleanup.push(async () => migrated.close());
-  expect(v2.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(3);
+  expect(v2.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version).toBe(4);
   for (const table of tables.filter((table) => table.name !== "events"))
     expect(v2.query(`SELECT * FROM ${table.name}`).all()).toEqual(before[table.name]!);
-  expect(migrated.events().slice(0, -1)).toEqual(f.store.events());
+  expect(migrated.events().slice(0, -2)).toEqual(f.store.events());
   expect(migrated.isPaused()).toBe(false);
   expect(v2.query("PRAGMA foreign_key_check").all()).toEqual([]);
   v2.close();

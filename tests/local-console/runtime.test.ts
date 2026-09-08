@@ -222,6 +222,7 @@ async function seed(
   f: ReturnType<typeof fixture>,
   paused: boolean,
   started = "Sat Sep  5 00:00:00 2026",
+  sourceDir = `${f.root}/input`,
 ) {
   const { LocalConsoleStore } = await import("../../src/local-console/store.ts");
   const { ArticlePipeline } = await import("../../src/local-console/pipeline.ts");
@@ -230,11 +231,11 @@ async function seed(
     snapshots: `${f.runtime}/sources`,
     startupIdentity: JSON.stringify({ version: 1, ...probe(process.pid), started }),
   });
-  const locator = `${f.root}/input/synthetic.md`;
+  const locator = `${sourceDir}/synthetic.md`;
   writeFileSync(locator, "# Synthetic only\nExact fixture evidence.", { mode: 0o600 });
   const ids = await store.ingest({
     locator,
-    allowlist: [`${f.root}/input`],
+    allowlist: [sourceDir],
     sourceKey: "runtime-synthetic",
   });
   const pipeline = new ArticlePipeline({
@@ -717,4 +718,183 @@ test("production composition validates synthetic model output through pinned Cur
   runtime.control.resume();
   await runtime.control.idle();
   expect(calls).toBe(2);
+});
+
+test("optional IMA config tolerates an offline root, rejects overlaps, and check does not scan corpus", async () => {
+  const f = fixture();
+  const ima = {
+    root: `${f.root}/offline-disk/missing/inbox`,
+    captured_after: "2026-09-08T00:00:00.000Z",
+    interval_seconds: 60,
+  };
+  f.save({ ...f.config, ima_inbox: ima });
+  expect((await readRuntimeConfig(f.file)).ima_inbox).toEqual(ima);
+  expect((await checkRuntime(f.file)).ok).toBe(true);
+  expect(existsSync(`${f.runtime}/brain.sqlite`)).toBe(false);
+  expect(existsSync(ima.root)).toBe(false);
+  for (const change of [
+    { root: "relative" },
+    { root: `${f.root}/../bad` },
+    { root: `${f.runtime}/sources` },
+    { root: f.root },
+    { root: `${f.root}/package/inbox` },
+    { root: `${f.root}/release/inbox` },
+    { captured_after: "2026-02-30T00:00:00.000Z" },
+    { captured_after: "2026-09-08" },
+    { interval_seconds: 59 },
+    { interval_seconds: 3601 },
+    { secret: "fixture" },
+  ]) {
+    f.save({ ...f.config, ima_inbox: { ...ima, ...change } });
+    await expect(readRuntimeConfig(f.file)).rejects.toThrow();
+  }
+  mkdirSync(`${f.root}/independent`, { mode: 0o700 });
+  f.save({
+    ...f.config,
+    independent_backup_root: `${f.root}/independent`,
+    ima_inbox: { ...ima, root: `${f.root}/independent/inbox` },
+  });
+  await expect(readRuntimeConfig(f.file)).rejects.toThrow("path_overlap");
+});
+
+test("scanner starts only after HTTP under the instance lock and finishes before store closure", async () => {
+  const f = fixture();
+  f.save({
+    ...f.config,
+    ima_inbox: {
+      root: `${f.root}/offline`,
+      captured_after: "2026-09-08T00:00:00.000Z",
+      interval_seconds: 60,
+    },
+  });
+  const events: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const runtime = await serveRuntime(f.file, {
+    probe,
+    listen: () => {
+      events.push("http-listen");
+      return {
+        stop: async () => {
+          events.push("http-stop");
+        },
+      } as unknown as ReturnType<typeof listen>;
+    },
+    inboxFactory: (store) => ({
+      start() {
+        expect(existsSync(`${f.runtime}/.instance-lock`)).toBe(true);
+        events.push("inbox-start");
+      },
+      async stop() {
+        events.push("inbox-stop-start");
+        await gate;
+        expect(store.isPaused()).toBe(true);
+        events.push("inbox-stop-end");
+      },
+      scan: async () => {},
+      view: () => ({
+        items: [],
+        scan: {
+          configured: true,
+          state: "idle",
+          last_scan_at: null,
+          error_class: null,
+          discovered: 0,
+          imported: 0,
+          unchanged: 0,
+          waiting_stable: 0,
+          excluded: 0,
+          failed: 0,
+          issues: [],
+        },
+      }),
+      source: () => {
+        throw new Error("not_found");
+      },
+    }),
+  });
+  cleanups.push(() => runtime.shutdown());
+  expect(events).toEqual(["http-listen", "inbox-start"]);
+  const shutting = runtime.shutdown();
+  for (let i = 0; i < 5; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(events).toContain("inbox-stop-start");
+  expect(existsSync(`${f.runtime}/.instance-lock`)).toBe(true);
+  release();
+  expect(await shutting).toEqual({ timed_out: false, lock_released: true });
+  expect(events.indexOf("inbox-stop-end")).toBeGreaterThan(events.indexOf("http-stop"));
+  expect(() => runtime.store.isPaused()).toThrow();
+});
+
+test("offline IMA collection reports its own failure while the runtime and fixed controls stay available", async () => {
+  const f = fixture();
+  const ima = {
+    root: `${f.root}/offline/missing/inbox`,
+    captured_after: "2026-09-08T00:00:00.000Z",
+    interval_seconds: 60,
+  };
+  f.save({ ...f.config, ima_inbox: ima });
+  let providerCalls = 0;
+  const runtime = await serveRuntime(f.file, {
+    probe,
+    listen,
+    providerSpawn: () => {
+      providerCalls++;
+      throw new Error("must_not_dispatch");
+    },
+  });
+  cleanups.push(() => runtime.shutdown());
+  await runtime.inbox?.scan();
+  expect(runtime.control.inbox()).toMatchObject({
+    items: [],
+    scan: { configured: true, state: "failed", error_class: "ima_source_unavailable" },
+  });
+  expect(runtime.control.status()).toMatchObject({
+    paused: true,
+    active: false,
+    background_error: null,
+  });
+  expect(runtime.control.jobs()).toEqual([]);
+  expect(providerCalls).toBe(0);
+  expect(existsSync(ima.root)).toBe(false);
+  expect(await runtime.shutdown()).toEqual({ timed_out: false, lock_released: true });
+});
+
+test("an offline IMA root does not block processing a previously frozen source snapshot", async () => {
+  const f = fixture();
+  const ima = {
+    root: `${f.root}/ima`,
+    captured_after: "2026-09-08T00:00:00.000Z",
+    interval_seconds: 60,
+  };
+  mkdirSync(ima.root, { mode: 0o700 });
+  const seeded = await seed(f, false, undefined, ima.root);
+  seeded.store.close();
+  // Remove only this test's generated source folder; the registered snapshot remains.
+  rmSync(ima.root, { recursive: true });
+  f.save({ ...f.config, ima_inbox: ima });
+  let dispatches = 0;
+  const runtime = await serveRuntime(f.file, {
+    probe,
+    listen,
+    providerSpawn: () => {
+      dispatches++;
+      return {
+        stdout: (async function* () {})(),
+        stderr: (async function* () {})(),
+        exited: Promise.resolve(1),
+        kill() {},
+      };
+    },
+  });
+  cleanups.push(() => runtime.shutdown());
+  await runtime.control.idle();
+  await runtime.inbox?.scan();
+  expect(runtime.control.inbox().scan.error_class).toBe("ima_source_unavailable");
+  expect(dispatches).toBe(1);
+  expect(
+    runtime.control.jobs().some((job) => job.stage === "rule_score" && job.state === "succeeded"),
+  ).toBe(true);
+  expect(existsSync(ima.root)).toBe(false);
 });

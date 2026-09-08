@@ -156,7 +156,15 @@ blockquote { margin: .5rem 0; border-left: 2px solid var(--line); padding-left: 
 dl { margin: .5rem 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: .25rem .75rem; }
 dt { color: var(--muted); font-size: .875rem; } dd { margin: 0 0 .5rem; white-space: pre-wrap; }
 ul, ol { padding-left: 1.25rem; }
-.job-list { list-style: none; padding: 0; }
+.job-list, .inbox-list { list-style: none; padding: 0; }
+.inbox { background: var(--paper); padding: 1rem; border-top: 3px solid var(--accent); }
+.inbox-list { max-height: 34rem; overflow-y: auto; padding-right: .5rem; }
+.inbox-list > li { border-top: 1px solid var(--line); padding: .75rem 0; }
+.inbox-list h3 { margin: 0 0 .25rem; font-size: 1.0625rem; }
+.inbox-list label { display: flex; align-items: flex-start; gap: .5rem; margin: 0; }
+.inbox-list input { flex: 0 0 1.25rem; margin-top: .375rem; }
+.inbox-list .actions { margin-top: .5rem; }
+.inbox-preview { border-top: 1px solid var(--line); margin-top: 1rem; padding-top: 1rem; }
 .job-row { border-bottom: 1px solid var(--line); padding: .75rem 0; }
 .job-row p { margin: .25rem 0; }
 .job-row code { font-size: .75rem; }
@@ -187,16 +195,31 @@ footer { border-top: 1px solid var(--line); color: var(--muted); font-size: .875
 <noscript><p>需要启用 JavaScript 才能读取任务和保存判断。未启用时不会发送操作。</p></noscript>
 </header>
 <main id="work" tabindex="-1">
+<section class="inbox" aria-labelledby="inbox-heading">
+<h2 id="inbox-heading">IMA 收件箱</h2>
+<p class="meta">新材料从已配置的 IMA 同步目录自动收件。先预览原文，再选择最多 5 篇进行评分与提炼；收件和预览本身不调用模型。</p>
+<div class="actions"><button id="inbox-scan" type="button" disabled>检查新收件</button><a href="#batch-heading">查看所选并运行</a></div>
+<p id="inbox-status" role="status" aria-live="polite">正在读取收件状态…</p>
+<div id="inbox-issues" class="notice caution" aria-label="本次收件异常" hidden></div>
+<p id="inbox-selection" role="status" aria-live="polite">已选 0 / 5 篇。</p>
+<ul id="inbox-items" class="inbox-list" aria-label="最近收件"></ul>
+<div class="inbox-preview">
+<p id="inbox-preview-status" role="status" aria-live="polite">点击“预览原文”核对已保存的内容，不会改变下方的阅读成果或判断草稿。</p>
+<article id="inbox-preview" aria-label="收件原文预览" hidden></article>
+</div>
+</section>
 <div class="workspace">
 <div>
 <section class="reading" aria-labelledby="reader-heading">
 <h2 id="reader-heading" tabindex="-1">阅读与证据</h2>
+<details id="advanced-artifact"><summary>高级：通过成果 ID 打开</summary>
 <form id="artifact-form" aria-labelledby="reader-heading">
 <label for="artifact-id">成果 ID</label><input id="artifact-id" required autocomplete="off" spellcheck="false" aria-describedby="artifact-help" placeholder="art_…">
 <p id="artifact-help" class="meta">粘贴已登记的 art_ ID。原文与来源地址仅作文字展示。</p>
 <button id="artifact-submit" type="submit" disabled>打开文章</button>
 </form>
-<p id="reader-status" role="status" aria-live="polite">尚未打开文章。先从已有回执取得成果 ID，再查看摘要、引用与原文。</p>
+</details>
+<p id="reader-status" role="status" aria-live="polite">尚未打开文章成果。收件完成加工后，点击“打开阅读”查看摘要、引用与原文。</p>
 <article id="article-content" aria-label="文章成果" hidden></article>
 </section>
 <div class="editors">
@@ -238,11 +261,14 @@ footer { border-top: 1px solid var(--line); color: var(--muted); font-size: .875
 <aside class="tools" aria-label="任务与批次">
 <section aria-labelledby="jobs-heading"><h2 id="jobs-heading">任务队列</h2><p class="meta">最近 50 个阶段，按更新时间核对进度。成功阶段不因重试而重新执行。</p><p id="jobs-status">正在加载任务…</p><ul id="jobs" class="job-list"></ul></section>
 <section aria-labelledby="batch-heading">
-<h2 id="batch-heading">运行本批</h2>
+<h2 id="batch-heading" tabindex="-1">运行所选文章</h2>
+<p id="batch-selection" class="notice">尚未选文。请在收件箱选择 1–5 篇，或展开高级设置输入已登记版本。</p>
 <form id="batch-form" aria-labelledby="batch-heading">
+<details id="advanced-batch"><summary>高级：手动指定来源版本</summary>
 <label for="batch-versions">来源版本 ID（1–5 个）</label><textarea id="batch-versions" required spellcheck="false" aria-describedby="batch-help" placeholder="ver_…&#10;ver_…"></textarea>
 <p id="batch-help" class="meta">每行一个，或以逗号分隔。只接受已登记版本 ID，不接受文件路径。</p>
-<label for="batch-question">本轮处理问题</label><textarea id="batch-question" required maxlength="16384"></textarea>
+</details>
+<label for="batch-question">这批文章要帮助你回答什么问题？</label><textarea id="batch-question" required maxlength="16384"></textarea>
 <label for="batch-revision">明确处理修订号</label><input id="batch-revision" required maxlength="128" pattern="[A-Za-z0-9_-]{1,128}" aria-describedby="revision-help" spellcheck="false" autocomplete="off">
 <p id="revision-help" class="meta">仅字母、数字、下划线或连字符。相同输入与修订复用成功阶段；新修订可能产生新费用。</p>
 <label for="batch-public"><input id="batch-public" type="checkbox" required>我确认这些材料公开，且获准交给已配置的云 Provider 处理</label>

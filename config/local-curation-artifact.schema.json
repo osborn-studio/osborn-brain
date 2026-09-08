@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://osborn.local/schemas/local-curation-artifact-v1.json",
+  "$id": "https://osborn.local/schemas/local-curation-artifact-v2.json",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -24,7 +24,7 @@
   ],
   "properties": {
     "schema_version": {
-      "const": 1
+      "enum": [1, 2]
     },
     "artifact_id": {
       "type": "string",
@@ -164,7 +164,14 @@
           "enum": ["succeeded", "failed", "blocked", "outcome_unknown"]
         },
         "output": {
-          "$ref": "#/definitions/curator"
+          "anyOf": [
+            {
+              "$ref": "#/definitions/curator"
+            },
+            {
+              "$ref": "#/definitions/curator_reference"
+            }
+          ]
         },
         "usage": {
           "anyOf": [
@@ -470,6 +477,9 @@
         "type": "string",
         "pattern": "\\S"
       }
+    },
+    "quote_resolution": {
+      "$ref": "#/definitions/quote_resolution"
     }
   },
   "definitions": {
@@ -635,6 +645,263 @@
           }
         }
       ]
+    },
+    "curator_reference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "skill_version",
+        "source",
+        "provider",
+        "model",
+        "kind",
+        "summary",
+        "relevance",
+        "claims",
+        "topics",
+        "projects",
+        "entities",
+        "concept_candidates",
+        "next_actions",
+        "related_notes",
+        "review_queue"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": 2
+        },
+        "skill_version": {
+          "const": "0.8.0-osborn.2"
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["source_id", "content_hash", "filename"],
+          "properties": {
+            "source_id": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "content_hash": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "filename": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          }
+        },
+        "provider": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "model": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "kind": {
+          "enum": ["article", "personal_note", "project", "transcript", "research", "other"]
+        },
+        "summary": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "relevance": {
+          "type": "string",
+          "pattern": "\\S"
+        },
+        "claims": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["claim", "quote_ref", "epistemic_type"],
+            "properties": {
+              "claim": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "epistemic_type": {
+                "enum": ["source_claim", "interpretation", "implication"]
+              },
+              "quote_ref": {
+                "type": "string",
+                "pattern": "^e[0-9]{6}$"
+              }
+            }
+          },
+          "maxItems": 512
+        },
+        "topics": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "projects": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "entities": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "concept_candidates": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "next_actions": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "related_notes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        },
+        "review_queue": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "\\S"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "claims": {
+                "maxItems": 0,
+                "type": "array"
+              }
+            },
+            "required": ["claims"]
+          },
+          "then": {
+            "properties": {
+              "review_queue": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "quote_resolution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["algorithm", "source_sha256", "catalog_sha256", "claims"],
+      "properties": {
+        "algorithm": {
+          "const": "source-lines-v1"
+        },
+        "source_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "catalog_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "claims": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["claim_index", "quote_ref", "byte_start", "byte_end", "quote_sha256"],
+            "properties": {
+              "claim_index": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 511
+              },
+              "quote_ref": {
+                "type": "string",
+                "pattern": "^e[0-9]{6}$"
+              },
+              "byte_start": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 2097152
+              },
+              "byte_end": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2097152
+              },
+              "quote_sha256": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            }
+          }
+        }
+      }
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "schema_version": {
+            "const": 1
+          }
+        },
+        "required": ["schema_version"]
+      },
+      "then": {
+        "properties": {
+          "provider_envelope": {
+            "properties": {
+              "output": {
+                "$ref": "#/definitions/curator"
+              }
+            },
+            "type": "object"
+          },
+          "quote_resolution": false
+        }
+      },
+      "else": {
+        "required": ["quote_resolution"],
+        "properties": {
+          "provider_envelope": {
+            "properties": {
+              "output": {
+                "$ref": "#/definitions/curator_reference"
+              }
+            },
+            "type": "object"
+          },
+          "quote_resolution": {
+            "$ref": "#/definitions/quote_resolution"
+          }
+        }
+      }
+    }
+  ]
 }
