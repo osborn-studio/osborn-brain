@@ -431,15 +431,21 @@ describe("T03a tool-less provider contract", () => {
     const spawned = new Promise<void>((resolve) => {
       started = resolve;
     });
+    let secondStarted!: () => void;
+    const secondSpawned = new Promise<void>((resolve) => {
+      secondStarted = resolve;
+    });
     let calls = 0;
     const f = await fixture(() => {
       calls++;
-      started();
+      const exited = new Promise<number>((resolve) => {
+        finish = resolve;
+      });
+      if (calls === 1) started();
+      else secondStarted();
       return {
         ...completed(),
-        exited: new Promise<number>((resolve) => {
-          finish = resolve;
-        }),
+        exited,
       };
     });
     const first = f.provider.call(request());
@@ -451,7 +457,7 @@ describe("T03a tool-less provider contract", () => {
     finish(0);
     expect((await first).status).toBe("succeeded");
     const second = f.provider.call(request());
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await secondSpawned;
     finish(0);
     expect((await second).status).toBe("succeeded");
     expect(calls).toBe(2);
