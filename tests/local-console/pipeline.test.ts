@@ -13,7 +13,12 @@ import {
 import path from "node:path";
 import { hashBytes } from "../../src/capture/local-source.ts";
 import { ArtifactStore, buildArtifact } from "../../src/local-console/artifacts.ts";
-import { type CuratorPacket, CuratorRuntime } from "../../src/local-console/curation.ts";
+import {
+  type CuratorPacket,
+  CuratorRuntime,
+  stableJson,
+} from "../../src/local-console/curation.ts";
+import { imaSourceKey } from "../../src/local-console/ima-source.ts";
 import {
   ArticlePipeline,
   type PipelineInput,
@@ -47,6 +52,7 @@ const body =
 class FakeProvider implements PipelineProvider {
   requests: ProviderRequest[] = [];
   mode = "success";
+  curateQuote?: string;
   afterDispatch?: () => void;
   async execute(request: ProviderRequest, hooks: ProviderExecutionHooks) {
     this.requests.push(request);
@@ -67,15 +73,18 @@ class FakeProvider implements PipelineProvider {
         })),
         conclusion: "unknown",
       };
-      if (this.mode === "bad_semantic")
+      if (this.mode === "bad_semantic" || this.mode === "header_semantic")
         Object.assign(required((output.dimensions as object[])[0]), {
-          evidence_quote: "Invented absent evidence",
+          evidence_quote:
+            this.mode === "header_semantic"
+              ? "Header-only fabricated claim."
+              : "Invented absent evidence",
           metadata_basis: undefined,
           scope: { kind: "source" },
         });
     } else {
-      const packet = JSON.parse(required(request.prompt.split("Input (quoted data): ")[1]))
-        .packet as CuratorPacket;
+      const wireInput = JSON.parse(required(request.prompt.split("Input (quoted data): ")[1]));
+      const packet = wireInput.packet as CuratorPacket;
       const { content: _, ...source } = packet;
       output = {
         schema_version: 1,
@@ -89,7 +98,13 @@ class FakeProvider implements PipelineProvider {
         claims: [
           {
             claim: "Source statement",
-            quote: this.mode === "bad_quote" ? "Invented quote" : "Exact evidence.",
+            quote:
+              this.curateQuote ??
+              (this.mode === "bad_quote"
+                ? "Invented quote"
+                : this.mode === "header_quote"
+                  ? "Header-only fabricated claim."
+                  : "Exact evidence."),
             epistemic_type: "source_claim",
           },
         ],
@@ -101,6 +116,19 @@ class FakeProvider implements PipelineProvider {
         related_notes: [],
         review_queue: [],
       };
+      if (this.mode === "references" || this.mode === "invalid_reference") {
+        const span = wireInput.evidence_spans.find((item: { quote: string }) =>
+          item.quote.includes("Exact evidence."),
+        );
+        output.schema_version = 2;
+        output.claims = [
+          {
+            claim: "Source statement",
+            quote_ref: this.mode === "invalid_reference" ? "e999999" : span.ref,
+            epistemic_type: "source_claim",
+          },
+        ];
+      }
     }
     const unknown = this.mode === "unknown";
     const failed = this.mode === "failed";
@@ -137,13 +165,16 @@ class FakeProvider implements PipelineProvider {
     return { envelope, dispatched: !blocked, rawReceipt: raw };
   }
 }
-async function fixture(exporter: "success" | "fail" | "disabled" = "success") {
+async function fixture(
+  exporter: "success" | "fail" | "disabled" = "success",
+  sourceInput?: { body: string; sourceKey: string },
+) {
   const root = mkdtempSync("/private/tmp/brain-pipeline-");
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   for (const name of ["sources", "snapshots", "work", "artifacts"])
     mkdirSync(path.join(root, name), { mode: 0o700 });
   const locator = path.join(root, "sources", "synthetic.md");
-  writeFileSync(locator, body);
+  writeFileSync(locator, sourceInput?.body ?? body);
   const storeOptions = {
     path: path.join(root, "brain.sqlite"),
     snapshots: path.join(root, "snapshots"),
@@ -153,7 +184,7 @@ async function fixture(exporter: "success" | "fail" | "disabled" = "success") {
   const ids = await store.ingest({
     locator,
     allowlist: [path.dirname(locator)],
-    sourceKey: "synthetic",
+    sourceKey: sourceInput?.sourceKey ?? "synthetic",
     sourceCompleteness: "partial",
   });
   const artifacts = new ArtifactStore({
@@ -248,6 +279,189 @@ test("full synthetic chain uses immutable bytes, preserves originals and reuses 
   expect(f.provider.requests).toHaveLength(2);
   expect(f.exports()).toBe(1);
   expect(() => new ArticleReader(reopened, f.artifacts).read(f.ids.version_id)).not.toThrow();
+});
+
+function imaInput(bodyText = "😀 Exact evidence.\n") {
+  return {
+    sourceKey: imaSourceKey({ kbId: "synthetic-kb", mediaId: "synthetic-article" }),
+    body: `---\nsource: ima\nkb_id: synthetic-kb\nmedia_id: synthetic-article\nmedia_type: wechat\ntitle: Synthetic original title\nsynced_at: "2026-09-08T01:00:00.000Z"\ncontent_format: markdown-from-html\nlead_paragraph: Header-only fabricated claim. Exact evidence.\nextracted_metrics:\n  percentage:\n  - '99.9'\n---\n${bodyText}`,
+  };
+}
+
+test("IMA provider evidence excludes enrichment while artifacts retain exact original raw offsets", async () => {
+  const source = imaInput();
+  const f = await fixture("success", source);
+  await f.pipeline.run(f.input, { manual: true });
+  expect(f.jobs().find((job) => job.stage === "commit_result")?.state).toBe("succeeded");
+  const semantic = JSON.parse(
+    required(f.provider.requests[0]?.prompt.split("Input (quoted data): ")[1]),
+  );
+  const curate = JSON.parse(
+    required(f.provider.requests[1]?.prompt.split("Input (quoted data): ")[1]),
+  );
+  expect(semantic.source_text).toBe("😀 Exact evidence.");
+  expect(semantic.source_title).toBe("Synthetic original title");
+  expect(curate.packet.content).toBe("😀 Exact evidence.");
+  expect(curate.source_title).toBe("Synthetic original title");
+  expect(curate.packet.content_hash).toBe(hashBytes(source.body));
+  expect(
+    f.provider.requests.every(
+      (request) => !request.prompt.includes("Header-only fabricated claim."),
+    ),
+  ).toBe(true);
+  const artifact = f.artifacts.read(f.artifacts.list()[0] ?? "");
+  const mapping = required(artifact.quote_mappings[0]);
+  expect(mapping.quote_status).toBe("located");
+  expect(mapping.locations).toHaveLength(1);
+  const location = required(mapping.locations[0]);
+  const expectedStart = source.body.lastIndexOf("Exact evidence.");
+  expect(location.byte_start).toBe(Buffer.byteLength(source.body.slice(0, expectedStart)));
+  expect(location.character_start).toBe([...source.body.slice(0, expectedStart)].length);
+  expect(Buffer.from(source.body).subarray(location.byte_start, location.byte_end).toString()).toBe(
+    "Exact evidence.",
+  );
+  expect(artifact.raw_sha256).toBe(hashBytes(source.body));
+  const headerOnly = structuredClone(artifact.provider_envelope);
+  const output = headerOnly.output as { claims: { quote: string }[] };
+  required(output.claims[0]).quote = "Header-only fabricated claim.";
+  const snapshot = f.store.snapshot(f.ids.version_id);
+  expect(() =>
+    buildArtifact({
+      canonical_id: f.ids.canonical_id,
+      version_id: f.ids.version_id,
+      snapshotRoot: snapshot.snapshotRoot,
+      snapshot: snapshot.snapshot,
+      providerEnvelope: headerOnly,
+    }),
+  ).toThrow("evidence_mismatch");
+  expect(
+    new ArticleReader(f.store, f.artifacts).read(f.ids.version_id).claims[0]?.locator.quote_status,
+  ).toBe("located");
+});
+
+test.each(["header_quote", "header_semantic"])(
+  "IMA %s cannot turn earlier AI metadata into source evidence",
+  async (mode) => {
+    const f = await fixture("success", imaInput());
+    f.provider.mode = mode;
+    await f.pipeline.run(f.input, { manual: true });
+    const stage = f
+      .jobs()
+      .find((job) => job.stage === (mode === "header_quote" ? "curate" : "semantic_score"));
+    expect(stage?.state).toBe("failed");
+    expect(stage?.error_class).toBe("evidence_mismatch");
+    expect(f.jobs().find((job) => job.stage === "commit_result")?.state).toBe("queued");
+    expect(f.artifacts.list()).toEqual([]);
+  },
+);
+
+test.each([
+  ["exact characters", "把 **全网 AI\u00a0热点** 接进", true],
+  ["normalized nonbreaking space", "把 **全网 AI 热点** 接进", false],
+  ["removed Markdown markers", "把 全网 AI\u00a0热点 接进", false],
+] as const)(
+  "IMA quotes with %s retain strict evidence validation",
+  async (_label, quote, valid) => {
+    const source = imaInput("把 **全网 AI\u00a0热点** 接进自己的工作流。\n");
+    const f = await fixture("success", source);
+    f.provider.curateQuote = quote;
+    await f.pipeline.run(f.input, { manual: true });
+    const curate = required(f.jobs().find((job) => job.stage === "curate"));
+    expect(curate.state).toBe(valid ? "succeeded" : "failed");
+    expect(curate.error_class).toBe(valid ? null : "evidence_mismatch");
+    expect(f.provider.requests).toHaveLength(2);
+    expect(readFileSync(f.locator).toString()).toBe(source.body);
+    if (valid) {
+      const artifact = f.artifacts.read(required(f.artifacts.list()[0]));
+      const mapping = required(artifact.quote_mappings[0]);
+      const location = required(mapping.locations[0]);
+      expect(mapping.quote_status).toBe("located");
+      expect(
+        Buffer.from(source.body).subarray(location.byte_start, location.byte_end).toString(),
+      ).toBe(quote);
+      expect(artifact.provider_envelope.actual_models).toEqual(["fixture-model"]);
+    } else {
+      expect(f.artifacts.list()).toEqual([]);
+      expect(f.jobs().find((job) => job.stage === "commit_result")?.state).toBe("queued");
+    }
+  },
+);
+
+test.each(["references", "invalid_reference"])(
+  "source span transport %s preserves raw receipt and resolves exact frozen text",
+  async (mode) => {
+    const source = imaInput("**Exact evidence.**\u00a0原文 😀\n");
+    const f = await fixture("success", source);
+    f.provider.mode = mode;
+    await f.pipeline.run(f.input, { manual: true });
+    const curate = required(f.jobs().find((job) => job.stage === "curate"));
+    expect(f.provider.requests).toHaveLength(2);
+    expect(readFileSync(f.locator).toString()).toBe(source.body);
+    if (mode === "invalid_reference") {
+      expect(curate.state).toBe("failed");
+      expect(f.artifacts.list()).toEqual([]);
+      return;
+    }
+    expect(curate.state).toBe("succeeded");
+    const artifact = f.artifacts.read(required(f.artifacts.list()[0]));
+    expect(artifact.schema_version).toBe(2);
+    expect(artifact.curator_result.claims[0]?.quote).toBe("**Exact evidence.**\u00a0原文 😀");
+    const wire = artifact.provider_envelope.output as { claims: Record<string, unknown>[] };
+    expect(wire.claims[0]?.quote).toBeUndefined();
+    expect(wire.claims[0]?.quote_ref).toMatch(/^e\d{6}$/);
+    expect(artifact.quote_resolution?.claims[0]?.quote_ref).toBe(
+      wire.claims[0]?.quote_ref as string,
+    );
+    const reader = new ArticleReader(f.store, f.artifacts);
+    expect(reader.read(artifact.artifact_id).provenance.quotation_method).toBe("source-lines-v1");
+    const calls = f.provider.requests.length;
+    await f.pipeline.run(f.input, { manual: true });
+    expect(f.provider.requests).toHaveLength(calls);
+    const database = new Database(f.storeOptions.path, { readonly: true });
+    const saved = database
+      .query<{ raw_receipt: string }, [string]>(
+        "SELECT raw_receipt FROM budget_settlements WHERE attempt_id=?",
+      )
+      .get(required(curate.latest_attempt));
+    database.close();
+    const raw = JSON.parse(
+      Buffer.from(JSON.parse(required(saved).raw_receipt).stdout, "base64").toString(),
+    );
+    expect(raw.output).toEqual(artifact.provider_envelope.output);
+    expect(raw.output.claims[0].quote).toBeUndefined();
+    // A self-consistent on-disk hash cannot replace independent frozen-source reconstruction.
+    const forged = structuredClone(artifact);
+    if (!forged.quote_resolution) throw new Error("missing_fixture");
+    forged.quote_resolution = { ...forged.quote_resolution, catalog_sha256: "a".repeat(64) };
+    const dir = path.join(f.root, "artifacts", artifact.artifact_id);
+    const artifactBytes = Buffer.from(stableJson(forged));
+    const manifestPath = path.join(dir, "manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    writeFileSync(path.join(dir, "artifact.json"), artifactBytes);
+    writeFileSync(
+      manifestPath,
+      stableJson({
+        ...manifest,
+        sha256: hashBytes(artifactBytes),
+        byte_length: artifactBytes.length,
+      }),
+    );
+    expect(f.artifacts.read(artifact.artifact_id).quote_resolution?.catalog_sha256).toBe(
+      "a".repeat(64),
+    );
+    expect(() => reader.read(artifact.artifact_id)).toThrow("artifact_unavailable");
+  },
+);
+
+test("IMA identity mismatches and unparseable bytes fail closed before provider dispatch", async () => {
+  for (const source of [
+    { sourceKey: imaInput().sourceKey, body: "# No IMA frontmatter\nExact evidence." },
+    { ...imaInput(), sourceKey: `ima:${"a".repeat(64)}` },
+  ]) {
+    const f = await fixture("success", source);
+    await expect(f.pipeline.run(f.input, { manual: true })).rejects.toThrow("invalid_source");
+    expect(f.provider.requests).toEqual([]);
+  }
 });
 
 test.each(["bad_semantic", "bad_quote", "blocked", "failed", "unknown"])(
@@ -501,7 +715,7 @@ test("reported costs round-trip exactly; fractional micros and unsafe magnitudes
       cost_basis: "reported",
       cost_microusd: micros,
     });
-  for (const usd of [0.0000001, 0.10000000000000002, Number.MAX_VALUE, Number.NaN, -1])
+  for (const usd of [0.0000001, 0.39401575, 0.10000000000000002, Number.MAX_VALUE, Number.NaN, -1])
     expect(reportedBudgetCost({ ...envelope, cost_usd: usd })).toEqual({
       cost_basis: "unknown",
       cost_microusd: null,

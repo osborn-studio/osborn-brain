@@ -82,6 +82,7 @@ export const appInfo = `<?xml version="1.0" encoding="UTF-8"?>
 <key>CFBundleDisplayName</key><string>OSBORN Brain</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleExecutable</key><string>OSBORN Brain</string>
-<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleVersion</key><string>3</string>
+<key>OSAAppletShowStartupScreen</key><false/>
 <key>LSUIElement</key><true/>
 </dict></plist>\n`;

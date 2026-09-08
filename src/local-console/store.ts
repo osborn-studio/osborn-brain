@@ -18,6 +18,8 @@ import {
   parseEventId,
   validateLedgerEvent,
 } from "../domain/event-ledger.ts";
+import { imaSourceKey, parseImaMarkdown } from "./ima-source.ts";
+import type { InboxItem, InboxRecord, InboxScanStatus } from "./inbox-types.ts";
 
 /** Domain bodies are plain text, never rendered as HTML or inferred from model output. */
 export interface OwnerJudgmentInput {
@@ -224,6 +226,7 @@ export class LocalConsoleStore {
   readonly #startup: string;
   #draining = false;
   #closed = false;
+  #inboxScan: InboxScanStatus | null = null;
 
   constructor(options: StoreOptions) {
     this.#startup =
@@ -356,6 +359,173 @@ export class LocalConsoleStore {
         return { canonical_id: parseCanonicalId(document.canonical_id), version_id: versionId };
       })
       .immediate();
+  }
+
+  /** One latest observation per stable IMA identity; no processing or provider dispatch. */
+  recordInbox(input: InboxRecord): InboxRecord {
+    validateInboxRecord(input);
+    const record = structuredClone(input);
+    if (record.version_id !== null) {
+      const version = this.#version(record.version_id);
+      const document = this.#db
+        .query<{ source_key: string }, [string]>(
+          "SELECT source_key FROM documents WHERE canonical_id=?",
+        )
+        .get(version.canonical_id);
+      if (
+        version.canonical_id !== record.canonical_id ||
+        document?.source_key !== record.source_key
+      )
+        throw new Error("binding_mismatch");
+      if (record.state === "captured") {
+        const parsed = parseImaMarkdown(
+          verifySnapshot(this.#snapshots, JSON.parse(version.snapshot_json) as SourceSnapshot),
+        );
+        // Latest Markdown metadata/path may change while this immutable body version is reused.
+        if (
+          version.availability !== "available" ||
+          parsed.bodyState !== "available" ||
+          imaSourceKey(parsed) !== record.source_key ||
+          parsed.bodyHash !== record.body_sha256
+        )
+          throw new Error("binding_mismatch");
+      }
+    }
+    return this.#db
+      .transaction(() => {
+        const old = this.inboxRecord(record.entry_id);
+        if (old?.canonical_id && record.canonical_id && old.canonical_id !== record.canonical_id)
+          throw new Error("binding_mismatch");
+        const serialized = stableConfig(record);
+        if (old && stableConfig(old) === serialized) return record;
+        this.#db.run(
+          "INSERT INTO inbox_entries(entry_id,source_key,canonical_id,version_id,record_json,updated_at) VALUES (?,?,?,?,?,?) ON CONFLICT(entry_id) DO UPDATE SET canonical_id=excluded.canonical_id,version_id=excluded.version_id,record_json=excluded.record_json,updated_at=excluded.updated_at",
+          [
+            record.entry_id,
+            record.source_key,
+            record.canonical_id,
+            record.version_id,
+            serialized,
+            this.#now(),
+          ],
+        );
+        this.#decision("local_inbox", record.entry_id, "inbox_observed", {
+          state: record.state,
+          error_class: record.error_class,
+          canonical_id: record.canonical_id,
+          version_id: record.version_id,
+          raw_sha256: record.raw_sha256,
+          body_sha256: record.body_sha256,
+        });
+        return record;
+      })
+      .immediate();
+  }
+
+  inboxRecord(entryId: string): InboxRecord | null {
+    inboxEntryId(entryId);
+    const row = this.#db
+      .query<{ record_json: string }, [string]>(
+        "SELECT record_json FROM inbox_entries WHERE entry_id=?",
+      )
+      .get(entryId);
+    return row ? (JSON.parse(row.record_json) as InboxRecord) : null;
+  }
+
+  listInbox(limit = 100): InboxItem[] {
+    pageBounds(limit, 0);
+    return this.#db
+      .query<{ record_json: string; updated_at: number }, [number]>(
+        "SELECT record_json,updated_at FROM inbox_entries ORDER BY updated_at DESC,entry_id LIMIT ?",
+      )
+      .all(limit)
+      .map((row) => {
+        const {
+          locator: _,
+          source_key: __,
+          ...record
+        } = JSON.parse(row.record_json) as InboxRecord;
+        let artifact_id: string | null = null;
+        let processing_state: InboxItem["processing_state"] = "unprocessed";
+        let processing_error: string | null = null;
+        if (record.state === "captured" && record.version_id) {
+          const latest = this.#db
+            .query<{ processing_revision: string }, [string]>(
+              "SELECT processing_revision FROM jobs WHERE version_id=? AND processing_revision!='initial' ORDER BY rowid DESC LIMIT 1",
+            )
+            .get(record.version_id);
+          if (latest) {
+            const jobs = this.jobs(record.version_id).filter(
+              (job) => job.processing_revision === latest.processing_revision,
+            );
+            const commit = jobs.find(
+              (job) => job.stage === "commit_result" && job.state === "succeeded",
+            );
+            const result = commit ? this.#result(commit.job_id) : null;
+            if (
+              result &&
+              /^art_[a-f0-9]{64}$/.test(result.output) &&
+              result.output_hash === hashBytes(result.output)
+            ) {
+              artifact_id = result.output;
+              processing_state = "ready";
+            } else {
+              const failure = jobs.find((job) =>
+                ["failed", "blocked", "interrupted", "outcome_unknown", "conflict"].includes(
+                  job.state,
+                ),
+              );
+              if (failure) {
+                processing_state = "needs_attention";
+                processing_error = safeJob(failure).error_class;
+              } else
+                processing_state = jobs.some((job) => job.state === "running")
+                  ? "running"
+                  : "queued";
+            }
+          }
+        }
+        return {
+          ...record,
+          updated_at: row.updated_at,
+          artifact_id,
+          processing_state,
+          processing_error,
+        };
+      });
+  }
+
+  inboxScanStatus(): InboxScanStatus | null {
+    if (this.#inboxScan) return structuredClone(this.#inboxScan);
+    const saved = this.#persistedInboxScan();
+    return saved ? structuredClone(saved) : null;
+  }
+
+  #persistedInboxScan(): InboxScanStatus | null {
+    const row = this.#db
+      .query<{ event_json: string }, []>(
+        "SELECT event_json FROM events WHERE json_extract(event_json,'$.aggregate_type')='local_inbox' AND json_extract(event_json,'$.aggregate_id')='scan' AND json_extract(event_json,'$.payload.decision')='inbox_scan' ORDER BY offset DESC LIMIT 1",
+      )
+      .get();
+    return row ? (JSON.parse(row.event_json).payload.status as InboxScanStatus) : null;
+  }
+
+  recordInboxScan(input: InboxScanStatus): void {
+    validateInboxScan(input);
+    const status = structuredClone(input);
+    if (status.state !== "running")
+      this.#db
+        .transaction(() => {
+          const old = this.#persistedInboxScan();
+          const comparable = (value: InboxScanStatus) =>
+            stableConfig({ ...value, last_scan_at: null });
+          if (!old || comparable(old) !== comparable(status))
+            this.#decision("local_inbox", "scan", "inbox_scan", {
+              status: status as unknown as JsonObject,
+            });
+        })
+        .immediate();
+    this.#inboxScan = status;
   }
 
   /** Explicit processing revision only. Re-import and model selection never invoke this. */
@@ -503,11 +673,23 @@ export class LocalConsoleStore {
   }
 
   pendingControlInputs(): string[] {
+    // Later queued stages do not make a stopped revision runnable. Replaying an
+    // old failed revision under a new prompt would otherwise produce a false
+    // background dependency error; only an explicit retry can reopen that stage.
     return this.#budgetRows<{ job_id: string }>(
       `SELECT MIN(j.job_id) AS job_id FROM jobs j
       JOIN processing_inputs p ON p.version_id=j.version_id AND p.revision=j.processing_revision
       JOIN budget_jobs b ON b.job_id=j.job_id
-      WHERE b.batch_id GLOB 'cbatch_*' AND EXISTS (SELECT 1 FROM jobs pending WHERE pending.version_id=j.version_id AND pending.processing_revision=j.processing_revision AND pending.state IN ('queued','interrupted'))
+      WHERE b.batch_id GLOB 'cbatch_*' AND EXISTS (
+        SELECT 1 FROM jobs pending
+        WHERE pending.version_id=j.version_id AND pending.processing_revision=j.processing_revision
+          AND pending.state IN ('queued','interrupted')
+          AND NOT EXISTS (
+            SELECT 1 FROM jobs prior
+            WHERE prior.version_id=pending.version_id AND prior.processing_revision=pending.processing_revision
+              AND prior.stage_index<pending.stage_index AND prior.state!='succeeded'
+          )
+      )
       GROUP BY j.version_id, j.processing_revision ORDER BY MIN(j.rowid) LIMIT 100`,
       [],
     ).map((row) => row.job_id);
@@ -1741,22 +1923,44 @@ export class LocalConsoleStore {
     this.#db.transaction(() => this.#migrateLocked()).immediate();
   }
 
+  #migrateInbox(): void {
+    this.#db.run(`CREATE TABLE inbox_entries (
+      entry_id TEXT PRIMARY KEY, source_key TEXT NOT NULL UNIQUE,
+      canonical_id TEXT REFERENCES documents(canonical_id), version_id TEXT,
+      record_json TEXT NOT NULL CHECK(json_valid(record_json)), updated_at INTEGER NOT NULL CHECK(updated_at >= 0),
+      FOREIGN KEY(version_id,canonical_id) REFERENCES versions(version_id,canonical_id),
+      CHECK((canonical_id IS NULL AND version_id IS NULL) OR (canonical_id IS NOT NULL AND version_id IS NOT NULL)),
+      CHECK(json_extract(record_json,'$.entry_id')=entry_id), CHECK(json_extract(record_json,'$.source_key')=source_key)
+    ) STRICT;`);
+    this.#decision("local_control", "schema", "schema_migrated", {
+      from_version: 3,
+      to_version: 4,
+    });
+    this.#db.run("PRAGMA user_version=4");
+  }
+
   #migrateLocked(): void {
     const version =
       this.#db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version ?? 0;
     const app =
       this.#db.query<{ application_id: number }, []>("PRAGMA application_id").get()
         ?.application_id ?? 0;
-    if (version !== 0 && (![1, 2, 3].includes(version) || app !== 1329744972))
+    if (version !== 0 && (![1, 2, 3, 4].includes(version) || app !== 1329744972))
       throw new Error("unsupported_store_schema");
-    if (version === 3) return;
+    if (version === 4) return;
+    if (version === 3) {
+      this.#migrateInbox();
+      return;
+    }
     if (version === 2) {
       this.#migrateDomain();
+      this.#migrateInbox();
       return;
     }
     if (version === 1) {
       this.#migrateBudget();
       this.#migrateDomain();
+      this.#migrateInbox();
       return;
     }
     if (
@@ -1794,6 +1998,7 @@ export class LocalConsoleStore {
         this.#decision("local_control", "pause", "pause_intent", { paused: true });
         this.#migrateBudget();
         this.#migrateDomain();
+        this.#migrateInbox();
       })
       .immediate();
   }
@@ -1833,6 +2038,120 @@ function stableConfig(value: unknown): string {
       )
       .join(",")}}`;
   throw new Error("invalid_processing_config");
+}
+
+function inboxEntryId(value: unknown): asserts value is string {
+  if (typeof value !== "string" || !/^inb_[a-f0-9]{64}$/.test(value))
+    throw new Error("invalid_read_id");
+}
+function inboxError(value: unknown): void {
+  if (value !== null && (typeof value !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(value)))
+    throw new Error("invalid_input");
+}
+function inboxControlText(value: string): boolean {
+  return [...value].some(
+    (character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127,
+  );
+}
+function validateInboxRecord(record: InboxRecord): void {
+  exactKeys(record, [
+    "entry_id",
+    "source_key",
+    "locator",
+    "title",
+    "source_url",
+    "media_type",
+    "synced_at",
+    "raw_sha256",
+    "body_sha256",
+    "observed_source_completeness",
+    "canonical_id",
+    "version_id",
+    "state",
+    "error_class",
+  ]);
+  inboxEntryId(record.entry_id);
+  boundedText(record.title, 2000);
+  boundedText(record.media_type, 128);
+  boundedText(record.synced_at, 128);
+  boundedText(record.locator, 4096);
+  if (
+    record.source_key !== `ima:${record.entry_id.slice(4)}` ||
+    !path.isAbsolute(record.locator) ||
+    path.normalize(record.locator) !== record.locator ||
+    inboxControlText(record.locator) ||
+    !Number.isFinite(Date.parse(record.synced_at)) ||
+    !/^[a-f0-9]{64}$/.test(record.raw_sha256) ||
+    !/^[a-f0-9]{64}$/.test(record.body_sha256) ||
+    !["partial", "unknown"].includes(record.observed_source_completeness) ||
+    !["captured", "missing_body", "unsupported", "failed"].includes(record.state)
+  )
+    throw new Error("invalid_input");
+  if (record.source_url !== null) {
+    boundedText(record.source_url, 8192);
+    try {
+      const url = new URL(record.source_url);
+      if (!["https:", "http:"].includes(url.protocol) || url.username || url.password)
+        throw new Error();
+    } catch {
+      throw new Error("invalid_input");
+    }
+  }
+  inboxError(record.error_class);
+  if (
+    (record.canonical_id === null) !== (record.version_id === null) ||
+    (record.state === "captured" && (record.version_id === null || record.error_class !== null)) ||
+    (record.state !== "captured" && record.error_class === null)
+  )
+    throw new Error("invalid_input");
+  if (record.canonical_id !== null) parseCanonicalId(record.canonical_id);
+  if (record.version_id !== null) checkReadId(record.version_id, "version");
+}
+function validateInboxScan(status: InboxScanStatus): void {
+  exactKeys(status, [
+    "configured",
+    "state",
+    "last_scan_at",
+    "error_class",
+    "discovered",
+    "imported",
+    "unchanged",
+    "waiting_stable",
+    "excluded",
+    "failed",
+    "issues",
+  ]);
+  if (
+    typeof status.configured !== "boolean" ||
+    !["idle", "running", "succeeded", "failed"].includes(status.state) ||
+    (status.last_scan_at !== null &&
+      (!Number.isSafeInteger(status.last_scan_at) || status.last_scan_at < 0))
+  )
+    throw new Error("invalid_input");
+  inboxError(status.error_class);
+  for (const field of [
+    "discovered",
+    "imported",
+    "unchanged",
+    "waiting_stable",
+    "excluded",
+    "failed",
+  ] as const)
+    if (!Number.isSafeInteger(status[field]) || status[field] < 0 || status[field] > 1_000_000)
+      throw new Error("invalid_input");
+  if (!Array.isArray(status.issues) || status.issues.length > 100) throw new Error("invalid_input");
+  for (const issue of status.issues) {
+    exactKeys(issue, ["filename", "error_class"]);
+    boundedText(issue.filename, 512);
+    if (
+      /[\\/]/.test(issue.filename) ||
+      inboxControlText(issue.filename) ||
+      [".", ".."].includes(issue.filename)
+    )
+      throw new Error("invalid_input");
+    inboxError(issue.error_class);
+    if (issue.error_class === null) throw new Error("invalid_input");
+  }
 }
 
 /** Convert configuration dollars exactly; SQLite stores only integer microdollars. */

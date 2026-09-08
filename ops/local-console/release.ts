@@ -41,10 +41,14 @@ export const PRODUCT_FILES = [
     "control",
     "curation",
     "health",
+    "ima-source",
+    "ima-inbox",
+    "inbox-types",
     "instance-lock",
     "page",
     "pipeline",
     "provider",
+    "quote-references",
     "reader",
     "runtime",
     "scoring",
@@ -92,6 +96,14 @@ function allowed(key: string) {
   );
 }
 export function validateRelease(root: string, id: string) {
+  return validateInventory(root, id, false);
+}
+/** Existing frozen Curator dependencies may live in the immediately preceding release closure.
+ * This does not authorize activating that release against the current database schema. */
+export function validateInstalledDependencyRelease(root: string, id: string) {
+  return validateInventory(root, id, true);
+}
+function validateInventory(root: string, id: string, installedDependency: boolean) {
   if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("invalid_release_id");
   privatePath(root, true);
   const m = JSON.parse(bytes(`${root}/release-manifest.json`).toString()) as Manifest;
@@ -104,6 +116,13 @@ export function validateRelease(root: string, id: string) {
   )
     throw new Error("release_manifest_mismatch");
   const expected = Object.keys(m.files).sort();
+  const inboxFiles = ["ima-source", "ima-inbox", "inbox-types"].map(
+    (name) => `src/local-console/${name}.ts`,
+  );
+  const precedingClosure =
+    installedDependency && inboxFiles.every((file) => !Object.hasOwn(m.files, file));
+  const precedingQuotes =
+    installedDependency && !Object.hasOwn(m.files, "src/local-console/quote-references.ts");
   const directories: string[] = [];
   if (
     inventory(root, false, directories).join() !==
@@ -114,7 +133,11 @@ export function validateRelease(root: string, id: string) {
     throw new Error("release_inventory_mismatch");
   for (const dir of directories) privatePath(`${root}/${dir}`, true);
   for (const key of [
-    ...PRODUCT_FILES,
+    ...PRODUCT_FILES.filter(
+      (file) =>
+        (!precedingClosure || !inboxFiles.includes(file)) &&
+        (!precedingQuotes || file !== "src/local-console/quote-references.ts"),
+    ),
     ...Object.keys(dependencyPins),
     "curator-release/release.json",
     ...Object.keys(pins.files).map((k) => `curator/${k}`),

@@ -17,7 +17,6 @@ import { hashBytes, type SourceSnapshot, verifySnapshot } from "../capture/local
 import {
   type Coverage,
   CURATOR_PACKAGE,
-  CURATOR_RESULT_SCHEMA,
   type CuratorResult,
   type CuratorSource,
   checkCoverage,
@@ -32,9 +31,17 @@ import {
   validateCuratorResult,
 } from "./curation.ts";
 import { type ProviderEnvelope, validateProviderEnvelope } from "./provider.ts";
+import {
+  buildQuoteCatalog,
+  CURATOR_WIRE_SCHEMA,
+  isReferenceResult,
+  type QuoteResolution,
+  resolveQuoteReferences,
+  validateResolvedReferences,
+} from "./quote-references.ts";
 
 export interface BrainArtifact {
-  schema_version: 1;
+  schema_version: 1 | 2;
   artifact_id: string;
   canonical_id: string;
   version_id: string;
@@ -46,6 +53,7 @@ export interface BrainArtifact {
   provider_envelope_hash: string;
   curator_result: CuratorResult;
   quote_mappings: QuoteMapping[];
+  quote_resolution?: QuoteResolution;
   source_completeness: SourceSnapshot["source_completeness"];
   processing_coverage: Coverage;
   semantic_support: "unchecked";
@@ -92,19 +100,24 @@ function limitations(
 /** Revalidate untrusted stored JSON, including identity and cross-field bindings. */
 export function validateArtifact(value: unknown): BrainArtifact {
   if (!validateSchema(value)) throw new Error("invalid_schema");
-  const provider = validateProviderEnvelope(value.provider_envelope, CURATOR_RESULT_SCHEMA);
+  const provider = validateProviderEnvelope(value.provider_envelope, CURATOR_WIRE_SCHEMA);
   if (provider.status !== "succeeded" || provider.operation !== "curate")
     throw new Error("invalid_provider");
   const result = validateCuratorResult(value.curator_result);
   if (
     identity(value) !== value.artifact_id ||
     value.provider_envelope_hash !== hashBytes(stableJson(provider)) ||
-    stableJson(provider.output) !== stableJson(result) ||
     stableJson(value.curator_source) !== stableJson(result.source) ||
     result.source.content_hash !== value.raw_sha256 ||
     result.source.filename !== `${value.raw_sha256}.md`
   )
     throw new Error("evidence_mismatch");
+  if (value.schema_version === 2) {
+    if (!value.quote_resolution) throw new Error("evidence_mismatch");
+    validateResolvedReferences(provider.output, result, value.quote_resolution);
+  } else if (value.quote_resolution || stableJson(provider.output) !== stableJson(result)) {
+    throw new Error("evidence_mismatch");
+  }
   if (
     (result.provider !== "unknown" && result.provider !== provider.provider) ||
     (result.model !== "unknown" && !provider.actual_models.includes(result.model))
@@ -140,6 +153,17 @@ export function validateArtifact(value: unknown): BrainArtifact {
         throw new Error("evidence_mismatch");
       previous = location.character_start;
     }
+    if (value.quote_resolution) {
+      const resolved = value.quote_resolution.claims[index];
+      if (
+        !resolved ||
+        !mapping.locations.some(
+          (location) =>
+            location.byte_start === resolved.byte_start && location.byte_end === resolved.byte_end,
+        )
+      )
+        throw new Error("evidence_mismatch");
+    }
   }
   if (stableJson(value.limitations) !== stableJson(limitations(value)))
     throw new Error("invalid_limitations");
@@ -154,15 +178,18 @@ export function buildArtifact(input: ArtifactInput): BrainArtifact {
   if (input.snapshot.utf8 !== "valid") throw new Error("invalid_source");
   const provider = validateProviderEnvelope(
     JSON.parse(stableJson(input.providerEnvelope)),
-    CURATOR_RESULT_SCHEMA,
+    CURATOR_WIRE_SCHEMA,
   );
   if (provider.status !== "succeeded" || provider.operation !== "curate")
     throw new Error("invalid_provider");
-  const result = validateCuratorResult(provider.output);
+  const resolved = isReferenceResult(provider.output)
+    ? resolveQuoteReferences(provider.output, buildQuoteCatalog(bytes, input.snapshot.source_key))
+    : null;
+  const result = resolved?.result ?? validateCuratorResult(provider.output);
   const coverage = input.processing_coverage ?? "unknown";
   checkCoverage(coverage);
   const data = {
-    schema_version: 1 as const,
+    schema_version: (resolved ? 2 : 1) as 1 | 2,
     canonical_id: input.canonical_id,
     version_id: input.version_id,
     raw_sha256: input.snapshot.raw_sha256,
@@ -172,10 +199,12 @@ export function buildArtifact(input: ArtifactInput): BrainArtifact {
     provider_envelope: provider,
     provider_envelope_hash: hashBytes(stableJson(provider)),
     curator_result: result,
+    ...(resolved ? { quote_resolution: resolved.resolution } : {}),
     quote_mappings: locateQuotes(
       bytes,
       result.claims.map((claim) => claim.quote),
       input.version_id,
+      input.snapshot.source_key,
     ),
     source_completeness: input.snapshot.source_completeness,
     processing_coverage: coverage,

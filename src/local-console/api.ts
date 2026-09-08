@@ -85,6 +85,11 @@ export function apiFailure(error: unknown): Response {
     return apiJson({ error: { code: error.code } }, 409);
   const code = error instanceof Error ? error.message : "";
   const known: Record<string, number> = {
+    inbox_unavailable: 503,
+    ima_source_unavailable: 404,
+    ima_source_changed: 409,
+    ima_read_failed: 409,
+    ima_unsafe_path: 409,
     invalid_input: 400,
     invalid_read_id: 400,
     invalid_pipeline_input: 400,
@@ -117,6 +122,9 @@ const jobId = "job_[a-f0-9]{64}";
 const artifactId = "art_[a-f0-9]{64}";
 const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
 const routes = [
+  ["GET", /^\/api\/inbox$/],
+  ["GET", /^\/api\/inbox\/(inb_[a-f0-9]{64})\/source$/],
+  ["POST", /^\/api\/inbox\/scan$/],
   ["GET", /^\/api\/backup\/status$/],
   ["POST", /^\/api\/backup\/(internal|independent)\/(create|verify|restore-candidate)$/],
   ["GET", /^\/api\/control\/status$/],
@@ -178,6 +186,8 @@ export async function handleControlApi(
     if (!control) throw new ApiError(503, "control_unavailable");
     const id = selected[1].exec(url.pathname)?.[1] ?? "";
     if (!write) {
+      if (url.pathname === "/api/inbox") return apiJson(control.inbox());
+      if (url.pathname.startsWith("/api/inbox/")) return apiJson(await control.inboxSource(id));
       if (url.pathname === "/api/control/status")
         return apiJson({ ...control.status(), ...(backup ? { backup: backup.status() } : {}) });
       if (url.pathname === "/api/jobs") return apiJson(control.jobs());
@@ -189,6 +199,10 @@ export async function handleControlApi(
       return apiJson(control.revision(id));
     }
     const body = await readBody(request);
+    if (url.pathname === "/api/inbox/scan") {
+      exactKeys(body, []);
+      return apiJson(control.scanInbox(body), 202);
+    }
     if (url.pathname === "/api/batches")
       return apiJson(control.batch(body as Parameters<ConsoleControl["batch"]>[0]), 202);
     if (url.pathname === "/api/judgments")

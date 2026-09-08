@@ -1,5 +1,7 @@
 import { hashBytes } from "../capture/local-source.ts";
 import type { FixedBackupControl } from "./backup-control.ts";
+import type { ImaInbox } from "./ima-inbox.ts";
+import type { InboxView } from "./inbox-types.ts";
 import type { ArticlePipeline, PipelineInput } from "./pipeline.ts";
 import type { ArticleReader } from "./reader.ts";
 import {
@@ -22,6 +24,7 @@ export interface ControlOptions {
   pipeline: ArticlePipeline | ((input: PipelineInput) => ArticlePipeline);
   reader: ArticleReader;
   backupControl?: FixedBackupControl;
+  inbox?: Pick<ImaInbox, "view" | "scan" | "source">;
 }
 interface Work {
   input: PipelineInput;
@@ -82,6 +85,40 @@ export class ConsoleControl {
       job_ids: jobs.map((job) => job.job_id),
       budget: this.#options.store.budgetSummary(batchId),
     };
+  }
+  inbox(): InboxView {
+    return (
+      this.#options.inbox?.view() ?? {
+        items: [],
+        scan: {
+          configured: false,
+          state: "idle",
+          last_scan_at: null,
+          error_class: null,
+          discovered: 0,
+          imported: 0,
+          unchanged: 0,
+          waiting_stable: 0,
+          excluded: 0,
+          failed: 0,
+          issues: [],
+        },
+      }
+    );
+  }
+  scanInbox(body: unknown) {
+    if (this.#draining) throw new Error("control_busy");
+    exactKeys(body, []);
+    if (!this.#options.inbox) throw new Error("inbox_unavailable");
+    // Scanner retains its single in-flight promise and exposes errors in view().
+    // An HTTP disconnect never restarts the scan or dispatches model work.
+    void this.#options.inbox.scan().catch(() => {});
+    return { accepted: true };
+  }
+  inboxSource(id: string) {
+    if (!/^inb_[a-f0-9]{64}$/.test(id)) throw new Error("invalid_read_id");
+    if (!this.#options.inbox) throw new Error("inbox_unavailable");
+    return this.#options.inbox.source(id);
   }
   jobs(limit = 50, offset = 0) {
     return this.#options.store.listJobs(limit, offset);
@@ -201,7 +238,10 @@ export class ConsoleControl {
     )
       throw new Error("retry_not_allowed");
     const pipeline = this.#pipeline(input);
-    pipeline.plan(input);
+    const plan = pipeline.plan(input);
+    // Reject changed prompt/skill/config before reopening the failed stage. The
+    // exact existing registration is an atomic no-op; upgrades require a new revision.
+    this.#options.store.registerProcessingBatch([plan]);
     const batchId = this.#options.store.jobBudget(id);
     this.#options.store.retry(id);
     this.#queue.unshift({ input, batchId, onlyJobId: job.job_id });

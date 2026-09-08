@@ -21,6 +21,9 @@ export function argumentsFor(args: string[]) {
             "launchctl",
             "plutil",
             "independent-backup-root",
+            "ima-inbox-root",
+            "ima-captured-after",
+            "ima-interval-seconds",
           ]
         : command === "uninstall"
           ? ["python", "base", "home", "launchctl", "plutil"]
@@ -40,6 +43,17 @@ export function argumentsFor(args: string[]) {
       throw new Error("invalid_arguments");
     values[flag] = value;
   }
+  const hasInbox = ["ima-inbox-root", "ima-captured-after", "ima-interval-seconds"].some(
+    (flag) => values[flag] !== undefined,
+  );
+  if (hasInbox && (!values["ima-inbox-root"] || !values["ima-captured-after"]))
+    throw new Error("invalid_arguments");
+  const interval = values["ima-interval-seconds"];
+  if (
+    interval !== undefined &&
+    (!/^[0-9]+$/.test(interval) || Number(interval) < 60 || Number(interval) > 3600)
+  )
+    throw new Error("invalid_arguments");
   return { command, values };
 }
 export async function main(args: string[]) {
@@ -74,6 +88,15 @@ export async function main(args: string[]) {
     bun: need("bun"),
     claude: need("claude"),
     claudeVersion: need("claude-version"),
+    ...(v["ima-inbox-root"]
+      ? {
+          imaInbox: {
+            root: need("ima-inbox-root"),
+            captured_after: need("ima-captured-after"),
+            interval_seconds: Number(v["ima-interval-seconds"] ?? "60"),
+          },
+        }
+      : {}),
   });
 }
 if (import.meta.main) {

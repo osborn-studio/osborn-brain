@@ -19,6 +19,7 @@ import Ajv from "ajv";
 import schema from "../../config/local-curation-artifact.schema.json" with { type: "json" };
 import pins from "../../config/local-curator-package.json" with { type: "json" };
 import { hashBytes, type SourceSnapshot, verifySnapshot } from "../capture/local-source.ts";
+import { imaSourceKey, parseImaMarkdown } from "./ima-source.ts";
 
 export const CURATOR_PACKAGE = Object.freeze(pins);
 export const CURATOR_RESULT_SCHEMA = schema.definitions.curator;
@@ -119,14 +120,39 @@ export function checkCoverage(value: Coverage): void {
   )
     throw new Error("invalid_schema");
 }
-/** No normalization: BOM, CR and LF are retained, offsets are zero-based/end-exclusive code points and UTF-8 bytes. Lines are one-based, LF-delimited, end inclusive. */
+/** Project model evidence without changing the frozen source bytes or their identity. */
+export function sourceEvidence(bytes: Uint8Array, sourceKey?: string) {
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  if (!sourceKey?.startsWith("ima:"))
+    return {
+      text,
+      title: text.match(/^\uFEFF?#\s+([^\r\n]*)/)?.[1] ?? "",
+      start: 0,
+      end: text.length,
+      ima: false,
+    };
+  try {
+    const parsed = parseImaMarkdown(bytes);
+    if (imaSourceKey(parsed) !== sourceKey || parsed.bodyState !== "available") throw new Error();
+    const start = text.indexOf("\n---\n", 4) + 5;
+    const end = start + parsed.bodyText.length;
+    if (start < 5 || text.slice(start, end) !== parsed.bodyText) throw new Error();
+    return { text: parsed.bodyText, title: parsed.title, start, end, ima: true };
+  } catch {
+    throw new Error("invalid_source");
+  }
+}
+
+/** No normalization: offsets always address the full frozen bytes; IMA search excludes frontmatter. */
 export function locateQuotes(
   bytes: Uint8Array,
   quotes: readonly string[],
   versionId: string,
+  sourceKey?: string,
 ): QuoteMapping[] {
   const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   if (bytes.byteLength > LIMIT) throw new Error("input_too_large");
+  const evidence = sourceEvidence(bytes, sourceKey);
   const characters = new Uint32Array(text.length + 1);
   const byteOffsets = new Uint32Array(text.length + 1);
   const lines = new Uint32Array(text.length + 1);
@@ -153,7 +179,11 @@ export function locateQuotes(
     if (typeof quote !== "string" || !quote.trim() || Buffer.from(quote).toString("utf8") !== quote)
       throw new Error("invalid_schema");
     const locations: QuoteLocation[] = [];
-    for (let start = text.indexOf(quote); start !== -1; start = text.indexOf(quote, start + 1)) {
+    for (
+      let start = text.indexOf(quote, evidence.start);
+      start !== -1 && start + quote.length <= evidence.end;
+      start = text.indexOf(quote, start + 1)
+    ) {
       if (++totalLocations > 100_000) throw new Error("output_limit");
       const end = start + quote.length;
       locations.push({
@@ -459,6 +489,7 @@ export class CuratorRuntime {
   async #prepare(snapshot: SourceSnapshot) {
     this.#verifyPackage();
     const bytes = this.#snapshot(snapshot);
+    const evidence = sourceEvidence(bytes, snapshot.source_key);
     await this.#python();
     const markdownPath = path.join(this.#options.workRoot, `${snapshot.raw_sha256}.md`);
     createOnly(markdownPath, bytes);
@@ -471,7 +502,7 @@ export class CuratorRuntime {
     };
     this.#unchanged(snapshot, markdownPath, bytes);
     if (stableJson(packet) !== stableJson(expected)) throw new Error("invalid_packet");
-    return { packet: expected, markdownPath };
+    return { packet: { ...expected, content: evidence.text }, markdownPath };
   }
   #json(text: string): unknown {
     try {
@@ -492,11 +523,13 @@ export class CuratorRuntime {
     const result = validateCuratorResult(JSON.parse(stableJson(value)));
     const prepared = await this.#prepare(snapshot);
     const { content, ...source } = prepared.packet;
+    const bytes = this.#snapshot(snapshot);
     if (stableJson(result.source) !== stableJson(source)) throw new Error("source_changed");
     const mappings = locateQuotes(
-      Buffer.from(content),
+      bytes,
       result.claims.map((claim) => claim.quote),
       snapshot.raw_sha256,
+      snapshot.source_key,
     );
     if (mappings.some((mapping) => mapping.quote_status === "missing"))
       throw new Error("evidence_mismatch");
@@ -515,7 +548,7 @@ export class CuratorRuntime {
         resultPath,
       ]),
     );
-    this.#unchanged(snapshot, prepared.markdownPath, Buffer.from(content));
+    this.#unchanged(snapshot, prepared.markdownPath, bytes);
     if (!readSafe(resultPath).equals(Buffer.from(stableJson(result))))
       throw new Error("source_changed");
     if (stableJson(receipt) !== stableJson({ status: "valid", semantic_entailment_checked: false }))
@@ -560,7 +593,7 @@ export class CuratorRuntime {
           output,
         ]),
       );
-      this.#unchanged(snapshot, validated.markdownPath, Buffer.from(validated.packet.content));
+      this.#unchanged(snapshot, validated.markdownPath, this.#snapshot(snapshot));
       const status = (receipt as { status?: unknown })?.status;
       if (
         (status !== "created" && status !== "existing") ||

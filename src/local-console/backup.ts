@@ -277,9 +277,11 @@ function databaseInfo(
     const version = db
       .query<{ user_version: number }, []>("PRAGMA user_version")
       .get()?.user_version;
-    if (application?.application_id !== 1329744972 || version !== 3) fail("invalid_sqlite");
+    if (application?.application_id !== 1329744972 || (version !== 3 && version !== 4))
+      fail("invalid_sqlite");
     const counts: Record<string, number> = {};
-    for (const table of tables) {
+    // Old recovery points remain v3 images; validation never opens a migrating Store.
+    for (const table of version === 4 ? [...tables, "inbox_entries"] : tables) {
       const row = db.query<{ n: number }, []>(`SELECT count(*) AS n FROM ${table}`).get();
       if (!row) fail("invalid_sqlite");
       counts[table] = row.n;

@@ -1,6 +1,6 @@
 import semanticSchema from "../../config/local-semantic-score.schema.json" with { type: "json" };
 import { type ArtifactStore, buildArtifact } from "./artifacts.ts";
-import { stableJson } from "./curation.ts";
+import { sourceEvidence, stableJson } from "./curation.ts";
 import { validateProviderEnvelope } from "./provider.ts";
 import { analyzeArticle, validateSemanticScore } from "./scoring.ts";
 import type { LocalConsoleStore } from "./store.ts";
@@ -43,7 +43,8 @@ export class ArticleReader {
     )
       throw new Error("artifact_unavailable");
     const text = source.bytes.toString("utf8");
-    const rule = analyzeArticle(text.match(/^\uFEFF?#\s+([^\r\n]*)/)?.[1] ?? "", text);
+    const evidence = sourceEvidence(source.bytes, source.snapshot.source_key);
+    const rule = analyzeArticle(evidence.title, evidence.text);
     if (stableJson(result("rule_score")) !== stableJson(rule))
       throw new Error("artifact_unavailable");
     const semantic = validateProviderEnvelope(result("semantic_score"), semanticSchema);
@@ -51,7 +52,7 @@ export class ArticleReader {
       semantic.status !== "succeeded" ||
       semantic.operation !== "score" ||
       !validateSemanticScore(semantic.output, {
-        source_text: text,
+        source_text: evidence.text,
         question: "",
         version_id: job.version_id,
         skill_version: job.skill_version,
@@ -89,6 +90,7 @@ export class ArticleReader {
       rule_score: rule,
       semantic_score: semantic.output,
       provenance: {
+        quotation_method: artifact.quote_resolution?.algorithm ?? "literal-quotes",
         provider: artifact.provider_envelope.provider,
         requested_model: artifact.provider_envelope.requested_model,
         actual_models: artifact.provider_envelope.actual_models,

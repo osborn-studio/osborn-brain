@@ -18,6 +18,9 @@ export interface LocalSourceInput {
   readonly sourceKey: string;
   readonly snapshots: string;
   readonly sourceCompleteness?: "complete" | "partial" | "unknown";
+  /** A scanner can bind its metadata inspection to these exact bytes. */
+  readonly expectedRawSha256?: string;
+  readonly maxBytes?: number;
   /** Fault injection at durable filesystem boundaries; never supplied by article content. */
   readonly checkpoint?: (point: "before_rename" | "after_rename") => void;
 }
@@ -68,6 +71,11 @@ export async function snapshotLocalSource(
 ): Promise<SourceSnapshot> {
   if (!input.sourceKey.trim() || input.sourceKey.length > 256 || !path.isAbsolute(input.locator))
     throw new Error("invalid_source");
+  if (
+    (input.expectedRawSha256 !== undefined && !/^[a-f0-9]{64}$/.test(input.expectedRawSha256)) ||
+    (input.maxBytes !== undefined && (!Number.isSafeInteger(input.maxBytes) || input.maxBytes < 1))
+  )
+    throw new Error("invalid_source");
   const roots = await Promise.all(
     input.allowlist.map(async (root) => {
       if (!path.isAbsolute(root)) throw new Error("invalid_allowlist");
@@ -93,10 +101,24 @@ export async function snapshotLocalSource(
   try {
     const before = await handle.stat();
     if (!before.isFile()) throw new Error("source_not_file");
+    if (input.maxBytes !== undefined && before.size > input.maxBytes)
+      throw new Error("source_too_large");
     if ((await realpath(input.locator)) !== locator) throw new Error("source_changed");
     const named = await stat(locator);
     if (named.ino !== before.ino || named.dev !== before.dev) throw new Error("source_changed");
-    bytes = await handle.readFile();
+    if (input.maxBytes === undefined) bytes = await handle.readFile();
+    else {
+      // Bound the read even when another process grows the source after stat.
+      const buffer = Buffer.alloc(input.maxBytes + 1);
+      let total = 0;
+      while (total < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, total, buffer.length - total, null);
+        if (!bytesRead) break;
+        total += bytesRead;
+      }
+      if (total > input.maxBytes) throw new Error("source_too_large");
+      bytes = buffer.subarray(0, total);
+    }
     const after = await handle.stat();
     const finalPath = await realpath(input.locator);
     const finalStat = await stat(finalPath);
@@ -114,6 +136,8 @@ export async function snapshotLocalSource(
     await handle.close();
   }
   const rawHash = hashBytes(bytes);
+  if (input.expectedRawSha256 !== undefined && rawHash !== input.expectedRawSha256)
+    throw new Error("source_changed");
   const prior = registered.find(
     (snapshot) => snapshot.source_key === input.sourceKey && snapshot.raw_sha256 === rawHash,
   );

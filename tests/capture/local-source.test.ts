@@ -14,11 +14,30 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   classifySnapshots,
+  hashBytes,
   snapshotLocalSource,
   verifySnapshot,
 } from "../../src/capture/local-source.ts";
 
 const roots: string[] = [];
+test("pinned intake rejects changed bytes and oversized input before publishing any snapshot", async () => {
+  const f = await fixture();
+  const input = {
+    ...f,
+    allowlist: [f.source],
+    sourceKey: "ima:fixture",
+    expectedRawSha256: hashBytes(f.bytes),
+    maxBytes: 100,
+  };
+  await writeFile(f.locator, "changed after metadata inspection");
+  await expect(snapshotLocalSource(input)).rejects.toThrow("source_changed");
+  expect(await readdir(f.snapshots)).toEqual([]);
+  await writeFile(f.locator, f.bytes);
+  await expect(snapshotLocalSource({ ...input, maxBytes: 1 })).rejects.toThrow("source_too_large");
+  expect(await readdir(f.snapshots)).toEqual([]);
+  const snapshot = await snapshotLocalSource(input);
+  expect(verifySnapshot(f.snapshots, snapshot)).toEqual(f.bytes);
+});
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });

@@ -20,13 +20,9 @@ import { hashBytes } from "../capture/local-source.ts";
 import { ArtifactStore } from "./artifacts.ts";
 import { FixedBackupControl } from "./backup-control.ts";
 import { ConsoleControl } from "./control.ts";
-import {
-  CURATOR_PACKAGE,
-  CURATOR_RESULT_SCHEMA,
-  CuratorRuntime,
-  type SpawnCurator,
-  spawnCurator,
-} from "./curation.ts";
+import { CURATOR_PACKAGE, CuratorRuntime, type SpawnCurator, spawnCurator } from "./curation.ts";
+import { ImaInbox } from "./ima-inbox.ts";
+import type { ImaInboxConfig } from "./inbox-types.ts";
 import {
   acquireInstanceLock,
   currentIdentity,
@@ -43,6 +39,7 @@ import {
   type SpawnProvider,
   spawnClaudeProcess,
 } from "./provider.ts";
+import { CURATOR_WIRE_SCHEMA } from "./quote-references.ts";
 import { ArticleReader } from "./reader.ts";
 import { startConsole } from "./server.ts";
 import { LocalConsoleStore } from "./store.ts";
@@ -59,6 +56,7 @@ export interface RuntimeConfig {
   runtime_root: string;
   source_roots: string[];
   independent_backup_root?: string;
+  ima_inbox?: ImaInboxConfig;
   dependencies: {
     bun: Binary;
     claude: Binary;
@@ -216,6 +214,39 @@ export async function readRuntimeConfig(file: string): Promise<RuntimeConfig> {
       path.dirname(c.release_manifest),
       file,
     ]);
+  if (config.ima_inbox) {
+    const { root, captured_after } = config.ima_inbox;
+    // A removable IMA volume may be offline. Validate the configured spelling and
+    // protected boundaries here; the scanner checks every actual path at scan time.
+    if (
+      !path.isAbsolute(root) ||
+      path.normalize(root) !== root ||
+      path.resolve(root) !== root ||
+      root === "/" ||
+      !root.isWellFormed() ||
+      [...root].some(
+        (character) =>
+          character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127 || character === "\\",
+      )
+    )
+      throw new Error("unsafe_path");
+    if (
+      !Number.isFinite(Date.parse(captured_after)) ||
+      new Date(captured_after).toISOString() !== captured_after
+    )
+      throw new Error("invalid_config");
+    for (const protectedPath of [
+      config.runtime_root,
+      c.package_root,
+      path.dirname(c.release_manifest),
+      file,
+      ...Object.values(config.dependencies).flatMap((dependency) =>
+        "path" in dependency ? [dependency.path] : [],
+      ),
+      ...(config.independent_backup_root ? [config.independent_backup_root] : []),
+    ])
+      if (overlap(root, protectedPath)) throw new Error("path_overlap");
+  }
   for (const source of config.source_roots)
     for (const dep of [
       c.package_root,
@@ -295,6 +326,10 @@ export interface RuntimeOptions {
   providerSpawn?: SpawnProvider;
   curatorSpawn?: SpawnCurator;
   gracefulWindowMs?: number;
+  inboxFactory?: (
+    store: LocalConsoleStore,
+    config: ImaInboxConfig,
+  ) => Pick<ImaInbox, "start" | "scan" | "view" | "source" | "stop">;
 }
 function components(
   config: RuntimeConfig,
@@ -318,12 +353,15 @@ function components(
   const provider = new ClaudeCliProvider({
     cwd: path.join(root, "provider-work"),
     sourceRoots: config.source_roots,
+    // IMA is optional/removable: the provider works from registered snapshots.
+    // Its fixed private cwd is already disjoint from ima_inbox in runtime validation;
+    // putting that offline root into provider guards would force a realpath at dispatch.
     vaultRoots: [],
     binary: config.dependencies.claude.path,
     // Synthesis has no runtime operation in T07a1. A closed deny schema prevents accidental output acceptance.
     outputSchemas: {
       score: semanticSchema,
-      curate: CURATOR_RESULT_SCHEMA,
+      curate: CURATOR_WIRE_SCHEMA,
       synthesize: {
         type: "object",
         additionalProperties: false,
@@ -362,17 +400,24 @@ function components(
       ? { independentBackupRoot: config.independent_backup_root }
       : {}),
   });
+  const inbox = config.ima_inbox
+    ? (
+        options.inboxFactory ??
+        ((sourceStore, sourceConfig) => new ImaInbox(sourceStore, sourceConfig))
+      )(store, config.ima_inbox)
+    : undefined;
   const control = new ConsoleControl({
     store,
     reader,
     backupControl: backup,
+    ...(inbox ? { inbox } : {}),
     pipeline: (input) => {
       if (input.model !== undefined && input.model !== PROVIDER_DEFAULTS.model)
         throw new Error("invalid_input");
       return new ArticlePipeline({ store, provider, curator, artifacts });
     },
   });
-  return { control, backup, drainChildren: () => Promise.all(children) };
+  return { control, backup, inbox, drainChildren: () => Promise.all(children) };
 }
 export async function checkRuntime(file: string) {
   const config = await readRuntimeConfig(file);
@@ -416,6 +461,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
   );
   let store: LocalConsoleStore | undefined;
   let server: ReturnType<typeof startConsole> | undefined;
+  let scanner: Pick<ImaInbox, "start" | "scan" | "view" | "source" | "stop"> | undefined;
   try {
     const database = path.join(config.runtime_root, "brain.sqlite");
     store = new LocalConsoleStore({
@@ -430,7 +476,8 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
       return false;
     });
     store.recoverSnapshots();
-    const { control, backup, drainChildren } = components(config, store, database, options);
+    const { control, backup, inbox, drainChildren } = components(config, store, database, options);
+    scanner = inbox;
     server = (options.listen ?? startConsole)({
       port: config.service.port,
       runtimeDir: config.runtime_root,
@@ -439,6 +486,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
       control,
       backupControl: backup,
     });
+    inbox?.start();
     backup.rediscover();
     if (!store.isPaused()) control.resume();
     const liveStore = store,
@@ -448,15 +496,20 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
       store,
       control,
       backup,
+      inbox,
       server,
       shutdown() {
         closing ??= (async () => {
+          // Clear the collector timer synchronously before waiting on accepted HTTP work.
+          const inboxStopped = inbox?.stop();
+          void inboxStopped?.catch(() => {});
           control.beginDrain();
           let timer: ReturnType<typeof setTimeout> | undefined;
           const drained = (async () => {
             // Stop accepting connections and finish accepted handlers first. An accepted POST
             // can still start a backup after reading its body; observe drains only afterwards.
             await liveServer.stop(false);
+            if (inboxStopped) await inboxStopped;
             await Promise.all([control.idle(), backup.idle()]);
             await drainChildren();
             return true;
@@ -482,6 +535,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
     };
   } catch (error) {
     await server?.stop(true);
+    await scanner?.stop();
     store?.close();
     lock.release();
     throw error;
