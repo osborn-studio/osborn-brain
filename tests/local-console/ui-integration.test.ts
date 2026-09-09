@@ -316,6 +316,7 @@ test("served JavaScript actually boots, requests only bounded same-origin reads 
     "/api/control/status",
     "/api/jobs",
     "/api/inbox",
+    "/api/reading-plans/latest",
   ]);
   for (const call of f.calls)
     expect(call.init).toMatchObject({
@@ -330,11 +331,11 @@ test("served JavaScript actually boots, requests only bounded same-origin reads 
   f.document.emit("visibilitychange");
   expect(f.tasks.size).toBe(0);
   await f.client.poll();
-  expect(f.calls).toHaveLength(3);
+  expect(f.calls).toHaveLength(4);
   f.document.hidden = false;
   f.document.emit("visibilitychange");
   await settle();
-  expect(f.calls).toHaveLength(6);
+  expect(f.calls).toHaveLength(7);
   f.events.emit("pagehide");
   expect(f.tasks.size).toBe(0);
 });
@@ -788,7 +789,7 @@ test("polls cannot overlap when one endpoint fails while the other is still pend
   const f = harness(async (url) =>
     url === "/api/control/status"
       ? apiJson({ error: { code: "control_unavailable" } }, 503)
-      : url === "/api/inbox"
+      : url === "/api/inbox" || url === "/api/reading-plans/latest"
         ? apiJson([])
         : new Promise<Response>((resolve) => {
             release = resolve;
@@ -796,7 +797,7 @@ test("polls cannot overlap when one endpoint fails while the other is still pend
   );
   await settle();
   await f.client.poll();
-  expect(f.calls).toHaveLength(3);
+  expect(f.calls).toHaveLength(4);
   expect([...f.tasks.values()].some((task) => task.ms === 10000)).toBe(false);
   release(apiJson([]));
   await settle();

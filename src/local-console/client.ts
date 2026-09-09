@@ -3,6 +3,12 @@ import type { BackupStatus } from "./backup-control.ts";
 import type { BatchInput } from "./control.ts";
 import type { InboxItem, InboxView } from "./inbox-types.ts";
 import type { ArticleReader } from "./reader.ts";
+import type {
+  ReadingCandidate,
+  ReadingFeedbackInput,
+  ReadingPlanInput,
+  ReadingPlanView,
+} from "./reading-types.ts";
 import type { OwnerJudgmentInput, SafeJob, WikiRevisionInput } from "./store.ts";
 
 type Article = ReturnType<ArticleReader["read"]>;
@@ -70,6 +76,12 @@ export function mountConsole(
   const inboxPattern = /^inb_[a-f0-9]{64}$/;
   const pending = new Map<string, { signature: string; key: string }>();
   const errors: Record<string, string> = {
+    reading_idempotency_conflict: "保存身份已绑定其他内容，请先核对已保存的计划或反馈。",
+    reading_plan_unavailable: "该阅读计划不可用，请读取最近计划后再核对。",
+    reading_binding_mismatch: "文章与阅读计划不匹配，请重新选择计划中的材料。",
+    reading_source_mismatch: "原文快照与计划保存时不一致，已停止预览。",
+    reading_source_unavailable: "计划中的原文快照暂不可用，请检查来源卷与保存状态。",
+    invalid_reading_plan: "阅读计划记录未通过检查，请核对本地服务与保存记录。",
     invalid_session: "会话已过期。请先复制未保存文字，再重新打开控制台。",
     invalid_csrf: "会话校验失效，请先复制未保存文字，再重新打开控制台。",
     invalid_origin: "请求来源校验失败，请使用本机控制台入口。",
@@ -298,6 +310,539 @@ export function mountConsole(
       return false;
     }
   }
+  const readingDomains = [
+    "finance",
+    "biopharma",
+    "technology",
+    "socio-political",
+    "linguistics",
+    "mindset",
+  ];
+  const feedbackFields = [
+    "reading-feedback-phase",
+    "reading-feedback-decision",
+    "reading-feedback-reason",
+  ];
+  const readingPlanPattern = /^rplan_[a-f0-9]{64}$/;
+  let readingView: ReadingPlanView | null = null;
+  let readingLoading = false;
+  let readingPreviewLoading = false;
+  let feedbackBinding: { view: ReadingPlanView; candidate: ReadingCandidate } | null = null;
+  const readingDrafts = new Map<string, string[]>();
+  function readingPayload(assignIdentity = true): ReadingPlanInput {
+    const keywords = value("reading-keywords")
+      .split(/[,，]/)
+      .map((word) => word.trim())
+      .filter(Boolean);
+    const domain = value("reading-domain");
+    const minutes = Number(value("reading-minutes"));
+    if (
+      keywords.length < 1 ||
+      keywords.length > 12 ||
+      new Set(keywords).size !== keywords.length ||
+      keywords.some(
+        (word) =>
+          word.length > 64 ||
+          [...word].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127),
+      ) ||
+      !readingDomains.includes(domain) ||
+      ![60, 90, 120].includes(minutes)
+    )
+      throw new Error("invalid_input");
+    for (const word of keywords) required(word, 64);
+    const body = {
+      question: required(value("reading-question"), 4096),
+      domain: domain as ReadingPlanInput["domain"],
+      minutes: minutes as ReadingPlanInput["minutes"],
+      keywords,
+    };
+    return { idempotency_key: assignIdentity ? identity("reading-plan", body) : "", ...body };
+  }
+  function feedbackPayload(assignIdentity = true): ReadingFeedbackInput {
+    const stage = value("reading-feedback-phase");
+    const decision = value("reading-feedback-decision");
+    if (
+      !feedbackBinding?.candidate.version_id ||
+      !["before_reading", "after_reading"].includes(stage) ||
+      !["worth_reading", "defer", "not_relevant"].includes(decision)
+    )
+      throw new Error("invalid_input");
+    const body = {
+      plan_id: feedbackBinding.view.plan.plan_id,
+      version_id: feedbackBinding.candidate.version_id,
+      stage: stage as ReadingFeedbackInput["stage"],
+      decision: decision as ReadingFeedbackInput["decision"],
+      reason: required(value("reading-feedback-reason"), 1024),
+    };
+    return {
+      idempotency_key: assignIdentity
+        ? identity(`reading-feedback-${body.plan_id}-${body.version_id}`, body)
+        : "",
+      ...body,
+    };
+  }
+  function validateReadingView(data: ReadingPlanView) {
+    if (
+      !data?.plan ||
+      !readingPlanPattern.test(data.plan.plan_id) ||
+      !Array.isArray(data.plan.items) ||
+      data.plan.items.length > 100 ||
+      !Array.isArray(data.feedback) ||
+      data.feedback.length > 200 ||
+      !data.plan.input ||
+      typeof data.plan.input.question !== "string" ||
+      !readingDomains.includes(data.plan.input.domain) ||
+      ![60, 90, 120].includes(data.plan.input.minutes) ||
+      !Array.isArray(data.plan.input.keywords) ||
+      data.plan.input.keywords.length > 12 ||
+      data.plan.input.keywords.some((v) => typeof v !== "string") ||
+      !Number.isSafeInteger(data.plan.selected_count) ||
+      !Number.isFinite(data.plan.selected_minutes) ||
+      !Array.isArray(data.plan.limitations) ||
+      data.plan.limitations.some((v) => typeof v !== "string")
+    )
+      throw new Error("invalid_response");
+    for (const item of data.plan.items) {
+      if (
+        !item ||
+        !inboxPattern.test(item.entry_id) ||
+        typeof item.title !== "string" ||
+        typeof item.reason !== "string" ||
+        !(item.version_id === null || versionPattern.test(item.version_id)) ||
+        !(item.artifact_id === null || artifactPattern.test(item.artifact_id)) ||
+        typeof item.selected !== "boolean" ||
+        typeof item.estimate_is_lower_bound !== "boolean" ||
+        !["complete", "partial", "unknown"].includes(item.source_completeness) ||
+        !(
+          item.estimated_minutes === null ||
+          (Number.isFinite(item.estimated_minutes) && item.estimated_minutes > 0)
+        ) ||
+        ![
+          "selected",
+          "outside_budget",
+          "too_long",
+          "unrelated",
+          "deferred",
+          "unavailable",
+        ].includes(item.disposition) ||
+        !Array.isArray(item.matched_keywords) ||
+        item.matched_keywords.some((v) => typeof v !== "string") ||
+        !item.semantic ||
+        !["applicable", "unavailable", "question_mismatch", "invalid"].includes(
+          item.semantic.state,
+        ) ||
+        !Array.isArray(item.semantic.reasons) ||
+        item.semantic.reasons.some((v) => typeof v !== "string")
+      )
+        throw new Error("invalid_response");
+    }
+    for (const row of data.feedback) {
+      if (
+        !row ||
+        row.plan_id !== data.plan.plan_id ||
+        !versionPattern.test(row.version_id) ||
+        row.author !== "owner" ||
+        !["before_reading", "after_reading"].includes(row.stage) ||
+        !["worth_reading", "defer", "not_relevant"].includes(row.decision) ||
+        typeof row.reason !== "string"
+      )
+        throw new Error("invalid_response");
+    }
+    for (const stage of ["before_reading", "after_reading"] as const) {
+      const result = data.evaluation?.[stage];
+      if (
+        !result ||
+        result.accuracy !== null ||
+        result.calibrated !== false ||
+        [
+          result.candidate_count,
+          result.deferred_count,
+          result.labelled_count,
+          result.selected_count,
+          result.selected_labelled_count,
+          result.overlap_count,
+          result.missed_selection_count,
+          result.missed_selection_denominator,
+          result.selected_worth_reading_denominator,
+        ].some((v) => !Number.isSafeInteger(v) || v < 0)
+      )
+        throw new Error("invalid_response");
+    }
+  }
+  function stashReadingDraft() {
+    if (feedbackBinding)
+      readingDrafts.set(
+        `${feedbackBinding.view.plan.plan_id}/${feedbackBinding.candidate.version_id}`,
+        feedbackFields.map(value),
+      );
+  }
+  const feedbackStageLabels = { before_reading: "阅读前", after_reading: "阅读后" };
+  const feedbackDecisionLabels = {
+    worth_reading: "值得读",
+    defer: "暂缓",
+    not_relevant: "与当前问题无关",
+  };
+  function renderFeedbackRecords() {
+    const root = get("reading-feedback-records");
+    root.replaceChildren();
+    if (!feedbackBinding) return;
+    const rows = feedbackBinding.view.feedback.filter(
+      (row) => row.version_id === feedbackBinding?.candidate.version_id,
+    );
+    root.append(node("h3", "已保存的反馈"));
+    for (const row of rows) {
+      const entry = node("div");
+      entry.append(
+        node(
+          "p",
+          `${feedbackStageLabels[row.stage]} · ${feedbackDecisionLabels[row.decision]} · ${inboxDate(row.created_at)}`,
+        ),
+        node("blockquote", row.reason),
+      );
+      root.append(entry);
+    }
+    if (!rows.length) root.append(node("p", "尚未保存反馈；选择与理由均由你填写。"));
+  }
+  function bindReadingFeedback(view: ReadingPlanView, candidate: ReadingCandidate) {
+    if (busy || expired || !candidate.version_id) return;
+    stashReadingDraft();
+    feedbackBinding = { view, candidate };
+    const draft = readingDrafts.get(`${view.plan.plan_id}/${candidate.version_id}`) ?? ["", "", ""];
+    feedbackFields.forEach((key, index) => {
+      input(key).value = draft[index] ?? "";
+    });
+    get("reading-feedback").hidden = false;
+    put(
+      "reading-feedback-binding",
+      `${candidate.title}\n问题：${view.plan.input.question}\n计划保存于 ${inboxDate(view.plan.created_at)}；反馈绑定此计划与来源版本。`,
+    );
+    put(
+      "reading-feedback-status",
+      "请明确选择阅读前或阅读后，并填写实际理由。切换文章时本页会保留未保存草稿。",
+    );
+    renderFeedbackRecords();
+    refreshButtons();
+    get("reading-feedback-heading").focus();
+  }
+  function sendReadingToBatch(view: ReadingPlanView, candidate: ReadingCandidate) {
+    if (busy || expired || !candidate.version_id) return;
+    if (
+      (selectedVersions().length ||
+        value("batch-question").trim() ||
+        value("batch-revision").trim() ||
+        input("batch-public").checked) &&
+      !browser.confirm(
+        "处理表单已有内容。确认换成这篇文章与本计划的问题？修订号和公开授权将清空，请在运行前重新核对。",
+      )
+    )
+      return;
+    input("batch-versions").value = candidate.version_id;
+    input("batch-question").value = view.plan.input.question;
+    input("batch-revision").value = "";
+    input("batch-public").checked = false;
+    inboxManagedSelection = false;
+    put(
+      "reading-status",
+      "已填写处理表单。请核对问题、修订号与公开授权，再点击“运行本批”；尚未调用模型。",
+    );
+    refreshButtons();
+    get("batch-heading").focus();
+  }
+  async function previewReading(view: ReadingPlanView, candidate: ReadingCandidate) {
+    if (busy || expired || stopped || readingPreviewLoading || !candidate.version_id) return;
+    readingPreviewLoading = true;
+    const root = get("reading-preview");
+    root.hidden = true;
+    root.setAttribute("aria-busy", "true");
+    put("reading-preview-status", "正在读取计划对应的原文快照…");
+    refreshButtons();
+    try {
+      const data = await api<{
+        plan_id: string;
+        version_id: string;
+        title: string;
+        source_text: string;
+        source_url: string | null;
+        source_completeness: string;
+      }>(`/api/reading-plans/${view.plan.plan_id}/sources/${candidate.version_id}`);
+      if (expired || stopped) return;
+      if (
+        data.plan_id !== view.plan.plan_id ||
+        data.version_id !== candidate.version_id ||
+        typeof data.title !== "string" ||
+        typeof data.source_text !== "string" ||
+        !(data.source_url === null || typeof data.source_url === "string") ||
+        !["complete", "partial", "unknown"].includes(data.source_completeness)
+      )
+        throw new Error("invalid_response");
+      root.replaceChildren();
+      const heading = node("h3", data.title);
+      heading.tabIndex = -1;
+      root.append(
+        heading,
+        node(
+          "p",
+          data.source_completeness === "partial"
+            ? "部分原文；未取得的内容未计入阅读时间。"
+            : data.source_completeness === "complete"
+              ? "来源标记完整，仍需核对上下文。"
+              : "原文完整性未知；当前展示已保存内容。",
+        ),
+      );
+      if (data.source_url) root.append(node("p", `来源地址（仅文字）：${data.source_url}`));
+      const pre = node("pre", data.source_text);
+      pre.tabIndex = 0;
+      pre.setAttribute("aria-label", "计划原文纯文本");
+      root.append(pre);
+      root.hidden = false;
+      put("reading-preview-status", "原文已打开。阅读与反馈由你决定，系统不会自动标为已读。");
+      heading.focus();
+    } catch (error) {
+      put("reading-preview-status", `预览失败 · ${explanation(error)}`);
+    } finally {
+      readingPreviewLoading = false;
+      root.setAttribute("aria-busy", "false");
+      refreshButtons();
+    }
+  }
+  function renderReading(data: ReadingPlanView) {
+    validateReadingView(data);
+    readingView = data;
+    if (feedbackBinding?.view.plan.plan_id === data.plan.plan_id) {
+      feedbackBinding.view = data;
+      renderFeedbackRecords();
+    }
+    const { plan } = data;
+    const summary = get("reading-summary");
+    summary.replaceChildren();
+    summary.append(
+      node(
+        "p",
+        `已安排 ${plan.selected_count} 篇，预计 ${plan.selected_minutes} / ${plan.input.minutes} 分钟。`,
+      ),
+      node("p", `问题：${plan.input.question}`),
+      node(
+        "p",
+        `关键词：${plan.input.keywords.join("、")} · 保存时间：${inboxDate(plan.created_at)}`,
+      ),
+    );
+    const domainLabels: Record<string, string> = {
+      finance: "财经与投资",
+      biopharma: "生物医药",
+      technology: "科技与工程",
+      "socio-political": "社会与政治",
+      linguistics: "语言与表达",
+      mindset: "思维与成长",
+    };
+    summary.append(
+      node(
+        "p",
+        `本次领域：${domainLabels[plan.input.domain]} · 计划保存后保持不变；调整表单不会改变此计划。`,
+      ),
+    );
+    const scope = node("details");
+    scope.append(node("summary", "计划范围与限制"));
+    for (const limitation of plan.limitations) scope.append(node("p", limitation));
+    summary.append(scope);
+    const chosen = get("reading-selected"),
+      other = get("reading-candidates");
+    chosen.replaceChildren();
+    other.replaceChildren();
+    const dispositions = {
+      selected: "本次选读",
+      outside_budget: "未排入本次时间",
+      too_long: "超过本次阅读时间",
+      unrelated: "未匹配当前重点",
+      deferred: "暂缓选读",
+      unavailable: "原文暂不可用",
+    };
+    const semanticLabels = {
+      read: "建议阅读",
+      defer: "暂缓",
+      investigate: "进一步调查",
+      unknown: "未知",
+    };
+    for (const candidate of plan.items) {
+      const row = node("li");
+      row.append(
+        node("h3", `${candidate.rank ? `${candidate.rank}. ` : ""}${candidate.title}`),
+        node(
+          "p",
+          `${dispositions[candidate.disposition]}${candidate.exploration ? " · 探索材料" : ""} · ${candidate.estimated_minutes === null ? "阅读时间未知" : `预计${candidate.estimate_is_lower_bound ? "至少 " : " "}${candidate.estimated_minutes} 分钟`}`,
+        ),
+        node("p", candidate.reason),
+      );
+      row.append(
+        node(
+          "p",
+          candidate.source_completeness === "partial"
+            ? "部分原文，时间仅覆盖已取得的内容。"
+            : candidate.source_completeness === "complete"
+              ? "来源标记完整；阅读时间为估算。"
+              : "原文完整性未知，时间仅按已取得的内容估算。",
+        ),
+      );
+      row.append(
+        node(
+          "p",
+          `关键词命中：${candidate.matched_keywords.length ? candidate.matched_keywords.join("、") : "无"}`,
+        ),
+      );
+      const sem = candidate.semantic;
+      row.append(
+        node(
+          "p",
+          sem.state === "applicable"
+            ? `已有模型判断：${semanticLabels[sem.conclusion ?? "unknown"]}（同一问题）`
+            : sem.state === "question_mismatch"
+              ? "已有模型判断的问题不同，未用于本次排序。"
+              : sem.state === "invalid"
+                ? "已有模型判断未通过检查，未用于排序。"
+                : "尚无可用的模型判断；未自动调用模型补评。",
+        ),
+      );
+      const more = node("details");
+      more.append(node("summary", "查看判断依据与局限"));
+      if (sem.question) more.append(node("p", `已有判断的问题：${sem.question}`));
+      if (sem.state === "applicable") {
+        more.append(
+          node(
+            "p",
+            `可核查性：${sem.verifiability ?? "未知"}；知识增量：${sem.novelty ?? "未知"}；交叉支持：${sem.corroboration ?? "未知"}。这些是已有模型信号，未独立核实事实。`,
+          ),
+        );
+        for (const reason of sem.reasons) more.append(node("p", reason));
+        if (sem.reasons_truncated)
+          more.append(node("p", "这里只展示部分模型理由，可打开已有成果核对。"));
+      }
+      const rule = candidate.rule_diagnostic;
+      more.append(
+        node(
+          "p",
+          rule
+            ? `规则诊断：${rule.score} / ${rule.max_score}（${rule.level}）。规则得分不代表真实性，也不自动淘汰文章。`
+            : "规则诊断暂不可用。",
+        ),
+      );
+      if (rule)
+        details(more, [
+          ["规则版本", rule.rule_engine_version],
+          ["配置版本", rule.config_version],
+          ["快速规则命中", rule.fast_rejected ? "是；仍保留材料" : "否"],
+          ["规则明细", rule.details],
+        ]);
+      row.append(more);
+      const actions = node("div");
+      actions.className = "actions";
+      const button = (label: string, run: () => void) => {
+        const el = document.createElement("button");
+        el.type = "button";
+        el.textContent = label;
+        el.addEventListener("click", () => {
+          if (!el.disabled) run();
+        });
+        actions.append(el);
+      };
+      if (candidate.version_id) {
+        button("预览计划原文", () => {
+          void previewReading(data, candidate);
+        });
+        if (candidate.artifact_id)
+          button("打开已有成果", () => {
+            input("artifact-id").value = candidate.artifact_id ?? "";
+            void openArticle();
+          });
+        button("填写选文反馈", () => bindReadingFeedback(data, candidate));
+        button("送到处理表单", () => sendReadingToBatch(data, candidate));
+      }
+      row.append(actions);
+      (candidate.selected ? chosen : other).append(row);
+    }
+    if (!plan.selected_count)
+      chosen.append(
+        node("li", "没有安排选读材料。可查看未入选原因，或调整问题、关键词与阅读时间。"),
+      );
+    put(
+      "reading-other-summary",
+      `未入选材料（${plan.items.filter((candidate) => !candidate.selected).length} 篇，均可复核）`,
+    );
+    const evaluation = get("reading-evaluation");
+    evaluation.replaceChildren();
+    evaluation.append(node("p", "选文准确率：未知；尚未完成校准。未反馈不等于不值得读。"));
+    for (const stage of ["before_reading", "after_reading"] as const) {
+      const result = data.evaluation[stage];
+      evaluation.append(
+        node(
+          "p",
+          `${feedbackStageLabels[stage]}：已反馈 ${result.labelled_count} / ${result.candidate_count} 篇（暂缓 ${result.deferred_count} 篇）；选读中已反馈 ${result.selected_labelled_count} / ${result.selected_count} 篇。明确表态的选读中 ${result.overlap_count} / ${result.selected_worth_reading_denominator} 篇被你认为值得读；已反馈且认为值得读的材料中 ${result.missed_selection_count} / ${result.missed_selection_denominator} 篇未入选。“暂缓”不计入值得读比例的分母。`,
+        ),
+      );
+    }
+    get("reading-plan").hidden = false;
+    refreshButtons();
+  }
+  async function loadReading() {
+    if (readingLoading || busy || expired || stopped) return;
+    readingLoading = true;
+    refreshButtons();
+    put("reading-status", "正在读取最近保存的计划…");
+    try {
+      const data = await api<ReadingPlanView | null>("/api/reading-plans/latest");
+      if (expired || stopped) return;
+      if (data === null) {
+        put("reading-status", "尚未生成阅读计划。请填写问题和关键词，再明确点击生成。");
+        return;
+      }
+      renderReading(data);
+      put("reading-status", "已读取最近保存的计划；编辑中的问题和反馈草稿保持原样。");
+    } catch (error) {
+      put("reading-status", `计划暂不可用 · ${explanation(error)}。已有显示仅为上次保存结果。`);
+    } finally {
+      readingLoading = false;
+      refreshButtons();
+    }
+  }
+  async function submitReading(feedback = false) {
+    if (busy || readingLoading || expired || stopped) return;
+    const body = feedback ? feedbackPayload() : readingPayload();
+    busy = true;
+    refreshButtons();
+    const status = feedback ? "reading-feedback-status" : "reading-status";
+    put(status, "正在保存…请等待回执；不要重复点击。");
+    try {
+      const data = await api<ReadingPlanView>(
+        feedback ? "/api/reading-feedback" : "/api/reading-plans",
+        body,
+      );
+      if (expired || stopped) return;
+      validateReadingView(data);
+      if (feedback) {
+        if (data.plan.plan_id !== (body as ReadingFeedbackInput).plan_id)
+          throw new Error("invalid_response");
+        if (feedbackBinding?.view.plan.plan_id === data.plan.plan_id) {
+          feedbackBinding.view = data;
+          renderFeedbackRecords();
+        }
+        if (readingView?.plan.plan_id === data.plan.plan_id) renderReading(data);
+      } else {
+        if (data.plan.input.idempotency_key !== body.idempotency_key)
+          throw new Error("invalid_response");
+        renderReading(data);
+      }
+      put(
+        status,
+        feedback
+          ? "你的反馈已保存。输入文字保留，已保存记录见下方；可以继续修改后再次保存。"
+          : "阅读计划已保存。计划生成未调用模型；未入选材料也可查看与反馈。",
+      );
+    } catch (error) {
+      put(status, `保存失败 · ${explanation(error)}。输入保留；相同内容再次提交会复用保存身份。`);
+    } finally {
+      busy = false;
+      refreshButtons();
+    }
+  }
+
   function refreshButtons() {
     const unavailable = expired || busy;
     const backupRunning = backupTargets.some((target) => backup?.[target].state === "running");
@@ -314,6 +859,18 @@ export function mountConsole(
               (!status.verified || status.completeness !== "complete")),
         );
       }
+    disabled(
+      "reading-submit",
+      unavailable || !ready || readingLoading || !valid(() => readingPayload(false)),
+    );
+    disabled("reading-refresh", unavailable || readingLoading);
+    disabled(
+      "reading-feedback-submit",
+      unavailable || !ready || !valid(() => feedbackPayload(false)),
+    );
+    for (const root of ["reading-selected", "reading-candidates"])
+      for (const button of Array.from(get(root).querySelectorAll<HTMLButtonElement>("button")))
+        button.disabled = unavailable || !ready || readingPreviewLoading;
     disabled("batch-submit", unavailable || !ready || !valid(batchPayload));
     disabled("artifact-submit", unavailable || !artifactPattern.test(value("artifact-id").trim()));
     disabled("judgment-submit", unavailable || !article || !valid(() => judgmentPayload(false)));
@@ -1113,7 +1670,8 @@ export function mountConsole(
       // Do not discard a draft until the replacement has actually loaded and rendered.
       if (switching) {
         for (const key of editorFields) input(key).value = "";
-        pending.clear();
+        pending.delete("judgment");
+        pending.delete("wiki");
         boundArtifact = id;
       }
       article = data;
@@ -1203,6 +1761,15 @@ export function mountConsole(
       }
     });
   }
+  bindForm("reading", () => {
+    void submitReading();
+  });
+  bindForm("reading-feedback", () => {
+    void submitReading(true);
+  });
+  get("reading-refresh").addEventListener("click", () => {
+    if (!(get("reading-refresh") as HTMLButtonElement).disabled) void loadReading();
+  });
   bindForm("batch", () => {
     void mutate("/api/batches", batchPayload(), "批次已接受；等待真实阶段回执。");
   });
@@ -1270,10 +1837,17 @@ export function mountConsole(
     stopped = false;
     if (failures < 5) void poll();
   });
+  input("reading-minutes").value = "90";
   refreshButtons();
   if (!/^[a-f0-9]{64}$/.test(csrf)) sessionExpired();
-  else void poll();
+  else {
+    void poll();
+    void loadReading();
+  }
   return {
+    readingPayload,
+    feedbackPayload,
+    loadReading,
     batchPayload,
     judgmentPayload,
     wikiPayload,
