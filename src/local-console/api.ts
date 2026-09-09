@@ -85,6 +85,12 @@ export function apiFailure(error: unknown): Response {
     return apiJson({ error: { code: error.code } }, 409);
   const code = error instanceof Error ? error.message : "";
   const known: Record<string, number> = {
+    reading_idempotency_conflict: 409,
+    reading_plan_unavailable: 404,
+    reading_binding_mismatch: 409,
+    reading_source_mismatch: 409,
+    reading_source_unavailable: 409,
+    invalid_reading_plan: 400,
     inbox_unavailable: 503,
     ima_source_unavailable: 404,
     ima_source_changed: 409,
@@ -122,6 +128,11 @@ const jobId = "job_[a-f0-9]{64}";
 const artifactId = "art_[a-f0-9]{64}";
 const uuid = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
 const routes = [
+  ["GET", /^\/api\/reading-plans\/latest$/],
+  ["GET", /^\/api\/reading-plans\/(rplan_[a-f0-9]{64})$/],
+  ["GET", new RegExp(`^/api/reading-plans/(rplan_[a-f0-9]{64})/sources/(ver_${uuid})$`)],
+  ["POST", /^\/api\/reading-plans$/],
+  ["POST", /^\/api\/reading-feedback$/],
   ["GET", /^\/api\/inbox$/],
   ["GET", /^\/api\/inbox\/(inb_[a-f0-9]{64})\/source$/],
   ["POST", /^\/api\/inbox\/scan$/],
@@ -186,6 +197,11 @@ export async function handleControlApi(
     if (!control) throw new ApiError(503, "control_unavailable");
     const id = selected[1].exec(url.pathname)?.[1] ?? "";
     if (!write) {
+      if (url.pathname === "/api/reading-plans/latest") return apiJson(control.latestReadingPlan());
+      if (url.pathname.startsWith("/api/reading-plans/")) {
+        const versionId = selected[1].exec(url.pathname)?.[2];
+        return apiJson(versionId ? control.readingSource(id, versionId) : control.readingPlan(id));
+      }
       if (url.pathname === "/api/inbox") return apiJson(control.inbox());
       if (url.pathname.startsWith("/api/inbox/")) return apiJson(await control.inboxSource(id));
       if (url.pathname === "/api/control/status")
@@ -199,6 +215,16 @@ export async function handleControlApi(
       return apiJson(control.revision(id));
     }
     const body = await readBody(request);
+    if (url.pathname === "/api/reading-plans")
+      return apiJson(
+        control.createReadingPlan(body as Parameters<ConsoleControl["createReadingPlan"]>[0]),
+        201,
+      );
+    if (url.pathname === "/api/reading-feedback")
+      return apiJson(
+        control.saveReadingFeedback(body as Parameters<ConsoleControl["saveReadingFeedback"]>[0]),
+        201,
+      );
     if (url.pathname === "/api/inbox/scan") {
       exactKeys(body, []);
       return apiJson(control.scanInbox(body), 202);

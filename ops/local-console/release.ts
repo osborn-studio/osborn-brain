@@ -50,6 +50,8 @@ export const PRODUCT_FILES = [
     "provider",
     "quote-references",
     "reader",
+    "reading-plan",
+    "reading-types",
     "runtime",
     "scoring",
     "server",
@@ -123,6 +125,11 @@ function validateInventory(root: string, id: string, installedDependency: boolea
     installedDependency && inboxFiles.every((file) => !Object.hasOwn(m.files, file));
   const precedingQuotes =
     installedDependency && !Object.hasOwn(m.files, "src/local-console/quote-references.ts");
+  const readingFiles = ["reading-plan", "reading-types"].map(
+    (name) => `src/local-console/${name}.ts`,
+  );
+  const precedingReading =
+    installedDependency && readingFiles.every((file) => !Object.hasOwn(m.files, file));
   const directories: string[] = [];
   if (
     inventory(root, false, directories).join() !==
@@ -136,7 +143,8 @@ function validateInventory(root: string, id: string, installedDependency: boolea
     ...PRODUCT_FILES.filter(
       (file) =>
         (!precedingClosure || !inboxFiles.includes(file)) &&
-        (!precedingQuotes || file !== "src/local-console/quote-references.ts"),
+        (!precedingQuotes || file !== "src/local-console/quote-references.ts") &&
+        (!precedingReading || !readingFiles.includes(file)),
     ),
     ...Object.keys(dependencyPins),
     "curator-release/release.json",

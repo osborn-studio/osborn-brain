@@ -156,18 +156,23 @@ test("installer release includes the complete IMA inbox module closure", async (
     expect(PRODUCT_FILES).toContain(`src/local-console/${name}.ts`);
 });
 
+test("installer release includes the persistent daily reading module closure", async () => {
+  const { PRODUCT_FILES } = await import("../../ops/local-console/release.ts");
+  for (const name of ["reading-plan", "reading-types"])
+    expect(PRODUCT_FILES).toContain(`src/local-console/${name}.ts`);
+});
+
 async function precedingRelease(
   f: ReturnType<typeof fixture>,
   release: Awaited<ReturnType<typeof build>>,
+  removedModules = ["ima-source", "ima-inbox", "inbox-types"],
 ) {
   const { inventory, sha } = await import("../../ops/local-console/files.ts");
   const legacy = `${f.root}/legacy`;
   const manifest = JSON.parse(readFileSync(`${release.root}/release-manifest.json`, "utf8")) as {
     files: Record<string, string>;
   };
-  const removed = ["ima-source", "ima-inbox", "inbox-types"].map(
-    (name) => `src/local-console/${name}.ts`,
-  );
+  const removed = removedModules.map((name) => `src/local-console/${name}.ts`);
   for (const key of inventory(release.root)) {
     if (removed.includes(key) || key === "release-manifest.json") continue;
     mkdirSync(path.dirname(`${legacy}/${key}`), { recursive: true, mode: 0o700 });
@@ -182,6 +187,19 @@ async function precedingRelease(
   renameFrozenDirectory(legacy, installedLegacy);
   return { root: installedLegacy, id };
 }
+
+test("pre-reading dependency closure remains valid but incomplete reading closures cannot activate", async () => {
+  const f = fixture();
+  const release = await build(f);
+  const { validateInstalledDependencyRelease } = await import("../../ops/local-console/release.ts");
+  const previous = await precedingRelease(f, release, ["reading-plan", "reading-types"]);
+  expect(validateInstalledDependencyRelease(previous.root, previous.id).id).toBe(previous.id);
+  expect(() => validateRelease(previous.root, previous.id)).toThrow("release_inventory_mismatch");
+  const partial = await precedingRelease(f, release, ["reading-plan"]);
+  expect(() => validateInstalledDependencyRelease(partial.root, partial.id)).toThrow(
+    "release_inventory_mismatch",
+  );
+});
 
 test("a complete pre-inbox release can remain a frozen Curator dependency but cannot be activated", async () => {
   const f = fixture();

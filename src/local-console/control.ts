@@ -4,6 +4,8 @@ import type { ImaInbox } from "./ima-inbox.ts";
 import type { InboxView } from "./inbox-types.ts";
 import type { ArticlePipeline, PipelineInput } from "./pipeline.ts";
 import type { ArticleReader } from "./reader.ts";
+import { ReadingPlanner } from "./reading-plan.ts";
+import type { ReadingFeedbackInput, ReadingPlanInput } from "./reading-types.ts";
 import {
   boundedText,
   controlId,
@@ -35,6 +37,7 @@ interface Work {
 /** One process-owned sequential queue. No HTTP request/signal owns the worker lifetime. */
 export class ConsoleControl {
   readonly #options: ControlOptions;
+  readonly #reading: ReadingPlanner;
   readonly #queue: Work[] = [];
   #working: Promise<void> | null = null;
   #current: Work | null = null;
@@ -42,6 +45,25 @@ export class ConsoleControl {
   #lastError: "dependency_unavailable" | null = null;
   constructor(options: ControlOptions) {
     this.#options = { ...options };
+    this.#reading = new ReadingPlanner(options.store);
+  }
+
+  latestReadingPlan() {
+    return this.#reading.latest();
+  }
+  readingPlan(id: string) {
+    return this.#reading.view(id);
+  }
+  readingSource(planId: string, versionId: string) {
+    return this.#reading.source(planId, versionId);
+  }
+  createReadingPlan(input: ReadingPlanInput) {
+    if (this.#draining) throw new Error("control_busy");
+    return this.#reading.create(input);
+  }
+  saveReadingFeedback(input: ReadingFeedbackInput) {
+    if (this.#draining) throw new Error("control_busy");
+    return this.#reading.feedback(input);
   }
 
   #pipeline(input: PipelineInput): ArticlePipeline {

@@ -13,6 +13,7 @@ import {
 import { type CanonicalId, parseCanonicalId } from "../domain/canonical-identity.ts";
 import {
   type CoreEventType,
+  type EventActor,
   type JsonObject,
   type LedgerEvent,
   parseEventId,
@@ -20,6 +21,12 @@ import {
 } from "../domain/event-ledger.ts";
 import { imaSourceKey, parseImaMarkdown } from "./ima-source.ts";
 import type { InboxItem, InboxRecord, InboxScanStatus } from "./inbox-types.ts";
+import type {
+  ReadingFeedback,
+  ReadingFeedbackInput,
+  ReadingPlan,
+  ReadingPlanInput,
+} from "./reading-types.ts";
 
 /** Domain bodies are plain text, never rendered as HTML or inferred from model output. */
 export interface OwnerJudgmentInput {
@@ -493,6 +500,150 @@ export class LocalConsoleStore {
           processing_error,
         };
       });
+  }
+
+  /** Local reading records live in the existing append-only ledger and v4 backups. */
+  readingPlanReplay(input: ReadingPlanInput): ReadingPlan | null {
+    return this.#readingReplay<ReadingPlan>("plan", input);
+  }
+
+  saveReadingPlan(input: ReadingPlanInput, plan: ReadingPlan): ReadingPlan {
+    return this.#db
+      .transaction(() => {
+        const replay = this.readingPlanReplay(input);
+        if (replay) return replay;
+        if (
+          plan.author !== "system" ||
+          stableConfig(plan.input) !== stableConfig(input) ||
+          !/^rplan_[a-f0-9]{64}$/.test(plan.plan_id) ||
+          Buffer.byteLength(JSON.stringify(plan)) >= 1024 * 1024
+        )
+          throw new Error("invalid_reading_plan");
+        this.#event(
+          "decision.accepted",
+          "local_reading",
+          plan.plan_id,
+          {
+            decision: "reading_plan_created",
+            input: input as unknown as JsonObject,
+            record: plan as unknown as JsonObject,
+          },
+          { idempotencyKey: `local-reading:plan:${input.idempotency_key}` },
+        );
+        return structuredClone(plan);
+      })
+      .immediate();
+  }
+
+  readReadingPlan(planId?: string): ReadingPlan | null {
+    if (planId !== undefined && !/^rplan_[a-f0-9]{64}$/.test(planId))
+      throw new Error("invalid_read_id");
+    const row = this.#budgetRows<{ event_json: string }>(
+      "SELECT event_json FROM events WHERE json_extract(event_json,'$.aggregate_type')='local_reading' AND json_extract(event_json,'$.payload.decision')='reading_plan_created' AND (?1 IS NULL OR json_extract(event_json,'$.aggregate_id')=?1) ORDER BY offset DESC LIMIT 1",
+      [planId ?? null],
+    )[0];
+    return row ? (JSON.parse(row.event_json).payload.record as ReadingPlan) : null;
+  }
+
+  saveReadingFeedback(input: ReadingFeedbackInput): ReadingFeedback {
+    return this.#db
+      .transaction(() => {
+        const replay = this.#readingReplay<ReadingFeedback>("feedback", input);
+        if (replay) return replay;
+        const plan = this.readReadingPlan(input.plan_id);
+        if (!plan?.items.some((item) => item.version_id === input.version_id))
+          throw new Error("reading_binding_mismatch");
+        const record: ReadingFeedback = {
+          ...structuredClone(input),
+          feedback_id: `rfb_${hashBytes(stableConfig(input))}`,
+          author: "owner",
+          created_at: this.#now(),
+        };
+        this.#event(
+          "decision.accepted",
+          "local_reading",
+          input.plan_id,
+          {
+            decision: "reading_feedback_saved",
+            input: input as unknown as JsonObject,
+            record: record as unknown as JsonObject,
+          },
+          {
+            idempotencyKey: `local-reading:feedback:${input.idempotency_key}`,
+            actor: { actor_type: "user", actor_id: "owner" },
+          },
+        );
+        return record;
+      })
+      .immediate();
+  }
+
+  /** Latest owner record per stage/version, bounded in SQL without replaying all events in JS. */
+  readingFeedback(planId: string): ReadingFeedback[] {
+    if (!/^rplan_[a-f0-9]{64}$/.test(planId)) throw new Error("invalid_read_id");
+    return this.#budgetRows<{ event_json: string }>(
+      `SELECT event_json FROM (SELECT event_json,offset,ROW_NUMBER() OVER (
+        PARTITION BY json_extract(event_json,'$.payload.record.version_id'),json_extract(event_json,'$.payload.record.stage') ORDER BY offset DESC) AS n
+        FROM events WHERE json_extract(event_json,'$.aggregate_type')='local_reading' AND json_extract(event_json,'$.aggregate_id')=?
+        AND json_extract(event_json,'$.payload.decision')='reading_feedback_saved') WHERE n=1 ORDER BY offset LIMIT 200`,
+      [planId],
+    ).map((row) => JSON.parse(row.event_json).payload.record as ReadingFeedback);
+  }
+
+  #readingReplay<T>(kind: "plan" | "feedback", input: { idempotency_key: string }): T | null {
+    controlId(input.idempotency_key);
+    const row = this.#budgetRows<{ event_json: string }>(
+      "SELECT event_json FROM events WHERE idempotency_key=? LIMIT 1",
+      [`local-reading:${kind}:${input.idempotency_key}`],
+    )[0];
+    if (!row) return null;
+    const payload = JSON.parse(row.event_json).payload;
+    if (stableConfig(payload.input) !== stableConfig(input))
+      throw new Error("reading_idempotency_conflict");
+    return payload.record as T;
+  }
+
+  readingSnapshotMetadata(versionId: string): Pick<SourceSnapshot, "byte_length" | "raw_sha256"> {
+    checkReadId(versionId, "version");
+    const version = this.#version(versionId);
+    const snapshot = JSON.parse(version.snapshot_json) as SourceSnapshot;
+    return { byte_length: snapshot.byte_length, raw_sha256: snapshot.raw_sha256 };
+  }
+
+  /** Read-only bounded-plan access: corruption does not trigger a scan of unrelated sources. */
+  readingSnapshot(versionId: string): { snapshot: SourceSnapshot; bytes: Buffer } {
+    checkReadId(versionId, "version");
+    const version = this.#version(versionId);
+    if (version.availability !== "available") throw new Error("reading_source_unavailable");
+    const snapshot = JSON.parse(version.snapshot_json) as SourceSnapshot;
+    if (snapshot.byte_length > 2 * 1024 * 1024) throw new Error("reading_source_too_large");
+    try {
+      return { snapshot, bytes: verifySnapshot(this.#snapshots, snapshot) };
+    } catch {
+      throw new Error("reading_source_unavailable");
+    }
+  }
+
+  /** Successful semantic evidence only; the planner separately verifies the frozen source once. */
+  readingSemantic(versionId: string): { job: Job; input: JsonObject; output: unknown } | null {
+    checkReadId(versionId, "version");
+    const job = this.#budgetRows<Job>(
+      "SELECT * FROM jobs WHERE version_id=? AND stage='semantic_score' AND state='succeeded' ORDER BY rowid DESC LIMIT 1",
+      [versionId],
+    )[0];
+    if (!job) return null;
+    const result = this.#result(job.job_id);
+    if (
+      !result ||
+      Buffer.byteLength(result.output) > 2 * 1024 * 1024 ||
+      hashBytes(result.output) !== result.output_hash
+    )
+      throw new Error("invalid_semantic_result");
+    return {
+      job,
+      input: this.processingInput(job.job_id),
+      output: JSON.parse(result.output) as unknown,
+    };
   }
 
   inboxScanStatus(): InboxScanStatus | null {
@@ -1331,9 +1482,9 @@ export class LocalConsoleStore {
     return "settled";
   }
 
-  #budgetRows<T>(sql: string, params: (string | number)[]): T[] {
+  #budgetRows<T>(sql: string, params: (string | number | null)[]): T[] {
     // Finalize explicitly: Bun's bounded query cache does not own overflow statements.
-    const statement = this.#db.prepare<T, (string | number)[]>(sql);
+    const statement = this.#db.prepare<T, (string | number | null)[]>(sql);
     try {
       return statement.all(...params);
     } finally {
@@ -1847,7 +1998,13 @@ export class LocalConsoleStore {
   #decision(aggregate: string, id: string, decision: string, payload: JsonObject): void {
     this.#event("decision.accepted", aggregate, id, { decision, ...payload });
   }
-  #event(type: CoreEventType, aggregate: string, id: string, payload: JsonObject): void {
+  #event(
+    type: CoreEventType,
+    aggregate: string,
+    id: string,
+    payload: JsonObject,
+    options: { idempotencyKey?: string; actor?: EventActor } = {},
+  ): void {
     const offset =
       (this.#db.query<{ n: number }, []>("SELECT COALESCE(MAX(offset), 0) AS n FROM events").get()
         ?.n ?? 0) + 1;
@@ -1860,8 +2017,8 @@ export class LocalConsoleStore {
       aggregate_id: id,
       occurred_at: new Date(this.#now()).toISOString(),
       recorded_at: new Date(this.#now()).toISOString(),
-      actor: { actor_type: "system", actor_id: "local-console-store" },
-      idempotency_key: `local:${crypto.randomUUID()}`,
+      actor: options.actor ?? { actor_type: "system", actor_id: "local-console-store" },
+      idempotency_key: options.idempotencyKey ?? `local:${crypto.randomUUID()}`,
       causation_event_id: null,
       correlation_id: `cor_${this.#workerId}`,
       payload,
