@@ -16,7 +16,7 @@ import {
 import { analyzeArticle, validateSemanticScore } from "./scoring.ts";
 import { boundedText, controlId, exactKeys, type LocalConsoleStore } from "./store.ts";
 
-export const READING_POLICY_VERSION = "local-reading-v1";
+export const READING_POLICY_VERSION = "local-reading-v2";
 const SOURCE_LIMIT = 2 * 1024 * 1024;
 const TOTAL_LIMIT = 64 * 1024 * 1024;
 const FORMULA =
@@ -101,7 +101,7 @@ export class ReadingPlanner {
           candidate.disposition === "deferred"
             ? "同一问题的已有语义评价建议暂缓；保留材料供你判断。"
             : relevant
-              ? `命中关键词：${matchBasis.join("、") || "无"}；${candidate.semantic.conclusion === "read" ? "同一问题的已有语义评价建议阅读。" : "尚无适用的模型评价。"}`
+              ? `命中关键词：${matchBasis.join("、") || "无"}；${candidate.semantic.conclusion === "read" ? "已有同问题模型建议阅读，优先于仅关键词匹配。" : candidate.semantic.state === "applicable" ? "已有模型评价未建议直接阅读。" : "尚无适用的模型评价。"}`
               : "未命中本次关键词，也没有同一问题的阅读建议；未加入今日队列。";
       } catch (error) {
         const code = error instanceof Error ? error.message : "";
@@ -117,8 +117,9 @@ export class ReadingPlanner {
     }
     items.sort(
       (a, b) =>
+        Number(b.semantic.state === "applicable" && b.semantic.conclusion === "read") -
+          Number(a.semantic.state === "applicable" && a.semantic.conclusion === "read") ||
         b.relevance_score - a.relevance_score ||
-        Number(b.semantic.conclusion === "read") - Number(a.semantic.conclusion === "read") ||
         (a.version_id ?? a.entry_id).localeCompare(b.version_id ?? b.entry_id, "en"),
     );
     let selectedMinutes = 0;
@@ -158,7 +159,7 @@ export class ReadingPlanner {
       selected_minutes: selectedMinutes,
       selected_count: selectedCount,
       limitations: [
-        "这是本地关键词初筛；没有调用新模型，也未搜索互联网或验证文章事实。",
+        "同一问题的有效模型阅读建议优先，其余按本次关键词初筛；没有调用新模型，也未搜索互联网或验证文章事实。",
         "八维规则分只是所选领域的诊断特征，不决定可信度、入选资格或删除。",
         "已有模型评价只有版本和问题相同时适用；证据可信度、交叉佐证和新颖性缺失时保持未知。",
         "每次只检查最近100条收件中的不同版本，最多读取64MiB正文来源；未取得全文时阅读时长是下限。",

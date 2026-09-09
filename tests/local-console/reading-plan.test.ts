@@ -287,6 +287,30 @@ test("semantic conclusion only applies to its exact version and question; defer 
   expect(f.planner.source(matching.plan.plan_id, first.version_id).source_text).toBe(first.body);
 });
 
+test("applicable semantic reading intent outranks broad keyword matches without changing prior plans", async () => {
+  const f = fixture();
+  const specific = await f.add("specific", "这是一份具体的来源记录。".repeat(160));
+  const broad = await f.add("broad", "工程资料。".repeat(5200), "工程资料");
+  const before = f.planner.create(input("before-semantic"));
+  expect(before.plan.items.find((item) => item.version_id === broad.version_id)?.selected).toBe(
+    true,
+  );
+  expect(before.plan.items.find((item) => item.version_id === specific.version_id)?.selected).toBe(
+    false,
+  );
+  seedSemantic(f, specific.version_id, input().question, "read");
+  const after = f.planner.create(input("after-semantic"));
+  expect(after.plan.items[0]?.version_id).toBe(specific.version_id);
+  expect(after.plan.items[0]?.selected).toBe(true);
+  expect(after.plan.items.find((item) => item.version_id === broad.version_id)?.selected).toBe(
+    false,
+  );
+  expect(after.plan.selected_minutes).toBeLessThanOrEqual(60);
+  expect(f.planner.create(input("before-semantic"))).toEqual(before);
+  const mismatch = f.planner.create(input("different-question", { question: "另一个问题" }));
+  expect(mismatch.plan.items[0]?.version_id).toBe(broad.version_id);
+});
+
 test("corrupt source is visible but ineligible; replay remains immutable and preview fails without scanning other sources", async () => {
   const f = fixture();
   const article = await f.add("corrupt", "工程依据。".repeat(100));
@@ -428,4 +452,43 @@ test("saved plans and stage-separated feedback survive reopening a consistent v4
     db.run("DELETE FROM events WHERE idempotency_key=?", ["local-reading:plan:plan1"]),
   ).toThrow("append-only");
   db.close();
+});
+
+test("semantic priority preserves the time cap, admits shorter candidates and never promotes defer", async () => {
+  const f = fixture();
+  const long = await f.add("priority-too-long", "长文资料。".repeat(7000));
+  const shortRead = await f.add("priority-short-read", "具体来源记录。".repeat(100));
+  const shortKeyword = await f.add("priority-short-keyword", "工程记录。".repeat(100));
+  const deferred = await f.add("priority-deferred", "工程 AI 投资。".repeat(100), "工程 AI 投资");
+  const request = input("semantic-priority-budget", { keywords: ["工程", "AI", "投资"] });
+  seedSemantic(f, long.version_id, request.question, "read");
+  seedSemantic(f, shortRead.version_id, request.question, "read");
+  seedSemantic(f, deferred.version_id, request.question, "defer");
+
+  const view = f.planner.create(request);
+  const candidate = (versionId: string) => {
+    const item = view.plan.items.find((item) => item.version_id === versionId);
+    if (!item) throw new Error("missing_synthetic_reading_candidate");
+    return item;
+  };
+  const longItem = candidate(long.version_id);
+  const shortReadItem = candidate(shortRead.version_id);
+  const shortKeywordItem = candidate(shortKeyword.version_id);
+  const deferredItem = candidate(deferred.version_id);
+
+  expect(longItem.semantic).toMatchObject({ state: "applicable", conclusion: "read" });
+  expect(longItem.estimated_minutes).toBeGreaterThan(request.minutes);
+  expect(longItem).toMatchObject({ selected: false, disposition: "too_long" });
+  expect(shortReadItem).toMatchObject({ selected: true, disposition: "selected" });
+  expect(shortKeywordItem).toMatchObject({ selected: true, disposition: "selected" });
+  expect(deferredItem.semantic).toMatchObject({ state: "applicable", conclusion: "defer" });
+  expect(deferredItem).toMatchObject({ selected: false, disposition: "deferred" });
+  expect(deferredItem.relevance_score).toBeGreaterThan(shortReadItem.relevance_score);
+  expect(deferredItem.rank).toBeGreaterThan(shortReadItem.rank as number);
+  expect(deferredItem.rank).toBeGreaterThan(longItem.rank as number);
+  expect(view.plan.selected_count).toBe(2);
+  expect(view.plan.selected_minutes).toBe(
+    (shortReadItem.estimated_minutes as number) + (shortKeywordItem.estimated_minutes as number),
+  );
+  expect(view.plan.selected_minutes).toBeLessThanOrEqual(request.minutes);
 });
