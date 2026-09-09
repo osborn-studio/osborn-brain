@@ -156,9 +156,14 @@ blockquote { margin: .5rem 0; border-left: 2px solid var(--line); padding-left: 
 dl { margin: .5rem 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: .25rem .75rem; }
 dt { color: var(--muted); font-size: .875rem; } dd { margin: 0 0 .5rem; white-space: pre-wrap; }
 ul, ol { padding-left: 1.25rem; }
-.job-list, .inbox-list { list-style: none; padding: 0; }
-.inbox { background: var(--paper); padding: 1rem; border-top: 3px solid var(--accent); }
+.job-list, .inbox-list, .reading-list { list-style: none; padding: 0; }
+.daily-reading, .inbox { background: var(--paper); padding: 1rem; border-top: 3px solid var(--accent); }
 .inbox-list { max-height: 34rem; overflow-y: auto; padding-right: .5rem; }
+.reading-list > li { border-top: 1px solid var(--line); padding: .75rem 0; }
+.reading-list h3 { margin: 0 0 .25rem; }
+.reading-list .actions { margin: .75rem 0; }
+.reading-options { display: grid; grid-template-columns: 1fr; gap: 0 1rem; }
+@media (min-width: 48rem) { .reading-options { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .inbox-list > li { border-top: 1px solid var(--line); padding: .75rem 0; }
 .inbox-list h3 { margin: 0 0 .25rem; font-size: 1.0625rem; }
 .inbox-list label { display: flex; align-items: flex-start; gap: .5rem; margin: 0; }
@@ -195,6 +200,37 @@ footer { border-top: 1px solid var(--line); color: var(--muted); font-size: .875
 <noscript><p>需要启用 JavaScript 才能读取任务和保存判断。未启用时不会发送操作。</p></noscript>
 </header>
 <main id="work" tabindex="-1">
+<section class="daily-reading" aria-labelledby="reading-heading">
+<h2 id="reading-heading">今天读什么</h2>
+<p>围绕一个实际问题，安排 60–120 分钟的阅读。计划从最近收件中选文，保留未入选材料供你复核。</p>
+<p class="meta">关键词与适用的已有模型建议用于初筛；规则分单独展示。计划保存后保持不变，生成计划不调用模型；选文准确率尚未校准。</p>
+<form id="reading-form" aria-labelledby="reading-heading">
+<label for="reading-question">今天想解决什么问题？</label><textarea id="reading-question" required maxlength="4096"></textarea>
+<label for="reading-keywords">重点关键词（最多 12 个，用逗号分隔）</label><input id="reading-keywords" required maxlength="1200" aria-describedby="reading-keywords-help">
+<p id="reading-keywords-help" class="meta">每个词最多 64 字。请明确写出你关注的词，例如“知识库，自动采集，检索”。系统只匹配你填写的关键词。</p>
+<div class="reading-options"><div><label for="reading-domain">阅读领域</label><select id="reading-domain" required><option value="">请选择</option><option value="finance">财经与投资</option><option value="biopharma">生物医药</option><option value="technology">科技与工程</option><option value="socio-political">社会与政治</option><option value="linguistics">语言与表达</option><option value="mindset">思维与成长</option></select></div><div><label for="reading-minutes">本次阅读时间</label><select id="reading-minutes" required><option value="60">60 分钟</option><option value="90" selected>90 分钟</option><option value="120">120 分钟</option></select></div></div>
+<div class="actions"><button id="reading-submit" type="submit" disabled>生成阅读计划</button><button id="reading-refresh" type="button">读取最近计划</button></div>
+</form>
+<p id="reading-status" role="status" aria-live="polite">正在读取最近保存的计划…</p>
+<div id="reading-plan" hidden><div id="reading-summary" class="notice"></div>
+<h3>本次选读</h3><ol id="reading-selected" class="reading-list" aria-label="本次选读"></ol>
+<details id="reading-other"><summary id="reading-other-summary">未入选材料</summary><ul id="reading-candidates" class="reading-list" aria-label="未入选材料"></ul></details>
+<div id="reading-evaluation" class="notice caution" aria-label="选文反馈统计"></div>
+</div>
+<p id="reading-preview-status" role="status" aria-live="polite"></p><article id="reading-preview" aria-label="计划原文预览" hidden></article>
+<section id="reading-feedback" aria-labelledby="reading-feedback-heading" hidden>
+<h3 id="reading-feedback-heading" tabindex="-1">我的选文反馈</h3>
+<p id="reading-feedback-binding" class="meta"></p>
+<form id="reading-feedback-form" aria-labelledby="reading-feedback-heading">
+<label for="reading-feedback-phase">反馈阶段</label><select id="reading-feedback-phase" required><option value="">请选择</option><option value="before_reading">阅读前：对选文的预期</option><option value="after_reading">阅读后：实际阅读感受</option></select>
+<label for="reading-feedback-decision">这篇文章对你是否值得读？</label><select id="reading-feedback-decision" required><option value="">请选择</option><option value="worth_reading">值得读</option><option value="defer">暂缓</option><option value="not_relevant">与当前问题无关</option></select>
+<label for="reading-feedback-reason">你的实际理由</label><textarea id="reading-feedback-reason" required maxlength="1024"></textarea>
+<p class="meta">请填写自己的判断。打开文章、停留时间或 AI 建议不会自动成为你的反馈。</p>
+<button id="reading-feedback-submit" type="submit" disabled>保存选文反馈</button>
+</form>
+<p id="reading-feedback-status" role="status" aria-live="polite"></p><div id="reading-feedback-records" aria-label="已保存的选文反馈"></div>
+</section>
+</section>
 <section class="inbox" aria-labelledby="inbox-heading">
 <h2 id="inbox-heading">IMA 收件箱</h2>
 <p class="meta">新材料从已配置的 IMA 同步目录自动收件。先预览原文，再选择最多 5 篇进行评分与提炼；收件和预览本身不调用模型。</p>
