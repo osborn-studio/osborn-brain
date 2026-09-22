@@ -1,7 +1,15 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.5.4/schema.json",
   "files": {
-    "includes": ["**", "!!runtime", "!!.runtime", "!!vendor"]
+    "includes": [
+      "**",
+      "!!runtime",
+      "!!.runtime",
+      "!!vendor",
+      "!!config/pa-bridge/contracts.schema.json",
+      "!!tests/fixtures/pa-bridge/s1",
+      "!!docs/handoffs/pa-brain-s2/golden"
+    ]
   },
   "formatter": {
     "indentStyle": "space",

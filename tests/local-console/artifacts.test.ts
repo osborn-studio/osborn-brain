@@ -1,5 +1,7 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import {
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -11,13 +13,68 @@ import {
 import path from "node:path";
 import { hashBytes, snapshotLocalSource } from "../../src/capture/local-source.ts";
 import { ArtifactStore, buildArtifact } from "../../src/local-console/artifacts.ts";
-import { stableJson } from "../../src/local-console/curation.ts";
+import { readSafe, safePath, stableJson } from "../../src/local-console/curation.ts";
 import { buildQuoteCatalog } from "../../src/local-console/quote-references.ts";
 
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
+
+test("publication hard-link aliases preserve strict path and symlink checks", () => {
+  const root = mkdtempSync("/private/tmp/brain-artifact-path-");
+  roots.push(root);
+  const staged = path.join(root, ".pending.json");
+  const published = path.join(root, "artifact.json");
+  writeFileSync(staged, "synthetic hard-link payload", { mode: 0o600 });
+  linkSync(staged, published);
+  const otherDirectory = path.join(root, "other");
+  mkdirSync(otherDirectory, { mode: 0o700 });
+  const crossDirectory = path.join(otherDirectory, "artifact.json");
+  linkSync(staged, crossDirectory);
+  const otherFile = path.join(root, "different.json");
+  writeFileSync(otherFile, "different inode");
+  const symbolic = path.join(root, "symbolic.json");
+  symlinkSync(staged, symbolic);
+  const symbolicParent = path.join(root, "symbolic-parent");
+  symlinkSync(otherDirectory, symbolicParent);
+
+  // Deterministically exercise the observed macOS/Bun alternate hard-link
+  // result. All inode, directory-entry and symlink checks use the real FS.
+  const nativeRealpath = fs.realpathSync;
+  const resolutions = new Map<string, string>([[published, staged]]);
+  const resolver = spyOn(fs, "realpathSync").mockImplementation(
+    ((file: Parameters<typeof fs.realpathSync>[0]) =>
+      resolutions.get(String(file)) ?? nativeRealpath(file)) as typeof fs.realpathSync,
+  );
+  try {
+    expect(() => safePath(published)).not.toThrow();
+    expect(readSafe(published).toString()).toBe("synthetic hard-link payload");
+    expect(() => safePath(symbolic)).toThrow("unsafe_symlink");
+    expect(() => safePath(path.join(symbolicParent, "artifact.json"))).toThrow("unsafe_symlink");
+
+    resolutions.set(published, crossDirectory);
+    expect(() => safePath(published)).toThrow("unsafe_path");
+    resolutions.set(published, otherFile);
+    expect(() => safePath(published)).toThrow("unsafe_path");
+    resolutions.set(published, symbolic);
+    expect(() => safePath(published)).toThrow("unsafe_path");
+
+    resolutions.set(published, staged);
+    resolutions.set(root, otherDirectory);
+    expect(() => safePath(published)).toThrow("unsafe_path");
+    resolutions.delete(root);
+
+    const caseAlias = path.join(root, "ARTIFACT.json");
+    resolutions.set(caseAlias, staged);
+    expect(() => safePath(caseAlias)).toThrow();
+    resolutions.set(otherFile, staged);
+    expect(() => safePath(otherFile)).toThrow("unsafe_path");
+  } finally {
+    resolver.mockRestore();
+  }
+});
+
 async function fixture() {
   const root = mkdtempSync("/private/tmp/brain-artifact-");
   roots.push(root);

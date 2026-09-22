@@ -1,0 +1,1 @@
+{"corrupt":{"error":"hash_mismatch"},"denied":{"error":"policy_blocked"},"scope":{"error":"scope_denied"},"unsupported":{"error":"unsupported_version"},"withdrawn":{"error":"source_withdrawn"}}

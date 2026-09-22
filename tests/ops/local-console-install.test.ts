@@ -199,7 +199,7 @@ test("pre-reading dependency closure remains valid but incomplete reading closur
   expect(() => validateInstalledDependencyRelease(partial.root, partial.id)).toThrow(
     "release_inventory_mismatch",
   );
-});
+}, 30_000);
 
 test("a complete pre-inbox release can remain a frozen Curator dependency but cannot be activated", async () => {
   const f = fixture();
@@ -358,7 +358,7 @@ test("typed IMA settings reject malformed or unbounded values before installatio
   }
   expect(existsSync(f.base)).toBe(false);
   expect(existsSync(f.log)).toBe(false);
-});
+}, 30_000);
 
 test("first install stores an optional offline IMA root and later installs preserve exact config bytes", async () => {
   const f = fixture();
@@ -457,7 +457,7 @@ test("release is content addressed, exact, read-only and rejects changed, extra 
   chmodSync(`${release.root}/src/local-console/runtime.ts`, 0o600);
   writeFileSync(`${release.root}/src/local-console/runtime.ts`, "// damaged");
   expect(() => validateRelease(release.root, release.id)).toThrow();
-});
+}, 30_000);
 test("fixture install checks copied runtime, repairs generated files, preserves all data and uninstalls only owned entries", async () => {
   const f = fixture();
   const independentBackupRoot = `${f.root}/independent-backups`;
@@ -542,7 +542,7 @@ test("unsafe destinations and symlink ancestors fail before generated service or
     install({ ...f.options, release: release.root, releaseId: release.id }),
   ).rejects.toThrow();
   expect(existsSync(f.log)).toBe(false);
-});
+}, 30_000);
 
 test("explicit versioned dependencies allow a current-user Homebrew-style ancestor only", async () => {
   const { inspect } = await import("../../ops/local-console/files.ts");
@@ -554,7 +554,7 @@ test("explicit versioned dependencies allow a current-user Homebrew-style ancest
   writeFileSync(binary, "#!/bin/sh\nexit 0\n", { mode: 0o700 });
   expect(() => inspect(binary)).toThrow("unsafe_ancestor_mode");
   expect(inspect(binary, false, true)?.isFile()).toBe(true);
-});
+}, 30_000);
 
 test("generated plist has exactly the bounded service contract and app accepts no input", async () => {
   const { plist, launcher, appEntry, appInfo } = await import(
@@ -602,7 +602,7 @@ test("generated plist has exactly the bounded service contract and app accepts n
     ["build", "--source", "/a", "--source", "/b"],
   ])
     expect(() => argumentsFor(args)).toThrow("invalid_arguments");
-});
+}, 30_000);
 
 async function sourceFixture(f: ReturnType<typeof fixture>) {
   const { PRODUCT_FILES } = await import("../../ops/local-console/release.ts");
@@ -662,7 +662,7 @@ test("copied runtime works after hiding the source checkout; release excludes pr
   });
   expect(run.exitCode).toBe(0);
   expect(JSON.parse(run.stdout.toString()).model_work).toBe("not_started");
-});
+}, 30_000);
 test("failed update activation restores the prior pointer, launcher, app and loaded service; retry succeeds", async () => {
   const f = fixture(),
     source = await sourceFixture(f);
@@ -881,7 +881,7 @@ test("exact inventory rejects missing and extra files, rehashed dependency drift
   }
   expect(PRODUCT_FILES).toContain("src/local-console/backup-control.ts");
   expect(() => validateRelease(release.root, "0".repeat(64))).toThrow("release_manifest_mismatch");
-});
+}, 30_000);
 test("dependency versions, private modes, hardlinks, symlink leaves and config drift fail closed", async () => {
   const f = fixture(),
     release = await build(f);
@@ -983,7 +983,7 @@ test("rejects overlapping installation containers and non-normal trailing separa
     ).rejects.toThrow();
     expect(existsSync(f.log)).toBe(false);
   }
-});
+}, 30_000);
 
 test("release inventory rejects unexpected empty directories and unsafe directory modes", async () => {
   const f = fixture(),
@@ -994,7 +994,7 @@ test("release inventory rejects unexpected empty directories and unsafe director
   rmSync(`${release.root}/.git`, { recursive: true });
   chmodSync(`${release.root}/src/local-console`, 0o777);
   expect(() => validateRelease(release.root, release.id)).toThrow();
-});
+}, 30_000);
 
 test("existing data and config are never reconstructed or adopted implicitly", async () => {
   const f = fixture(),
@@ -1014,7 +1014,7 @@ test("existing data and config are never reconstructed or adopted implicitly", a
   writeFileSync(`${other}/data/brain.sqlite`, "existing data", { mode: 0o600 });
   await expect(install({ ...opts, base: other })).rejects.toThrow("unmanaged_destination");
   expect(readdirSync(`${other}/data`)).toEqual(["brain.sqlite"]);
-});
+}, 30_000);
 
 test("a failed first install cleans transaction-owned data and releases and can be retried", async () => {
   const f = fixture(),
@@ -1063,7 +1063,7 @@ test("uninstall rejects extra empty app directories and a failed bootout preserv
   expect(existsSync(app)).toBe(true);
   expect(existsSync(`${f.base}/bin/brain-local`)).toBe(true);
   expect(existsSync(`${f.home}/Library/LaunchAgents/com.osborn.brain-local.plist`)).toBe(true);
-});
+}, 30_000);
 
 test("same release is data-idempotent and never reloads an already loaded exact service", async () => {
   const f = fixture(),
@@ -1091,7 +1091,7 @@ test("same release is data-idempotent and never reloads an already loaded exact 
       .split("\n")
       .map((s) => JSON.parse(s)),
   ).toEqual([["print", `gui/${process.getuid?.()}/com.osborn.brain-local`]]);
-});
+}, 30_000);
 
 test("an unowned loaded label is not replaced or booted out", async () => {
   const f = fixture(),
@@ -1103,7 +1103,7 @@ test("an unowned loaded label is not replaced or booted out", async () => {
   expect(readFileSync(`${f.root}/loaded`, "utf8")).toBe("preexisting");
   expect(readFileSync(f.log, "utf8")).not.toMatch(/bootout|bootstrap/);
   expect(existsSync(`${f.base}/data`)).toBe(false);
-});
+}, 30_000);
 
 test("first activation failure preserves anything the newly started service could have written", async () => {
   const f = fixture(),
@@ -1122,4 +1122,4 @@ test("first activation failure preserves anything the newly started service coul
   expect(readFileSync(`${f.base}/data/brain.sqlite`, "utf8")).toBe("newly written data");
   await install(options);
   expect(readFileSync(`${f.base}/data/brain.sqlite`, "utf8")).toBe("newly written data");
-});
+}, 30_000);

@@ -1,2 +1,6 @@
 000_System/Dashboard.md:generic-api-key:87
 src/security/security-canary.ts:generic-api-key:104
+# Frozen synthetic S2 golden: request_key SHA-256 and generated idempotency UUIDs.
+# Exact bytes are pinned by tests/pa-bridge/handoff.test.ts and golden/FREEZE.json.
+docs/handoffs/pa-brain-s2/golden/shadow-runs.json:generic-api-key:1
+docs/handoffs/pa-brain-s2/golden/feedback-golden.json:generic-api-key:1

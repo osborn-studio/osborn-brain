@@ -201,6 +201,10 @@ export class ConsoleControl {
     if (!Array.isArray(input.claim_references) || input.claim_references.length > 100)
       throw new Error("invalid_input");
     for (const ref of input.claim_references) {
+      if ("kind" in ref) {
+        this.#options.store.validateSourceSpan(ref);
+        continue;
+      }
       exactKeys(ref, ["version_id", "artifact_id", "claim_index"]);
       const view = this.artifact(ref.artifact_id);
       if (
