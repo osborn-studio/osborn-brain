@@ -199,6 +199,7 @@ export const BRIDGE_HTML = `<style>
 <p>本机合成工程验收 · 离线加工，不调用外部模型。选择来源、核对引用后，由你明确接受修订。</p>
 <p id="bridge-status" role="status" aria-live="polite">正在读取交接资料…</p>
 <button id="bridge-refresh" type="button">刷新交接状态</button>
+<p>刷新会清除已打开的正文和核对勾选；请重新打开候选审阅。填写的问题和理由会保留。</p>
 <form id="bridge-propose-form">
 <fieldset><legend>1 · 选择需要加工的来源</legend><div id="bridge-sources"></div></fieldset>
 <label for="bridge-question">Wiki 要回答的问题</label><textarea id="bridge-question" required maxlength="4096" rows="3"></textarea>
@@ -242,6 +243,7 @@ export function mountBridgeConsole(
     get("bridge-status").textContent = text;
   };
   let selected: BridgeCandidate | null = null;
+  let reasonCandidateId: string | null = null;
   let busy = false;
   const requestKeys = new Map<string, string>();
   const identity = (kind: string, payload: unknown) => {
@@ -273,6 +275,33 @@ export function mountBridgeConsole(
       !input("bridge-confirm").checked ||
       !input("bridge-reason").value.trim();
   };
+  function clearReview() {
+    selected = null;
+    input("bridge-confirm").checked = false;
+    get("bridge-detail").hidden = true;
+    get("bridge-evidence").hidden = true;
+    for (const name of [
+      "bridge-detail-title",
+      "bridge-candidate-meta",
+      "bridge-before",
+      "bridge-after",
+      "bridge-claims",
+      "bridge-source-meta",
+      "bridge-source-text",
+    ])
+      get(name).replaceChildren();
+    acceptEnabled();
+  }
+  function clearSnapshot() {
+    clearReview();
+    for (const name of [
+      "bridge-sources",
+      "bridge-candidates",
+      "bridge-revisions",
+      "bridge-previous",
+    ])
+      get(name).replaceChildren();
+  }
   async function action(work: () => Promise<void>) {
     if (busy) return;
     busy = true;
@@ -282,6 +311,15 @@ export function mountBridgeConsole(
       await work();
     } catch (error) {
       const code = error instanceof Error ? error.message : "unknown_error";
+      if (
+        [
+          "source_access_blocked",
+          "actor_binding_required",
+          "invalid_session",
+          "invalid_csrf",
+        ].includes(code)
+      )
+        clearSnapshot();
       const explanations: Record<string, string> = {
         source_access_blocked: "来源已撤回、过期或权限不足，请刷新交接状态",
         external_processing_denied: "当前授权禁止外部模型加工",
@@ -292,7 +330,9 @@ export function mountBridgeConsole(
         invalid_csrf: "会话校验未通过；保留填写内容后重新打开工作台",
         citation_span_mismatch: "引用与原始字节不一致，本候选暂停接受",
       };
-      status(`操作未完成：${explanations[code] ?? code}。现有修订与填写内容已保留。`);
+      status(
+        `操作未完成：${explanations[code] ?? code}。已保存修订不会被覆盖；填写的问题和理由已保留。`,
+      );
     } finally {
       busy = false;
       (get("bridge-propose") as HTMLButtonElement).disabled = false;
@@ -337,7 +377,8 @@ export function mountBridgeConsole(
   function show(candidate: BridgeCandidate) {
     selected = candidate;
     input("bridge-confirm").checked = false;
-    input("bridge-reason").value = "";
+    if (reasonCandidateId !== candidate.candidate_id) input("bridge-reason").value = "";
+    reasonCandidateId = candidate.candidate_id;
     get("bridge-detail").hidden = false;
     get("bridge-accept-form").hidden = candidate.review_status === "accepted";
     get("bridge-detail-title").textContent = candidate.question;
@@ -362,12 +403,15 @@ export function mountBridgeConsole(
     acceptEnabled();
   }
   async function refresh() {
-    const snapshot = (await api("/api/bridge")) as BridgeStatus;
+    const previousValue = input("bridge-previous").value;
     const checked = new Set(
       Array.from(get("bridge-sources").querySelectorAll<HTMLInputElement>("input:checked")).map(
         (entry) => entry.value,
       ),
     );
+    // Clear before awaiting: a failed or slow refresh cannot keep revoked content visible.
+    clearSnapshot();
+    const snapshot = (await api("/api/bridge")) as BridgeStatus;
     const sources = get("bridge-sources");
     sources.replaceChildren();
     if (!snapshot.sources.length) sources.append(node("p", "尚无已验证的交接来源。"));
@@ -402,14 +446,14 @@ export function mountBridgeConsole(
       button.addEventListener(
         "click",
         () =>
-          void action(async () =>
-            show((await api(`/api/bridge/candidates/${entry.candidate_id}`)) as BridgeCandidate),
-          ),
+          void action(async () => {
+            clearReview();
+            show((await api(`/api/bridge/candidates/${entry.candidate_id}`)) as BridgeCandidate);
+          }),
       );
       candidates.append(button);
     }
     const baseline = input("bridge-previous");
-    const previousValue = baseline.value;
     baseline.replaceChildren();
     const fresh = node("option", "新建 Wiki") as HTMLOptionElement;
     fresh.value = "";
