@@ -13,3 +13,4 @@
 *.pdf binary
 tests/fixtures/pa-bridge/s1/** -text whitespace=cr-at-eol
 config/pa-bridge/contracts.schema.json -text
+docs/handoffs/pa-brain-s2/golden/** -text whitespace=cr-at-eol

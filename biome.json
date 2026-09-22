@@ -7,7 +7,8 @@
       "!!.runtime",
       "!!vendor",
       "!!config/pa-bridge/contracts.schema.json",
-      "!!tests/fixtures/pa-bridge/s1"
+      "!!tests/fixtures/pa-bridge/s1",
+      "!!docs/handoffs/pa-brain-s2/golden"
     ]
   },
   "formatter": {
