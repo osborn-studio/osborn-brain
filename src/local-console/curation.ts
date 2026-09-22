@@ -221,7 +221,30 @@ export function safePath(file: string): void {
     current = path.join(current, part);
     if (lstatSync(current).isSymbolicLink()) throw new Error("unsafe_symlink");
   }
-  if (realpathSync(file) !== file) throw new Error("unsafe_path");
+  const resolved = realpathSync(file);
+  if (resolved === file) return;
+  // Bun on macOS can return a sibling hard-link name during create-only
+  // publication. Accept only that same-directory inode, never a path alias.
+  const parent = path.dirname(file);
+  const named = lstatSync(file);
+  if (
+    !named.isFile() ||
+    named.nlink < 2 ||
+    path.dirname(resolved) !== parent ||
+    realpathSync(parent) !== parent
+  )
+    throw new Error("unsafe_path");
+  const entries = readdirSync(parent);
+  if (!entries.includes(path.basename(file)) || !entries.includes(path.basename(resolved)))
+    throw new Error("unsafe_path");
+  const other = lstatSync(resolved);
+  if (
+    !other.isFile() ||
+    other.isSymbolicLink() ||
+    other.dev !== named.dev ||
+    other.ino !== named.ino
+  )
+    throw new Error("unsafe_path");
 }
 export function privateRoot(root: string): void {
   safePath(root);
