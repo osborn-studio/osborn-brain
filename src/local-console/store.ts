@@ -45,11 +45,20 @@ export interface OwnerJudgment extends OwnerJudgmentInput {
   author: "owner";
   created_at: number;
 }
-export interface ClaimReference {
+export interface ArtifactClaimReference {
   version_id: string;
   artifact_id: string;
   claim_index: number;
 }
+export interface SourceSpanClaimReference {
+  kind: "source_span";
+  version_id: string;
+  normalized_text_sha256: string;
+  start: number;
+  end: number;
+  quote: string;
+}
+export type ClaimReference = ArtifactClaimReference | SourceSpanClaimReference;
 export interface WikiRevisionInput {
   idempotency_key: string;
   question: string;
@@ -604,6 +613,7 @@ export class LocalConsoleStore {
   }
 
   readingSnapshotMetadata(versionId: string): Pick<SourceSnapshot, "byte_length" | "raw_sha256"> {
+    this.assertSourceAccess(versionId);
     checkReadId(versionId, "version");
     const version = this.#version(versionId);
     const snapshot = JSON.parse(version.snapshot_json) as SourceSnapshot;
@@ -612,6 +622,7 @@ export class LocalConsoleStore {
 
   /** Read-only bounded-plan access: corruption does not trigger a scan of unrelated sources. */
   readingSnapshot(versionId: string): { snapshot: SourceSnapshot; bytes: Buffer } {
+    this.assertSourceAccess(versionId);
     checkReadId(versionId, "version");
     const version = this.#version(versionId);
     if (version.availability !== "available") throw new Error("reading_source_unavailable");
@@ -681,6 +692,12 @@ export class LocalConsoleStore {
 
   /** Explicit processing revision only. Re-import and model selection never invoke this. */
   createProcessing(versionId: string, spec: ProcessingSpec): void {
+    if (
+      (JSON.parse(this.#version(versionId).snapshot_json) as SourceSnapshot).source_key.startsWith(
+        "pa:",
+      )
+    )
+      throw new Error("external_processing_denied");
     this.#db
       .transaction(() => {
         const version = this.#version(versionId);
@@ -918,10 +935,14 @@ export class LocalConsoleStore {
     return this.#db
       .transaction(() => {
         const replay = this.#domainReplay<OwnerJudgment>("owner_judgments", input);
-        if (replay) return replay;
+        if (replay) {
+          this.assertSourceAccess(replay.version_id);
+          return replay;
+        }
         checkReadId(input.version_id, "version");
         if (this.#version(input.version_id).canonical_id !== input.canonical_id)
           throw new Error("binding_mismatch");
+        this.assertSourceAccess(input.version_id);
         if (input.artifact_id !== null) this.#artifactBinding(input.artifact_id, input.version_id);
         const record: OwnerJudgment = {
           ...structuredClone(input),
@@ -950,7 +971,7 @@ export class LocalConsoleStore {
       .immediate();
   }
 
-  saveWikiRevision(input: WikiRevisionInput): WikiRevision {
+  saveWikiRevision(input: WikiRevisionInput, internal?: { paBridgeAccepted: true }): WikiRevision {
     exactKeys(input, [
       "idempotency_key",
       "question",
@@ -978,12 +999,39 @@ export class LocalConsoleStore {
     return this.#db
       .transaction(() => {
         const replay = this.#domainReplay<WikiRevision>("wiki_revisions", input);
-        if (replay) return replay;
+        if (replay) {
+          for (const version of replay.source_version_ids) this.assertSourceAccess(version);
+          return replay;
+        }
+        if (input.previous_revision_id) {
+          const parent = this.readWikiRevision(input.previous_revision_id);
+          for (const id of parent.source_version_ids) {
+            const source = JSON.parse(this.#version(id).snapshot_json) as SourceSnapshot;
+            if (source.source_key.startsWith("pa:")) {
+              if (!internal?.paBridgeAccepted) throw new Error("bridge_acceptance_required");
+              if (!input.source_version_ids.includes(id)) throw new Error("binding_mismatch");
+            }
+          }
+        }
         for (const id of input.source_version_ids) {
           checkReadId(id, "version");
           this.#version(id);
+          this.assertSourceAccess(id);
+          if (
+            !internal?.paBridgeAccepted &&
+            (JSON.parse(this.#version(id).snapshot_json) as SourceSnapshot).source_key.startsWith(
+              "pa:",
+            )
+          )
+            throw new Error("bridge_acceptance_required");
         }
         for (const ref of input.claim_references) {
+          if ("kind" in ref) {
+            this.validateSourceSpan(ref);
+            if (!input.source_version_ids.includes(ref.version_id))
+              throw new Error("binding_mismatch");
+            continue;
+          }
           exactKeys(ref, ["version_id", "artifact_id", "claim_index"]);
           if (
             !input.source_version_ids.includes(ref.version_id) ||
@@ -1060,10 +1108,14 @@ export class LocalConsoleStore {
     return JSON.parse(row.record_json) as T;
   }
   listJudgments(limit = 50, offset = 0): OwnerJudgment[] {
-    return this.#listDomain("owner_judgments", limit, offset);
+    return this.#listDomain<OwnerJudgment>("owner_judgments", limit, offset).filter((row) =>
+      this.sourceAccessAllowed(row.version_id),
+    );
   }
   listWikiRevisions(limit = 50, offset = 0): WikiRevision[] {
-    return this.#listDomain("wiki_revisions", limit, offset);
+    return this.#listDomain<WikiRevision>("wiki_revisions", limit, offset).filter((row) =>
+      row.source_version_ids.every((id) => this.sourceAccessAllowed(id)),
+    );
   }
   #listDomain<T>(table: "owner_judgments" | "wiki_revisions", limit: number, offset: number): T[] {
     pageBounds(limit, offset);
@@ -1073,10 +1125,72 @@ export class LocalConsoleStore {
     ).map((row) => JSON.parse(row.record_json) as T);
   }
   readJudgment(id: string): OwnerJudgment {
-    return this.#readDomain("owner_judgments", "judgment_id", id);
+    const row = this.#readDomain<OwnerJudgment>("owner_judgments", "judgment_id", id);
+    this.assertSourceAccess(row.version_id);
+    return row;
   }
   readWikiRevision(id: string): WikiRevision {
-    return this.#readDomain("wiki_revisions", "revision_id", id);
+    const row = this.#readDomain<WikiRevision>("wiki_revisions", "revision_id", id);
+    for (const version of row.source_version_ids) this.assertSourceAccess(version);
+    return row;
+  }
+
+  /** PA records share the existing transaction/backup domain; never a second Wiki ledger. */
+  bridgeTransaction<T>(operation: () => T): T {
+    return this.#db.transaction(operation).immediate();
+  }
+  bridgeRecords(kind: string): Record<string, unknown>[] {
+    return this.#budgetRows<{ event_json: string }>(
+      "SELECT event_json FROM events WHERE json_extract(event_json,'$.aggregate_type')='pa_bridge' AND json_extract(event_json,'$.payload.decision')=? ORDER BY offset",
+      [kind],
+    ).map((row) => JSON.parse(row.event_json).payload.record as Record<string, unknown>);
+  }
+  appendBridgeRecord(kind: string, id: string, record: object): void {
+    controlId(kind);
+    controlId(id);
+    if (Buffer.byteLength(JSON.stringify(record)) > 2 * 1024 * 1024)
+      throw new Error("invalid_input");
+    this.#decision("pa_bridge", id, kind, { record: record as JsonObject });
+  }
+  sourceAccessAllowed(versionId: string): boolean {
+    if (
+      !(JSON.parse(this.#version(versionId).snapshot_json) as SourceSnapshot).source_key.startsWith(
+        "pa:",
+      )
+    )
+      return true;
+    const row = this.bridgeRecords("source_access").findLast(
+      (entry) => entry.version_id === versionId,
+    );
+    return (
+      row?.allowed === true &&
+      typeof row.valid_until === "string" &&
+      Date.parse(row.valid_until) > this.#now()
+    );
+  }
+  assertSourceAccess(versionId: string): void {
+    if (!this.sourceAccessAllowed(versionId)) throw new Error("source_access_blocked");
+  }
+  validateSourceSpan(ref: SourceSpanClaimReference): void {
+    exactKeys(ref, ["kind", "version_id", "normalized_text_sha256", "start", "end", "quote"]);
+    if (
+      ref.kind !== "source_span" ||
+      !Number.isSafeInteger(ref.start) ||
+      !Number.isSafeInteger(ref.end) ||
+      ref.start < 0 ||
+      ref.end <= ref.start
+    )
+      throw new Error("binding_mismatch");
+    boundedText(ref.quote, 8192);
+    const raw = this.readSource(ref.version_id);
+    if (!raw) throw new Error("source_unavailable");
+    const bytes = Buffer.from(raw.toString("utf8").replace(/\r\n?/g, "\n"));
+    if (
+      hashBytes(bytes) !== ref.normalized_text_sha256 ||
+      ref.end > bytes.length ||
+      !bytes.subarray(ref.start, ref.end).equals(Buffer.from(ref.quote))
+    )
+      throw new Error("binding_mismatch");
   }
   #readDomain<T>(
     table: "owner_judgments" | "wiki_revisions",
@@ -1766,6 +1880,7 @@ export class LocalConsoleStore {
   }
 
   readSource(versionId: string): Buffer | null {
+    this.assertSourceAccess(versionId);
     const version = this.#version(versionId);
     if (version.availability !== "available") return null;
     try {

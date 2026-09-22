@@ -5,11 +5,19 @@ import type { ConsoleControl } from "./control.ts";
 import { collectHealth, type HealthOptions } from "./health.ts";
 import { renderConsolePage, renderPage } from "./page.ts";
 
+/** Optional local-only surface; the installed console has no bridge dependency. */
+export interface ConsoleExtension {
+  html: string;
+  script: string;
+  handle(request: Request, url: URL, sessions: SessionManager): Promise<Response | null>;
+}
+
 export interface ConsoleOptions extends HealthOptions {
   port?: number;
   control?: ConsoleControl;
   backupControl?: FixedBackupControl;
   sessions?: SessionManager;
+  extension?: ConsoleExtension;
 }
 
 function validatePort(port: number): number {
@@ -108,6 +116,10 @@ export async function handleConsoleRequest(
     return secured(apiJson({ error: { code: "not_found" } }, 404));
   }
   const sessions = healthOptions.sessions ?? defaultSessions;
+  if (healthOptions.extension && url.pathname === "/assets/extension.js") {
+    if (request.method !== "GET") return reply("Method not allowed", 405);
+    return reply(healthOptions.extension.script, 200, "text/javascript; charset=utf-8");
+  }
   if (url.pathname === "/assets/console.js") {
     if (request.method !== "GET")
       return reply(
@@ -118,6 +130,14 @@ export async function handleConsoleRequest(
     return reply(CONSOLE_SCRIPT, 200, "text/javascript; charset=utf-8");
   }
   if (url.pathname !== "/" && url.pathname !== "/api/health") {
+    if (healthOptions.extension) {
+      try {
+        const response = await healthOptions.extension.handle(request, url, sessions);
+        if (response) return secured(response);
+      } catch (error) {
+        return secured(apiFailure(error));
+      }
+    }
     return secured(
       await handleControlApi(
         request,
@@ -141,10 +161,15 @@ export async function handleConsoleRequest(
     const session = sessions.issue(url.origin);
     // Random hex is safe in an HTML attribute. T05b can read the navigation bootstrap
     // without issuing another page request that changes its session cookie.
-    const html = (healthOptions.control ? renderConsolePage() : renderPage(health)).replace(
+    let html = (healthOptions.control ? renderConsolePage() : renderPage(health)).replace(
       "</head>",
       `<meta name="csrf-token" content="${session.csrf}"></head>`,
     );
+    if (healthOptions.extension) {
+      html = html
+        .replace("</main>", `${healthOptions.extension.html}</main>`)
+        .replace("</body>", '<script src="/assets/extension.js" defer></script></body>');
+    }
     const response = reply(html, 200, "text/html; charset=utf-8");
     response.headers.set("Set-Cookie", session.cookie);
     // T05b can read this same-origin bootstrap header; no inline script or URL credentials.

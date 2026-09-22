@@ -1,0 +1,37 @@
+{
+  "grant": {
+    "scope": {
+      "user_id": "11111111-1111-4111-8111-111111111111",
+      "workspace_id": null
+    },
+    "purpose": "local_brain_processing",
+    "grant_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "basis_ref": "fixture:user-authorized-engineering-example",
+    "valid_until": "2027-09-22T08:00:00.000Z",
+    "confirmed_at": "2026-09-22T08:00:00.000Z",
+    "confirmed_by": "11111111-1111-4111-8111-111111111111",
+    "input_selector": {
+      "domains": [],
+      "source_ids": [
+        "22222222-2222-4222-8222-222222222222"
+      ]
+    },
+    "recipient_system": "brain-local"
+  },
+  "rights": {
+    "version": "1.0",
+    "basis_ref": "fixture:user-authorized-engineering-example",
+    "policy_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "approved_at": "2026-09-22T08:00:00.000Z",
+    "approved_by": "11111111-1111-4111-8111-111111111111",
+    "owner_scope": {
+      "user_id": "11111111-1111-4111-8111-111111111111",
+      "workspace_id": null
+    },
+    "valid_until": "2027-09-22T08:00:00.000Z",
+    "classification": "public",
+    "redistribution": "allowed",
+    "allowed_processors": [],
+    "external_processing": "deny"
+  }
+}

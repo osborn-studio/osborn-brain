@@ -85,6 +85,9 @@ export function apiFailure(error: unknown): Response {
     return apiJson({ error: { code: error.code } }, 409);
   const code = error instanceof Error ? error.message : "";
   const known: Record<string, number> = {
+    source_access_blocked: 403,
+    bridge_acceptance_required: 403,
+    external_processing_denied: 403,
     reading_idempotency_conflict: 409,
     reading_plan_unavailable: 404,
     reading_binding_mismatch: 409,

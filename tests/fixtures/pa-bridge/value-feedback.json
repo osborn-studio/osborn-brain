@@ -1,0 +1,217 @@
+[
+  {
+    "actor_ref": "11111111-1111-4111-8111-111111111111",
+    "event_id": "c0000000-0000-4000-8000-000000000001",
+    "event_type": "reading.value.worth_reading",
+    "history_completeness": "partial",
+    "idempotency_key": "c0000000-0000-4000-8000-000000000001",
+    "occurred_at": "2026-09-22T08:00:00.000Z",
+    "origin": "pa_reader",
+    "owner_scope": {
+      "user_id": "11111111-1111-4111-8111-111111111111",
+      "workspace_id": null
+    },
+    "pa_item_id": "44444444-4444-4444-8444-444444444444",
+    "plan_id": null,
+    "producer": "pa",
+    "producer_sequence": 1,
+    "received_at": "2026-09-22T08:00:00.000Z",
+    "schema_name": "feedback-envelope",
+    "schema_version": "1.0",
+    "semantic_version": "1.0",
+    "source_ref": {
+      "owner_scope": {
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "workspace_id": null
+      },
+      "owner_system": "pa",
+      "raw_sha256": "572a89160cbeb91f0b1f763066a5c9587e177acec6d7d19e6b7515a2fe93ba3e",
+      "source_id": "22222222-2222-4222-8222-222222222222",
+      "version_id": "33333333-3333-4333-8333-333333333333"
+    },
+    "state_after": {
+      "archived_at": "2026-09-22T08:00:00.000Z",
+      "read_at": "2026-09-22T08:00:00.000Z",
+      "rights_policy_ref": null,
+      "scope_revoked": false,
+      "starred_at": null,
+      "withdrawn_at": null
+    },
+    "state_revision": 1,
+    "phase": "after_reading",
+    "reason": "Synthetic fixture label; not an actual owner reading judgment.",
+    "rubric_version": "brain-external-reading-value/1.0"
+  },
+  {
+    "actor_ref": "11111111-1111-4111-8111-111111111111",
+    "event_id": "c0000000-0000-4000-8000-000000000002",
+    "event_type": "reading.value.defer",
+    "history_completeness": "partial",
+    "idempotency_key": "c0000000-0000-4000-8000-000000000002",
+    "occurred_at": "2026-09-22T08:00:00.000Z",
+    "origin": "pa_reader",
+    "owner_scope": {
+      "user_id": "11111111-1111-4111-8111-111111111111",
+      "workspace_id": null
+    },
+    "pa_item_id": "44444444-4444-4444-8444-444444444444",
+    "plan_id": null,
+    "producer": "pa",
+    "producer_sequence": 2,
+    "received_at": "2026-09-22T08:00:00.000Z",
+    "schema_name": "feedback-envelope",
+    "schema_version": "1.0",
+    "semantic_version": "1.0",
+    "source_ref": {
+      "owner_scope": {
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "workspace_id": null
+      },
+      "owner_system": "pa",
+      "raw_sha256": "572a89160cbeb91f0b1f763066a5c9587e177acec6d7d19e6b7515a2fe93ba3e",
+      "source_id": "22222222-2222-4222-8222-222222222222",
+      "version_id": "33333333-3333-4333-8333-333333333333"
+    },
+    "state_after": {
+      "archived_at": "2026-09-22T08:00:00.000Z",
+      "read_at": "2026-09-22T08:00:00.000Z",
+      "rights_policy_ref": null,
+      "scope_revoked": false,
+      "starred_at": null,
+      "withdrawn_at": null
+    },
+    "state_revision": 2,
+    "phase": "after_reading",
+    "reason": "Synthetic fixture label; not an actual owner reading judgment.",
+    "rubric_version": "brain-external-reading-value/1.0"
+  },
+  {
+    "actor_ref": "11111111-1111-4111-8111-111111111111",
+    "event_id": "c0000000-0000-4000-8000-000000000003",
+    "event_type": "reading.value.not_relevant",
+    "history_completeness": "partial",
+    "idempotency_key": "c0000000-0000-4000-8000-000000000003",
+    "occurred_at": "2026-09-22T08:00:00.000Z",
+    "origin": "pa_reader",
+    "owner_scope": {
+      "user_id": "11111111-1111-4111-8111-111111111111",
+      "workspace_id": null
+    },
+    "pa_item_id": "44444444-4444-4444-8444-444444444444",
+    "plan_id": null,
+    "producer": "pa",
+    "producer_sequence": 3,
+    "received_at": "2026-09-22T08:00:00.000Z",
+    "schema_name": "feedback-envelope",
+    "schema_version": "1.0",
+    "semantic_version": "1.0",
+    "source_ref": {
+      "owner_scope": {
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "workspace_id": null
+      },
+      "owner_system": "pa",
+      "raw_sha256": "572a89160cbeb91f0b1f763066a5c9587e177acec6d7d19e6b7515a2fe93ba3e",
+      "source_id": "22222222-2222-4222-8222-222222222222",
+      "version_id": "33333333-3333-4333-8333-333333333333"
+    },
+    "state_after": {
+      "archived_at": "2026-09-22T08:00:00.000Z",
+      "read_at": "2026-09-22T08:00:00.000Z",
+      "rights_policy_ref": null,
+      "scope_revoked": false,
+      "starred_at": null,
+      "withdrawn_at": null
+    },
+    "state_revision": 3,
+    "phase": "after_reading",
+    "reason": "Synthetic fixture label; not an actual owner reading judgment.",
+    "rubric_version": "brain-external-reading-value/1.0"
+  },
+  {
+    "actor_ref": "11111111-1111-4111-8111-111111111111",
+    "event_id": "c0000000-0000-4000-8000-000000000004",
+    "event_type": "reading.value.changed_view",
+    "history_completeness": "partial",
+    "idempotency_key": "c0000000-0000-4000-8000-000000000004",
+    "occurred_at": "2026-09-22T08:00:00.000Z",
+    "origin": "pa_reader",
+    "owner_scope": {
+      "user_id": "11111111-1111-4111-8111-111111111111",
+      "workspace_id": null
+    },
+    "pa_item_id": "44444444-4444-4444-8444-444444444444",
+    "plan_id": null,
+    "producer": "pa",
+    "producer_sequence": 4,
+    "received_at": "2026-09-22T08:00:00.000Z",
+    "schema_name": "feedback-envelope",
+    "schema_version": "1.0",
+    "semantic_version": "1.0",
+    "source_ref": {
+      "owner_scope": {
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "workspace_id": null
+      },
+      "owner_system": "pa",
+      "raw_sha256": "572a89160cbeb91f0b1f763066a5c9587e177acec6d7d19e6b7515a2fe93ba3e",
+      "source_id": "22222222-2222-4222-8222-222222222222",
+      "version_id": "33333333-3333-4333-8333-333333333333"
+    },
+    "state_after": {
+      "archived_at": "2026-09-22T08:00:00.000Z",
+      "read_at": "2026-09-22T08:00:00.000Z",
+      "rights_policy_ref": null,
+      "scope_revoked": false,
+      "starred_at": null,
+      "withdrawn_at": null
+    },
+    "state_revision": 4,
+    "phase": "after_reading",
+    "reason": "Synthetic fixture label; not an actual owner reading judgment.",
+    "rubric_version": "brain-external-reading-value/1.0"
+  },
+  {
+    "actor_ref": "11111111-1111-4111-8111-111111111111",
+    "event_id": "c0000000-0000-4000-8000-000000000005",
+    "event_type": "reading.value.action_taken",
+    "history_completeness": "partial",
+    "idempotency_key": "c0000000-0000-4000-8000-000000000005",
+    "occurred_at": "2026-09-22T08:00:00.000Z",
+    "origin": "pa_reader",
+    "owner_scope": {
+      "user_id": "11111111-1111-4111-8111-111111111111",
+      "workspace_id": null
+    },
+    "pa_item_id": "44444444-4444-4444-8444-444444444444",
+    "plan_id": null,
+    "producer": "pa",
+    "producer_sequence": 5,
+    "received_at": "2026-09-22T08:00:00.000Z",
+    "schema_name": "feedback-envelope",
+    "schema_version": "1.0",
+    "semantic_version": "1.0",
+    "source_ref": {
+      "owner_scope": {
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "workspace_id": null
+      },
+      "owner_system": "pa",
+      "raw_sha256": "572a89160cbeb91f0b1f763066a5c9587e177acec6d7d19e6b7515a2fe93ba3e",
+      "source_id": "22222222-2222-4222-8222-222222222222",
+      "version_id": "33333333-3333-4333-8333-333333333333"
+    },
+    "state_after": {
+      "archived_at": "2026-09-22T08:00:00.000Z",
+      "read_at": "2026-09-22T08:00:00.000Z",
+      "rights_policy_ref": null,
+      "scope_revoked": false,
+      "starred_at": null,
+      "withdrawn_at": null
+    },
+    "state_revision": 5,
+    "phase": "after_reading",
+    "reason": "Synthetic fixture label; not an actual owner reading judgment.",
+    "rubric_version": "brain-external-reading-value/1.0"
+  }
+]

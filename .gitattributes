@@ -11,3 +11,5 @@
 *.jpg binary
 *.jpeg binary
 *.pdf binary
+tests/fixtures/pa-bridge/s1/** -text whitespace=cr-at-eol
+config/pa-bridge/contracts.schema.json -text

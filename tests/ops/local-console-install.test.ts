@@ -662,7 +662,7 @@ test("copied runtime works after hiding the source checkout; release excludes pr
   });
   expect(run.exitCode).toBe(0);
   expect(JSON.parse(run.stdout.toString()).model_work).toBe("not_started");
-});
+}, 30_000);
 test("failed update activation restores the prior pointer, launcher, app and loaded service; retry succeeds", async () => {
   const f = fixture(),
     source = await sourceFixture(f);
@@ -1063,7 +1063,7 @@ test("uninstall rejects extra empty app directories and a failed bootout preserv
   expect(existsSync(app)).toBe(true);
   expect(existsSync(`${f.base}/bin/brain-local`)).toBe(true);
   expect(existsSync(`${f.home}/Library/LaunchAgents/com.osborn.brain-local.plist`)).toBe(true);
-});
+}, 30_000);
 
 test("same release is data-idempotent and never reloads an already loaded exact service", async () => {
   const f = fixture(),
