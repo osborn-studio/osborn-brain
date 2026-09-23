@@ -152,6 +152,7 @@ const routes = [
   ["POST", /^\/api\/batches$/],
   ["POST", new RegExp(`^/api/jobs/(${jobId})/retry$`)],
   ["POST", /^\/api\/control\/(pause|resume)$/],
+  ["POST", /^\/api\/control\/machine-abandon$/],
   ["POST", /^\/api\/judgments$/],
   ["POST", /^\/api\/wiki-revisions$/],
 ] as const;
@@ -244,6 +245,8 @@ export async function handleControlApi(
         control.saveWikiRevision(body as Parameters<ConsoleControl["saveWikiRevision"]>[0]),
         201,
       );
+    if (url.pathname === "/api/control/machine-abandon")
+      return apiJson(control.abandonMachine(body));
     exactKeys(body, []);
     if (url.pathname === "/api/control/pause") return apiJson(control.pause());
     if (url.pathname === "/api/control/resume") return apiJson(control.resume());

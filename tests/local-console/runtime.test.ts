@@ -101,6 +101,37 @@ function fixture() {
   save();
   return { root, runtime, config, file, save };
 }
+test("cloud machine configuration requires fixed egress, one private intake and a bounded explicit limit", async () => {
+  const f = fixture();
+  const cloud_machine = {
+    owner: "11111111-1111-4111-8111-111111111111",
+    producer_commit: "a".repeat(40),
+    max_jobs: 1,
+  };
+  f.save({ ...f.config, cloud_machine });
+  await expect(readRuntimeConfig(f.file)).rejects.toThrow("invalid_config");
+  const config = {
+    ...f.config,
+    cloud_machine,
+    provider: { kind: "deepseek-api", model: "deepseek-flash", transport: "unix-egress" },
+  };
+  f.save(config);
+  expect((await readRuntimeConfig(f.file)).cloud_machine?.max_jobs).toBe(1);
+  for (const max_jobs of [0, 2001, 1.5]) {
+    f.save({ ...config, cloud_machine: { ...cloud_machine, max_jobs } });
+    await expect(readRuntimeConfig(f.file)).rejects.toThrow("invalid_config");
+  }
+  f.save({
+    ...config,
+    ima_inbox: {
+      root: `${f.root}/input`,
+      captured_after: "2026-09-23T00:00:00.000Z",
+      interval_seconds: 60,
+    },
+  });
+  await expect(readRuntimeConfig(f.file)).rejects.toThrow("invalid_config");
+});
+
 test("check composes dependencies without runtime DB, HTTP or provider work and returns redacted JSON", async () => {
   const f = fixture();
   const before = readdirSync(f.runtime);

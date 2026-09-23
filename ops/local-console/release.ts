@@ -60,6 +60,9 @@ export const PRODUCT_FILES = [
     "store",
   ].map((n) => `src/local-console/${n}.ts`),
   "src/capture/local-source.ts",
+  ...["transport", "projection", "worker", "processor", "runner"].map(
+    (n) => `src/cloud-machine/${n}.ts`,
+  ),
   "src/domain/canonical-identity.ts",
   "src/domain/event-ledger.ts",
   "src/security/provider-policy.ts",
@@ -141,6 +144,11 @@ function validateInventory(root: string, id: string, installedDependency: boolea
     installedDependency &&
     Object.hasOwn(m.files, "src/local-console/deepseek-provider.ts") &&
     !Object.hasOwn(m.files, "src/local-console/deepseek-egress.ts");
+  const precedingMachine =
+    installedDependency &&
+    PRODUCT_FILES.filter((f) => f.startsWith("src/cloud-machine/")).every(
+      (f) => !Object.hasOwn(m.files, f),
+    );
   const directories: string[] = [];
   if (
     inventory(root, false, directories).join() !==
@@ -157,6 +165,7 @@ function validateInventory(root: string, id: string, installedDependency: boolea
         (!precedingQuotes || file !== "src/local-console/quote-references.ts") &&
         (!precedingReading || !readingFiles.includes(file)) &&
         (!precedingProvider || !providerFiles.includes(file)) &&
+        (!precedingMachine || !file.startsWith("src/cloud-machine/")) &&
         (!precedingEgress || file !== "src/local-console/deepseek-egress.ts"),
     ),
     ...Object.keys(dependencyPins),

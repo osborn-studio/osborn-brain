@@ -179,6 +179,54 @@ class EgressTests(unittest.TestCase):
             self.assertFalse(egress.Server.verify_request(Owner(), Peer(), None))
 
 
+class PaEgressTests(unittest.TestCase):
+    def setUp(self):
+        egress.configure_purpose('pa-machine')
+
+    def tearDown(self):
+        egress.configure_purpose('deepseek')
+
+    def test_fixed_authority_and_payloads(self):
+        self.assertEqual(egress.HOST, 'www.osbornpa.com')
+        self.assertEqual(egress.ENDPOINT, '/api/brain-machine-worker')
+        self.assertEqual(egress.SOCKET, '/run/osborn-brain-pa-egress/pa.sock')
+        uid = '11111111-1111-4111-8111-111111111111'
+        self.assertEqual(egress.validate_request(json.dumps({'action':'claim','request_id':uid}).encode())['request_id'], uid)
+        for payload in ({'action':'enqueue'}, {'action':'feedback','job_id':uid}, {'action':'claim','request_id':uid,'url':'https://evil.test'}, {'action':'job','job_id':'bad'}, {'action':'publish','job_id':uid,'analysis':{},'digest':'bad'}, {'action':'report','job_id':uid,'error_code':'accepted_by_human'}):
+            with self.assertRaises(ValueError):
+                egress.validate_request(json.dumps(payload).encode())
+        with self.assertRaises(ValueError):
+            egress.validate_request(request())
+        with self.assertRaises(ValueError):
+            egress.configure_purpose('arbitrary-proxy')
+
+    def test_separate_credential_profile(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ):
+            directory = os.path.realpath(directory)
+            os.environ['CREDENTIALS_DIRECTORY'] = directory
+            file = pathlib.Path(directory) / 'pa-machine.json'
+            file.write_text(json.dumps(dict(provider='pa-machine',api_type='worker',api_key='synthetic-worker-token-'*3)))
+            file.chmod(0o600)
+            self.assertEqual(egress.read_key(file), 'synthetic-worker-token-'*3)
+            file.write_text(json.dumps(dict(provider='deepseek',api_type='standard',api_key='synthetic-worker-token-'*3)))
+            with self.assertRaises(ValueError):
+                egress.read_key(file)
+
+    def test_fixed_upstream(self):
+        calls=[]
+        class Connection:
+            sock=None
+            def __init__(self, host, **options): calls.append((host,options['timeout']))
+            def request(self, method, target, body, headers): calls.append((method,target,headers))
+            def getresponse(self): return SimpleNamespace(status=200,chunked=False,length=0,read=lambda limit:b'{"ok":true}')
+            def close(self): pass
+        with patch.object(egress.http.client,'HTTPSConnection',Connection):
+            self.assertEqual(egress.upstream(b'{}','synthetic-worker-token-'*3),(200,b'{"ok":true}'))
+        self.assertEqual(calls[0],('www.osbornpa.com',30))
+        self.assertEqual(calls[1][0:2],('POST','/api/brain-machine-worker'))
+        self.assertEqual(set(calls[1][2]),{'Authorization','Content-Type'})
+
+
 if __name__ == '__main__':
     if len(sys.argv) == 3 and sys.argv[1] == '--serve-synthetic':
         class SyntheticServer(egress.Server):

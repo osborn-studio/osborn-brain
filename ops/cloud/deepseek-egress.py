@@ -5,6 +5,7 @@ import http.client
 import http.server
 import json
 import os
+import re
 import socket
 import socketserver
 import ssl
@@ -14,6 +15,26 @@ import threading
 import time
 
 SOCKET = '/run/osborn-brain-egress/deepseek.sock'
+HOST = 'api.deepseek.com'
+ENDPOINT = '/chat/completions'
+CREDENTIAL = 'deepseek.json'
+PURPOSE = 'deepseek'
+
+
+def configure_purpose(purpose):
+    # Only the trusted service command selects a purpose. No HTTP input can
+    # choose a host, URL, credential, socket or permission profile.
+    global PURPOSE, SOCKET, HOST, ENDPOINT, CREDENTIAL, DEADLINE, REQUEST_LIMIT
+    if purpose == 'deepseek':
+        PURPOSE, SOCKET, HOST, ENDPOINT, CREDENTIAL, DEADLINE, REQUEST_LIMIT = (
+            'deepseek', '/run/osborn-brain-egress/deepseek.sock', 'api.deepseek.com',
+            '/chat/completions', 'deepseek.json', 235, 6 * 1024 * 1024)
+    elif purpose == 'pa-machine':
+        PURPOSE, SOCKET, HOST, ENDPOINT, CREDENTIAL, DEADLINE, REQUEST_LIMIT = (
+            'pa-machine', '/run/osborn-brain-pa-egress/pa.sock', 'www.osbornpa.com',
+            '/api/brain-machine-worker', 'pa-machine.json', 30, 1100000)
+    else:
+        raise ValueError('invalid_purpose')
 REQUEST_LIMIT = 6 * 1024 * 1024
 RESPONSE_LIMIT = 2 * 1024 * 1024
 DEADLINE = 235
@@ -33,6 +54,8 @@ def validate_request(raw):
     if len(raw) > REQUEST_LIMIT:
         raise ValueError('request_limit')
     obj = json.loads(raw.decode('utf-8'), object_pairs_hook=no_duplicates)
+    if PURPOSE == 'pa-machine':
+        return validate_pa_request(obj)
     if not isinstance(obj, dict) or set(obj) != {'model', 'messages', 'response_format', 'thinking', 'max_tokens', 'stream'}:
         raise ValueError('invalid_request')
     if obj['model'] not in MODELS or obj['stream'] is not False or type(obj['max_tokens']) is not int or obj['max_tokens'] != 8192:
@@ -48,9 +71,31 @@ def validate_request(raw):
     return obj
 
 
+def validate_pa_request(obj):
+    fields = {
+        'start': {'job_id', 'execution_id'}, 'claim': {'request_id'}, 'job': {'job_id'},
+        'publish': {'job_id', 'analysis', 'digest'},
+        'report': {'job_id', 'error_code'},
+        'feedback_outbox': {'job_id'},
+        'feedback_ack': {'job_id', 'event_id', 'receipt_id'},
+    }
+    if not isinstance(obj, dict) or not isinstance(obj.get('action'), str) or obj['action'] not in fields:
+        raise ValueError('invalid_request')
+    if set(obj) != fields[obj['action']] | {'action'}:
+        raise ValueError('invalid_request')
+    for field in ('request_id', 'job_id', 'event_id', 'receipt_id', 'execution_id'):
+        if field in obj and (not isinstance(obj[field], str) or not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', obj[field])):
+            raise ValueError('invalid_request')
+    if obj['action'] == 'publish' and (not isinstance(obj['analysis'], dict) or not isinstance(obj['digest'], str) or not re.fullmatch(r'[a-f0-9]{64}', obj['digest'])):
+        raise ValueError('invalid_request')
+    if obj['action'] == 'report' and obj['error_code'] not in ('invalid_source', 'provider_auth', 'quota', 'outcome_unknown', 'validation', 'dependency_unavailable'):
+        raise ValueError('invalid_request')
+    return obj
+
+
 def read_key(file):
     directory = os.environ.get('CREDENTIALS_DIRECTORY')
-    if not directory or not os.path.isabs(directory) or os.path.realpath(directory) != directory or os.fspath(file) != os.path.join(directory, 'deepseek.json'):
+    if not directory or not os.path.isabs(directory) or os.path.realpath(directory) != directory or os.fspath(file) != os.path.join(directory, CREDENTIAL):
         raise ValueError('credential_unavailable')
     fd = os.open(file, os.O_RDONLY | os.O_NOFOLLOW)
     try:
@@ -64,14 +109,18 @@ def read_key(file):
         os.close(fd)
     obj = json.loads(raw, object_pairs_hook=no_duplicates)
     key = obj.get('api_key') if isinstance(obj, dict) else None
-    if obj.get('provider') != 'deepseek' or obj.get('api_type') != 'standard' or not isinstance(key, str) or not 12 <= len(key) <= 1024 or not all(33 <= ord(c) <= 126 for c in key):
+    if PURPOSE == 'pa-machine':
+        if not isinstance(obj, dict) or obj.get('provider') != 'pa-machine' or obj.get('api_type') != 'worker' or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9._-]{32,256}', key):
+            raise ValueError('credential_unavailable')
+        return key
+    if not isinstance(obj, dict) or obj.get('provider') != 'deepseek' or obj.get('api_type') != 'standard' or not isinstance(key, str) or not 12 <= len(key) <= 1024 or not all(33 <= ord(c) <= 126 for c in key):
         raise ValueError('credential_unavailable')
     return key
 
 
 def upstream(raw, key):
     """No redirects, proxy environment, caller-selected host, retries or upstream headers."""
-    conn = http.client.HTTPSConnection('api.deepseek.com', timeout=DEADLINE, context=ssl.create_default_context())
+    conn = http.client.HTTPSConnection(HOST, timeout=DEADLINE, context=ssl.create_default_context())
     def expire():
         if conn.sock:
             try:
@@ -83,7 +132,7 @@ def upstream(raw, key):
     timer.daemon = True
     timer.start()
     try:
-        conn.request('POST', '/chat/completions', body=raw, headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
+        conn.request('POST', ENDPOINT, body=raw, headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
         response = conn.getresponse()
         body = response.read(RESPONSE_LIMIT + 1)
         if len(body) > RESPONSE_LIMIT or key.encode() in body:
@@ -117,7 +166,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             lengths = self.headers.get_all('Content-Length', [])
             expires = self.headers.get_all('X-Osborn-Not-After', [])
-            if self.path != '/chat/completions' or len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit() or not 0 < int(lengths[0]) <= REQUEST_LIMIT or self.headers.get('Transfer-Encoding') is not None or self.headers.get('Content-Type') != 'application/json':
+            if self.path != ENDPOINT or len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit() or not 0 < int(lengths[0]) <= REQUEST_LIMIT or self.headers.get('Transfer-Encoding') is not None or self.headers.get('Content-Type') != 'application/json':
                 raise ValueError('invalid_request')
             raw = self.rfile.read(int(lengths[0]))
             if len(raw) != int(lengths[0]):
@@ -149,7 +198,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--credential', required=True)
     parser.add_argument('--worker-uid', required=True, type=int)
+    parser.add_argument('--purpose', choices=('deepseek', 'pa-machine'), default='deepseek')
     args = parser.parse_args()
+    configure_purpose(args.purpose)
     if args.worker_uid <= 0 or int(os.environ.get('LISTEN_PID', '0')) != os.getpid() or os.environ.get('LISTEN_FDS') != '1':
         raise ValueError('socket_activation_required')
     sock = socket.socket(fileno=3)

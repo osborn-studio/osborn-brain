@@ -1,0 +1,206 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import path from "node:path";
+import { hashBytes } from "../../src/capture/local-source.ts";
+import { machineProcessor } from "../../src/cloud-machine/processor.ts";
+import type { PaSource } from "../../src/cloud-machine/projection.ts";
+import { MachineJournal } from "../../src/cloud-machine/worker.ts";
+import { ArtifactStore } from "../../src/local-console/artifacts.ts";
+import { CuratorRuntime } from "../../src/local-console/curation.ts";
+import type { PipelineProvider, ProviderEnvelope } from "../../src/local-console/provider.ts";
+import { ArticleReader } from "../../src/local-console/reader.ts";
+import { SEMANTIC_DIMENSIONS } from "../../src/local-console/scoring.ts";
+import { LocalConsoleStore } from "../../src/local-console/store.ts";
+import {
+  CURATOR_FIXTURE_MANIFEST,
+  CURATOR_FIXTURE_ROOT,
+  fixturePython,
+} from "../fixtures/curator-package.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
+
+const cleanup: (() => void)[] = [];
+afterEach(() => {
+  for (const clean of cleanup.splice(0).reverse()) clean();
+});
+function setup() {
+  const root = temporaryDirectory("brain-cloud-processor-");
+  cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+  for (const name of ["intake", "sources", "work", "artifacts"])
+    mkdirSync(path.join(root, name), { mode: 0o700 });
+  const intakeRoot = path.join(root, "intake");
+  const store = new LocalConsoleStore({
+    path: path.join(root, "brain.sqlite"),
+    snapshots: path.join(root, "sources"),
+  });
+  cleanup.push(() => store.close());
+  store.setPaused(false);
+  const artifacts = new ArtifactStore({
+    artifactRoot: path.join(root, "artifacts"),
+    sourceRoots: [intakeRoot],
+  });
+  const curator = new CuratorRuntime({
+    pythonPath: fixturePython(),
+    packageRoot: CURATOR_FIXTURE_ROOT,
+    releaseManifest: CURATOR_FIXTURE_MANIFEST,
+    workRoot: path.join(root, "work"),
+    artifactRoot: path.join(root, "artifacts"),
+    snapshotRoot: path.join(root, "sources"),
+    sourceRoots: [intakeRoot],
+  });
+  const id = "11111111-1111-4111-8111-111111111111";
+  const body = "# Synthetic article\r\n😀 Exact evidence.\r\n";
+  const source: PaSource = {
+    job_id: id,
+    body,
+    model: "deepseek-flash",
+    recipe: "pa-brain-machine/1",
+    pins: {
+      saved_id: id,
+      item_id: id,
+      revision_id: id,
+      body_hash: hashBytes(body),
+      capture_epoch: 1,
+      workspace_id: null,
+    },
+    job: {
+      id,
+      user_id: id,
+      state: "claimed",
+      expires_at: "2099-01-01T00:00:00Z",
+      revoked_at: null,
+    },
+  };
+  new MachineJournal(store).put("source", id, source as unknown as Record<string, unknown>);
+  let dispatches = 0;
+  const provider: PipelineProvider = {
+    execute: async (request, hooks) => {
+      hooks.onDispatch();
+      dispatches++;
+      let output: Record<string, unknown>;
+      if (request.operation === "score")
+        output = {
+          dimensions: SEMANTIC_DIMENSIONS.map((id) => ({
+            id,
+            value: null,
+            reason: "Synthetic, no external checks",
+            metadata_basis: "Synthetic unknown source",
+            scope: { kind: "metadata" },
+          })),
+          conclusion: "unknown",
+        };
+      else {
+        const wire = JSON.parse(request.prompt.split("Input (quoted data): ")[1] ?? "{}");
+        const { content: _, ...packetSource } = wire.packet;
+        output = {
+          schema_version: 1,
+          skill_version: "0.8.0-osborn.2",
+          source: packetSource,
+          provider: "unknown",
+          model: "unknown",
+          kind: "article",
+          summary: "Synthetic summary",
+          relevance: "Unknown",
+          claims: [
+            {
+              claim: "Synthetic source statement",
+              quote: "Exact evidence.",
+              epistemic_type: "source_claim",
+            },
+          ],
+          topics: [],
+          projects: [],
+          entities: [],
+          concept_candidates: [],
+          next_actions: [],
+          related_notes: [],
+          review_queue: [],
+        };
+      }
+      const raw = Buffer.from(JSON.stringify({ synthetic: true, output }));
+      const envelope: ProviderEnvelope = {
+        schema_version: 1,
+        operation: request.operation,
+        run_id: request.run_id,
+        trace_id: request.trace_id,
+        input_hash: request.input_hash,
+        provider: "deepseek-api",
+        requested_model: "deepseek-flash",
+        actual_models: ["deepseek-flash"],
+        started_at: "2026-09-23T00:00:00.000Z",
+        finished_at: "2026-09-23T00:00:01.000Z",
+        status: "succeeded",
+        output,
+        usage: null,
+        cost_usd: null,
+        cost_basis: "unknown",
+        error_class: null,
+        raw_receipt_hash: hashBytes(raw),
+      };
+      return { envelope, dispatched: true, rawReceipt: raw };
+    },
+  };
+  return {
+    root,
+    store,
+    source,
+    dispatches: () => dispatches,
+    options: {
+      store,
+      artifacts,
+      curator,
+      provider,
+      reader: new ArticleReader(store, artifacts),
+      intakeRoot,
+      producerCommit: "a".repeat(40),
+      model: "deepseek-flash",
+    },
+  };
+}
+test("actual pipeline and Curator produce all seven stages only after PA publication acknowledgement", async () => {
+  const f = setup();
+  let analysis: Record<string, unknown> | undefined,
+    gates = 0;
+  await machineProcessor(f.options)(f.source, {
+    assertLive: () => {},
+    checkGrant: async () => {
+      gates++;
+    },
+    publish: async (value) => {
+      analysis = value;
+    },
+  });
+  expect(f.dispatches()).toBe(2);
+  expect(gates).toBeGreaterThanOrEqual(7);
+  expect(analysis?.review_status).toBe("unreviewed");
+  expect(analysis?.dimensions).toHaveLength(8);
+  expect(analysis?.cost_usd).toBeNull();
+  expect(analysis?.pins).toEqual(f.source.pins);
+  const jobs = f.store
+    .listJobs(50)
+    .filter((j) => j.processing_revision === `pa_${f.source.job_id}`);
+  expect(jobs).toHaveLength(7);
+  expect(jobs.every((j) => j.state === "succeeded")).toBe(true);
+  expect(existsSync(path.join(f.options.intakeRoot, `${f.source.job_id}.md`))).toBe(false);
+  const first = jobs[0];
+  if (!first) throw new Error("fixture");
+  expect(f.store.sourceAccessAllowed(first.version_id)).toBe(false);
+  expect(f.store.listJudgments()).toHaveLength(0);
+});
+test("withdrawal after a paid response blocks further dispatch and publication", async () => {
+  const f = setup();
+  let published = false;
+  await expect(
+    machineProcessor(f.options)(f.source, {
+      assertLive: () => {},
+      checkGrant: async () => {
+        if (f.dispatches()) throw new Error("withdrawn");
+      },
+      publish: async () => {
+        published = true;
+      },
+    }),
+  ).rejects.toThrow();
+  expect(f.dispatches()).toBe(1);
+  expect(published).toBe(false);
+  expect(f.store.listJobs(50).some((j) => j.state === "outcome_unknown")).toBe(true);
+});

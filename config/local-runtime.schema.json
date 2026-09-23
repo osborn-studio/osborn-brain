@@ -5,6 +5,19 @@
   "additionalProperties": false,
   "required": ["schema_version", "service", "runtime_root", "source_roots", "dependencies"],
   "properties": {
+    "cloud_machine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["owner", "producer_commit", "max_jobs"],
+      "properties": {
+        "owner": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "producer_commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "max_jobs": { "type": "integer", "minimum": 1, "maximum": 2000 }
+      }
+    },
     "provider": {
       "type": "object",
       "additionalProperties": false,

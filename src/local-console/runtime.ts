@@ -18,6 +18,10 @@ import Ajv from "ajv";
 import runtimeSchema from "../../config/local-runtime.schema.json" with { type: "json" };
 import semanticSchema from "../../config/local-semantic-score.schema.json" with { type: "json" };
 import { hashBytes } from "../capture/local-source.ts";
+import { machineProcessor } from "../cloud-machine/processor.ts";
+import { startMachineRunner } from "../cloud-machine/runner.ts";
+import { checkPaEgress } from "../cloud-machine/transport.ts";
+import { MachineWorker } from "../cloud-machine/worker.ts";
 import { ArtifactStore } from "./artifacts.ts";
 import { FixedBackupControl } from "./backup-control.ts";
 import { ConsoleControl } from "./control.ts";
@@ -64,6 +68,7 @@ export interface RuntimeConfig {
   source_roots: string[];
   independent_backup_root?: string;
   ima_inbox?: ImaInboxConfig;
+  cloud_machine?: { owner: string; producer_commit: string; max_jobs: number };
   provider?: {
     kind: "deepseek-api";
     model: "deepseek-flash" | "deepseek-v4-pro";
@@ -174,6 +179,13 @@ export async function readRuntimeConfig(file: string): Promise<RuntimeConfig> {
   }
   if (!validate(data)) throw new Error("invalid_config");
   const config = structuredClone(data);
+  if (
+    config.cloud_machine &&
+    (config.provider?.transport !== "unix-egress" ||
+      config.ima_inbox ||
+      config.source_roots.length !== 1)
+  )
+    throw new Error("invalid_config");
   if (config.service.uid !== process.getuid?.() || process.geteuid?.() !== config.service.uid)
     throw new Error("wrong_user");
   privateDirectory(config.runtime_root);
@@ -428,6 +440,30 @@ function components(
     sourceRoots: config.source_roots,
   });
   const reader = new ArticleReader(store, artifacts);
+  const machine = config.cloud_machine
+    ? (() => {
+        checkPaEgress();
+        const intakeRoot = config.source_roots[0];
+        if (!intakeRoot || !config.provider) throw new Error("invalid_config");
+        privateDirectory(intakeRoot);
+        return new MachineWorker({
+          owner: config.cloud_machine.owner,
+          maxJobs: config.cloud_machine.max_jobs,
+          model: config.provider.model,
+          store,
+          process: machineProcessor({
+            store,
+            provider,
+            curator,
+            artifacts,
+            reader,
+            intakeRoot,
+            producerCommit: config.cloud_machine.producer_commit,
+            model: config.provider.model,
+          }),
+        });
+      })()
+    : undefined;
   const backup = new FixedBackupControl({
     store,
     databasePath,
@@ -447,6 +483,7 @@ function components(
       )(store, config.ima_inbox)
     : undefined;
   const control = new ConsoleControl({
+    ...(machine ? { cloudMachineMode: true, machineControl: machine } : {}),
     ...(config.provider ? { defaultModel: config.provider.model } : {}),
     store,
     reader,
@@ -461,7 +498,7 @@ function components(
       return new ArticlePipeline({ store, provider, curator, artifacts });
     },
   });
-  return { control, backup, inbox, drainChildren: () => Promise.all(children) };
+  return { control, backup, inbox, machine, drainChildren: () => Promise.all(children) };
 }
 export async function checkRuntime(file: string) {
   const config = await readRuntimeConfig(file);
@@ -506,6 +543,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
   let store: LocalConsoleStore | undefined;
   let server: ReturnType<typeof startConsole> | undefined;
   let scanner: Pick<ImaInbox, "start" | "scan" | "view" | "source" | "stop"> | undefined;
+  let machineRunner: ReturnType<typeof startMachineRunner> | undefined;
   try {
     const database = path.join(config.runtime_root, "brain.sqlite");
     store = new LocalConsoleStore({
@@ -520,7 +558,12 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
       return false;
     });
     store.recoverSnapshots();
-    const { control, backup, inbox, drainChildren } = components(config, store, database, options);
+    const { control, backup, inbox, machine, drainChildren } = components(
+      config,
+      store,
+      database,
+      options,
+    );
     scanner = inbox;
     server = (options.listen ?? startConsole)({
       port: config.service.port,
@@ -533,6 +576,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
     inbox?.start();
     backup.rediscover();
     if (!store.isPaused()) control.resume();
+    if (machine) machineRunner = startMachineRunner(machine, store, config.runtime_root);
     const liveStore = store,
       liveServer = server;
     let closing: Promise<{ timed_out: boolean; lock_released: boolean }> | undefined;
@@ -546,6 +590,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
         closing ??= (async () => {
           // Clear the collector timer synchronously before waiting on accepted HTTP work.
           const inboxStopped = inbox?.stop();
+          const machineStopped = machineRunner?.stop();
           void inboxStopped?.catch(() => {});
           control.beginDrain();
           let timer: ReturnType<typeof setTimeout> | undefined;
@@ -554,6 +599,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
             // can still start a backup after reading its body; observe drains only afterwards.
             await liveServer.stop(false);
             if (inboxStopped) await inboxStopped;
+            if (machineStopped) await machineStopped;
             await Promise.all([control.idle(), backup.idle()]);
             await drainChildren();
             return true;
@@ -580,6 +626,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
   } catch (error) {
     await server?.stop(true);
     await scanner?.stop();
+    await machineRunner?.stop();
     store?.close();
     lock.release();
     throw error;

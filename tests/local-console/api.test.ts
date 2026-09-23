@@ -10,6 +10,10 @@ async function fixture() {
   let mutations = 0;
   const sessions = new SessionManager({ now: () => time, ttlMs: 1000 });
   const control = {
+    abandonMachine() {
+      mutations++;
+      return { held: 1 };
+    },
     pause() {
       mutations++;
       return { paused: true };
@@ -75,6 +79,25 @@ test("initial page bootstraps memory-only short-lived HttpOnly session and CSRF 
   expect(
     (await f.call("/api/control/pause", { method: "POST", headers: f.headers, body: "{}" })).status,
   ).toBe(401);
+});
+test("machine abandon uses the same session, origin and CSRF gates before any journal mutation", async () => {
+  const f = await fixture();
+  const body = JSON.stringify({ state_id: "11111111-1111-4111-8111-111111111111" });
+  for (const headers of [
+    { ...f.headers, Cookie: "" },
+    { ...f.headers, "X-CSRF-Token": "" },
+    { ...f.headers, Origin: "https://evil.test" },
+  ]) {
+    expect(
+      (await f.call("/api/control/machine-abandon", { method: "POST", headers, body })).status,
+    ).toBeGreaterThanOrEqual(400);
+  }
+  expect(f.mutations()).toBe(0);
+  expect(
+    (await f.call("/api/control/machine-abandon", { method: "POST", headers: f.headers, body }))
+      .status,
+  ).toBe(200);
+  expect(f.mutations()).toBe(1);
 });
 
 test("every mutation rejects missing, duplicate, foreign and malformed credentials before the service", async () => {

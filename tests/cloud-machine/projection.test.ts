@@ -1,0 +1,155 @@
+import { expect, test } from "bun:test";
+import { hashBytes } from "../../src/capture/local-source.ts";
+import {
+  machineDigest,
+  type PaSource,
+  projectMachineAnalysis,
+  validatePaSource,
+} from "../../src/cloud-machine/projection.ts";
+import type { ProviderEnvelope } from "../../src/local-console/provider.ts";
+import type { ArticleReader } from "../../src/local-console/reader.ts";
+import { SEMANTIC_DIMENSIONS } from "../../src/local-console/scoring.ts";
+
+const id = "11111111-1111-4111-8111-111111111111",
+  owner = "22222222-2222-4222-8222-222222222222";
+const body = "Synthetic 原文\r\n😀 exact evidence.";
+function fixture() {
+  const source: PaSource = {
+    job_id: id,
+    pins: {
+      saved_id: id,
+      item_id: id,
+      revision_id: id,
+      body_hash: hashBytes(body),
+      capture_epoch: 1,
+      workspace_id: null,
+    },
+    body,
+    model: "deepseek-flash",
+    recipe: "pa-brain-machine/1",
+    job: {
+      id,
+      user_id: owner,
+      state: "claimed",
+      expires_at: "2099-01-01T00:00:00Z",
+      revoked_at: null,
+    },
+  };
+  const receipt: ProviderEnvelope = {
+    schema_version: 1,
+    operation: "score",
+    run_id: "run_test",
+    trace_id: "trc_test",
+    input_hash: "a".repeat(64),
+    provider: "deepseek-api",
+    requested_model: "deepseek-flash",
+    actual_models: ["deepseek-flash"],
+    started_at: "2020-01-01T00:00:00.000Z",
+    finished_at: "2020-01-01T00:00:01.000Z",
+    status: "succeeded",
+    output: {},
+    usage: null,
+    cost_usd: null,
+    cost_basis: "unknown",
+    error_class: null,
+    raw_receipt_hash: "b".repeat(64),
+  };
+  const receipts = {
+    score: receipt,
+    curate: { ...receipt, operation: "curate" as const, raw_receipt_hash: "c".repeat(64) },
+  };
+  const view = {
+    source_text: body,
+    semantic_support: "unchecked",
+    source_completeness: "unknown",
+    summary: "Synthetic summary",
+    topics: ["test"],
+    next_actions: [],
+    claims: [
+      { claim: "Synthetic claim", quote: "😀 exact evidence.", epistemic_type: "source_claim" },
+    ],
+    semantic_score: {
+      conclusion: "read",
+      dimensions: SEMANTIC_DIMENSIONS.map((id) => ({
+        id,
+        value: 1,
+        reason: "Synthetic reason",
+        scope: { kind: "source" },
+        evidence_quote: "😀 exact evidence.",
+      })),
+    },
+    provenance: {
+      processing_revision: `pa_${id}`,
+      provider: "deepseek-api",
+      requested_model: "deepseek-flash",
+      scoring: { provider: "deepseek-api", requested_model: "deepseek-flash" },
+    },
+  } as unknown as ReturnType<ArticleReader["read"]>;
+  return { source, view, receipts };
+}
+test("projection carries exact PA body spans, two actual receipt identities, no fabricated review or cost", () => {
+  const { source, view, receipts } = fixture();
+  expect(validatePaSource(source, owner)).toEqual(source);
+  const result = projectMachineAnalysis(source, view, receipts, "a".repeat(40));
+  expect(result.review_status).toBe("unreviewed");
+  expect(result.semantic_support).toBe("unchecked");
+  expect(result.cost_usd).toBeNull();
+  expect(result.cost_basis).toBe("unknown");
+  expect(result.dimensions.map((x) => x.id)).toEqual([...SEMANTIC_DIMENSIONS]);
+  expect(result.claims[0]?.byte_start).toBe(Buffer.byteLength("Synthetic 原文\r\n"));
+  expect(
+    Buffer.from(body).subarray(result.claims[0]?.byte_start, result.claims[0]?.byte_end).toString(),
+  ).toBe("😀 exact evidence.");
+  expect(result.generated_at).toBe(receipts.curate.finished_at);
+  expect(result.receipt_hashes).toEqual({ score: "b".repeat(64), curate: "c".repeat(64) });
+  expect(machineDigest(result)).toBe(
+    machineDigest(Object.fromEntries(Object.entries(result).reverse())),
+  );
+});
+test("source identity, ownership, revocation, expiry and original bytes fail closed", () => {
+  const { source } = fixture();
+  for (const change of [
+    () => ({ ...source, body: `${body}changed` }),
+    () => ({ ...source, pins: { ...source.pins, capture_epoch: -1 } }),
+    () => ({ ...source, job: { ...source.job, user_id: id } }),
+    () => ({ ...source, job: { ...source.job, revoked_at: "2020-01-01T00:00:00Z" } }),
+    () => ({ ...source, job: { ...source.job, expires_at: "2020-01-01T00:00:00Z" } }),
+  ])
+    expect(() => validatePaSource(change(), owner)).toThrow("invalid_pa_source");
+});
+test("projection rejects a different pipeline revision or provider, absent receipts and invented quotations", () => {
+  const { source, view, receipts } = fixture();
+  expect(() =>
+    projectMachineAnalysis(source, { ...view, source_text: `${body}x` }, receipts, "a".repeat(40)),
+  ).toThrow("source_conflict");
+  expect(() =>
+    projectMachineAnalysis(
+      source,
+      { ...view, provenance: { ...view.provenance, processing_revision: "other" } },
+      receipts,
+      "a".repeat(40),
+    ),
+  ).toThrow("source_conflict");
+  expect(() =>
+    projectMachineAnalysis(
+      source,
+      view,
+      { ...receipts, score: { ...receipts.score, provider: "claude-cli" } },
+      "a".repeat(40),
+    ),
+  ).toThrow("provider_evidence_unavailable");
+  expect(() =>
+    projectMachineAnalysis(
+      source,
+      view,
+      { ...receipts, score: { ...receipts.score, raw_receipt_hash: null } },
+      "a".repeat(40),
+    ),
+  ).toThrow("provider_evidence_unavailable");
+  const firstClaim = view.claims[0];
+  if (!firstClaim) throw new Error("missing fixture claim");
+  firstClaim.quote = "not in the source";
+  expect(() => projectMachineAnalysis(source, view, receipts, "a".repeat(40))).toThrow(
+    "citation_invalid",
+  );
+});
