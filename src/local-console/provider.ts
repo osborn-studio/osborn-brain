@@ -49,7 +49,7 @@ export interface ProviderEnvelope {
   readonly run_id: string;
   readonly trace_id: string;
   readonly input_hash: string;
-  readonly provider: "claude-cli";
+  readonly provider: "claude-cli" | "deepseek-api";
   readonly requested_model: string;
   readonly actual_models: string[];
   readonly started_at: string;
@@ -120,7 +120,7 @@ const tokenKeys = [
   "cache_creation_input_tokens",
   "cache_read_input_tokens",
 ] as const;
-const requestValidator = ajv.compile({
+export const requestValidator = ajv.compile({
   type: "object",
   additionalProperties: false,
   required: [
@@ -164,7 +164,9 @@ function invalidSchema(): never {
 }
 
 /** Require closed objects throughout the requested schema, including nested definitions. */
-function strictOutputValidator(schema: AnySchema): ValidateFunction<Record<string, unknown>> {
+export function strictOutputValidator(
+  schema: AnySchema,
+): ValidateFunction<Record<string, unknown>> {
   function check(value: unknown, refinement = false): void {
     if (value === true) invalidSchema();
     if (!object(value)) return;

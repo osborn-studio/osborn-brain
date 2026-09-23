@@ -136,7 +136,7 @@
           "pattern": "^[a-f0-9]{64}$"
         },
         "provider": {
-          "const": "claude-cli"
+          "enum": ["claude-cli", "deepseek-api"]
         },
         "requested_model": {
           "type": "string",

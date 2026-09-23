@@ -40,6 +40,7 @@ export const PRODUCT_FILES = [
     "client",
     "control",
     "curation",
+    "deepseek-provider",
     "health",
     "ima-source",
     "ima-inbox",

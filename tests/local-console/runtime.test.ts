@@ -111,6 +111,27 @@ test("check composes dependencies without runtime DB, HTTP or provider work and 
   expect(readdirSync(f.runtime)).toEqual(before);
   expect(readdirSync(`${f.runtime}/curator-work`)).toEqual([]);
 });
+test("DeepSeek runtime requires private standard credentials without probing the network", async () => {
+  const f = fixture();
+  f.save({ ...f.config, provider: { kind: "deepseek-api", model: "deepseek-flash" } });
+  await expect(checkRuntime(f.file)).rejects.toThrow("dependency_unavailable");
+  const credential = `${f.runtime}/config/deepseek.json`;
+  writeFileSync(
+    credential,
+    JSON.stringify({ provider: "deepseek", api_type: "standard", api_key: "synthetic-test-key" }),
+    { mode: 0o600 },
+  );
+  const report = await checkRuntime(f.file);
+  expect(report.ok).toBe(true);
+  expect(JSON.stringify(report)).not.toContain("synthetic-test-key");
+  writeFileSync(
+    credential,
+    JSON.stringify({ provider: "deepseek", api_type: "standard", api_key: "" }),
+  );
+  await expect(checkRuntime(f.file)).rejects.toThrow("Invalid provider credential");
+  chmodSync(credential, 0o644);
+  await expect(checkRuntime(f.file)).rejects.toThrow();
+});
 test("strict config rejects secrets, unknown keys, wrong identity/port/version, overlap and permissions", async () => {
   const f = fixture();
   for (const bad of [

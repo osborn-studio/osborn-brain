@@ -5,6 +5,15 @@
   "additionalProperties": false,
   "required": ["schema_version", "service", "runtime_root", "source_roots", "dependencies"],
   "properties": {
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "model"],
+      "properties": {
+        "kind": { "const": "deepseek-api" },
+        "model": { "enum": ["deepseek-flash", "deepseek-v4-pro"] }
+      }
+    },
     "schema_version": {
       "const": 1
     },

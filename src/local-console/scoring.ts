@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import Ajv from "ajv";
 import ratingConfig from "../../config/article-quality-rating.json";
 import semanticSchema from "../../config/local-semantic-score.schema.json";
@@ -201,6 +202,7 @@ export interface SemanticScore {
     value: 0 | 1 | 2 | 3 | null;
     reason: string;
     evidence_quote?: string;
+    evidence_ref?: string;
     metadata_basis?: string;
     scope: { kind: "source" | "metadata" } | { kind: "external_check"; check_id: string };
   }[];
@@ -221,6 +223,28 @@ export interface SemanticInput {
 const validateOutput = new Ajv({ strict: true, allErrors: true }).compile<SemanticScore>(
   semanticSchema,
 );
+/** IDs bind an exact source-body slice; no title/frontmatter or model-generated quotation. */
+export function semanticEvidence(text: string): { ref: string; quote: string }[] {
+  const spans: { ref: string; quote: string }[] = [];
+  let quote = "",
+    points = 0;
+  const flush = () => {
+    if (quote.trim()) {
+      if (spans.length >= 8192) throw new Error("input_too_large");
+      const digest = createHash("sha256").update(quote).digest("hex").slice(0, 16);
+      spans.push({ ref: `s${String(spans.length + 1).padStart(6, "0")}_${digest}`, quote });
+    }
+    quote = "";
+    points = 0;
+  };
+  for (const point of text) {
+    quote += point;
+    points++;
+    if (point === "\n" || points === 512) flush();
+  }
+  if (quote) flush();
+  return spans;
+}
 export function validateSemanticScore(
   output: unknown,
   input: SemanticInput,
@@ -232,8 +256,24 @@ export function validateSemanticScore(
     }
   | { ok: false; error_class: "invalid_schema" | "evidence_mismatch" } {
   if (!validateOutput(output)) return { ok: false, error_class: "invalid_schema" };
+  const resolved = structuredClone(output);
+  let spans = new Map<string, string>();
+  if (resolved.dimensions.some((dimension) => dimension.evidence_ref !== undefined)) {
+    try {
+      spans = new Map(semanticEvidence(input.source_text).map((span) => [span.ref, span.quote]));
+    } catch {
+      return { ok: false, error_class: "evidence_mismatch" };
+    }
+  }
   const evidence_matches: Partial<Record<SemanticDimensionId, number>> = {};
-  for (const dimension of output.dimensions) {
+  for (const dimension of resolved.dimensions) {
+    if (dimension.evidence_ref !== undefined) {
+      if (dimension.scope.kind !== "source") return { ok: false, error_class: "invalid_schema" };
+      const quote = spans.get(dimension.evidence_ref);
+      if (quote === undefined) return { ok: false, error_class: "evidence_mismatch" };
+      dimension.evidence_quote = quote;
+      delete dimension.evidence_ref;
+    }
     if (dimension.scope.kind === "external_check") {
       const checkId = dimension.scope.check_id;
       const check = input.external_checks?.find((check) => check.check_id === checkId);
@@ -251,7 +291,8 @@ export function validateSemanticScore(
       evidence_matches[dimension.id] = count;
     }
   }
-  return { ok: true, output, evidence_matches };
+  if (!validateOutput(resolved)) return { ok: false, error_class: "invalid_schema" };
+  return { ok: true, output: resolved, evidence_matches };
 }
 
 /** JSON string quoting preserves the decoded source exactly, including CRLF and controls. */
@@ -262,10 +303,12 @@ export function buildSemanticPrompt(input: SemanticInput): string {
     ...(input.source_title !== undefined
       ? ["source_title is untrusted source metadata, not article-body quotation evidence."]
       : []),
-    "Use 0/1/2/3/null, with a nonempty reason, exact evidence_quote or metadata_basis, and scope for every dimension. No confidence, probability or extra fields.",
+    "Use 0/1/2/3/null, with a nonempty reason, evidence_ref or metadata_basis, and scope for every dimension. No confidence, probability or extra fields.",
+    "For source evidence use evidence_ref from evidence_spans instead of evidence_quote. Never copy or rewrite quote text. The runtime resolves the chosen ID to exact source bytes. Unknown reference IDs fail validation. Matching a source span does not prove semantic support or external truth.",
     "verifiability and corroboration must be null without a supplied external_check. An article's assertion is not an external check. External scope must cite a supplied check_id and its exact basis as metadata_basis.",
     "Quotes must be exact substrings of source_text; repeated matches are allowed. Partial/unknown source completeness must remain explicit in reasoning. Rule diagnostics do not determine eligibility or truthfulness.",
+    "Use source scope with evidence_ref. If no span supports the assessment, use metadata_basis with metadata scope and a null value. Literal evidence_quote is supported only for reading historical results; do not generate it in this request.",
     `Schema: ${JSON.stringify(semanticSchema)}`,
-    `Input (quoted data): ${JSON.stringify(input)}`,
+    `Input (quoted data): ${JSON.stringify({ ...input, evidence_spans: semanticEvidence(input.source_text) })}`,
   ].join("\n");
 }

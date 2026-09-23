@@ -22,6 +22,7 @@ export interface BatchInput {
   policy: { sensitivity: "public"; provider_policy: "cloud_allowed" };
 }
 export interface ControlOptions {
+  defaultModel?: string;
   store: LocalConsoleStore;
   pipeline: ArticlePipeline | ((input: PipelineInput) => ArticlePipeline);
   reader: ArticleReader;
@@ -95,6 +96,7 @@ export class ConsoleControl {
         provider_policy: input.policy.provider_policy,
       },
       redactionApplied: false,
+      ...(this.#options.defaultModel ? { model: this.#options.defaultModel } : {}),
     }));
     const plans = requests.map((request) => this.#pipeline(request).plan(request));
     const batchId = `cbatch_${hashBytes(JSON.stringify(requests))}`;

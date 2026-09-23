@@ -4,6 +4,7 @@ import {
   analyzeArticle,
   buildSemanticPrompt,
   SEMANTIC_DIMENSIONS,
+  semanticEvidence,
   validateSemanticScore,
 } from "../../src/local-console/scoring.ts";
 
@@ -35,6 +36,28 @@ function output() {
     conclusion: "unknown",
   };
 }
+test("semantic source references resolve exact frozen text and reject invented or changed spans", () => {
+  const local = { ...input, source_text: "**原文** A  B。\r\n😀 第二行" };
+  const spans = semanticEvidence(local.source_text);
+  const value = output();
+  Object.assign(required(value.dimensions[0]), {
+    evidence_ref: required(spans[0]).ref,
+    scope: { kind: "source" },
+  });
+  const checked = validateSemanticScore(value, local);
+  expect(checked.ok).toBe(true);
+  if (checked.ok) expect(checked.output.dimensions[0]?.evidence_quote).toBe("**原文** A  B。\r\n");
+  expect(JSON.stringify(value)).not.toContain("evidence_quote");
+  for (const scope of [{ kind: "metadata" }, { kind: "external_check", check_id: "fake" }]) {
+    const changed = structuredClone(value);
+    Object.assign(required(changed.dimensions[0]), { scope });
+    expect(validateSemanticScore(changed, local).ok).toBe(false);
+  }
+  expect(validateSemanticScore(value, { ...local, source_text: "changed source" }).ok).toBe(false);
+  Object.assign(required(value.dimensions[0]), { evidence_quote: "other" });
+  expect(validateSemanticScore(value, local).ok).toBe(false);
+  expect(buildSemanticPrompt(local)).toContain(required(spans[0]).ref);
+});
 test("published 110-point diagnostic is separate; title fast rejection never changes semantic input or eligibility", () => {
   const normal = analyzeArticle("系统架构", body, "technology");
   expect(normal).toMatchObject({

@@ -22,6 +22,7 @@ import { ArtifactStore } from "./artifacts.ts";
 import { FixedBackupControl } from "./backup-control.ts";
 import { ConsoleControl } from "./control.ts";
 import { CURATOR_PACKAGE, CuratorRuntime, type SpawnCurator, spawnCurator } from "./curation.ts";
+import { DeepSeekProvider } from "./deepseek-provider.ts";
 import { ImaInbox } from "./ima-inbox.ts";
 import type { ImaInboxConfig } from "./inbox-types.ts";
 import {
@@ -58,6 +59,7 @@ export interface RuntimeConfig {
   source_roots: string[];
   independent_backup_root?: string;
   ima_inbox?: ImaInboxConfig;
+  provider?: { kind: "deepseek-api"; model: "deepseek-flash" | "deepseek-v4-pro" };
   dependencies: {
     bun: Binary;
     claude: Binary;
@@ -351,29 +353,50 @@ function components(
     void reaped.then(() => children.delete(reaped));
     return child;
   }
-  const provider = new ClaudeCliProvider({
-    cwd: path.join(root, "provider-work"),
-    sourceRoots: config.source_roots,
-    // IMA is optional/removable: the provider works from registered snapshots.
-    // Its fixed private cwd is already disjoint from ima_inbox in runtime validation;
-    // putting that offline root into provider guards would force a realpath at dispatch.
-    vaultRoots: [],
-    binary: config.dependencies.claude.path,
-    // Synthesis has no runtime operation in T07a1. A closed deny schema prevents accidental output acceptance.
-    outputSchemas: {
-      score: semanticSchema,
-      curate: CURATOR_WIRE_SCHEMA,
-      synthesize: {
-        type: "object",
-        additionalProperties: false,
-        properties: {},
-        not: { type: "object", additionalProperties: false, properties: {} },
-      },
+  const outputSchemas = {
+    score: semanticSchema,
+    curate: CURATOR_WIRE_SCHEMA,
+    synthesize: {
+      type: "object",
+      additionalProperties: false,
+      properties: {},
+      not: { type: "object", additionalProperties: false, properties: {} },
     },
-    timeoutMs: PROVIDER_DEFAULTS.timeoutMs,
-    maxBudgetUsd: PROVIDER_DEFAULTS.maxBudgetUsd,
-    spawn: (spec) => track((options.providerSpawn ?? spawnClaudeProcess)(spec)),
-  });
+  };
+  let apiKey = "";
+  if (config.provider?.kind === "deepseek-api") {
+    const credentialFile = path.join(root, "config", "deepseek.json");
+    try {
+      regular(credentialFile, true);
+      const credential = JSON.parse(read(credentialFile, 4096).toString("utf8"));
+      if (
+        credential.provider !== "deepseek" ||
+        credential.api_type !== "standard" ||
+        typeof credential.api_key !== "string"
+      )
+        throw new Error();
+      apiKey = credential.api_key;
+    } catch {
+      throw new Error("dependency_unavailable");
+    }
+  }
+  const provider =
+    config.provider?.kind === "deepseek-api"
+      ? new DeepSeekProvider({ apiKey, outputSchemas })
+      : new ClaudeCliProvider({
+          cwd: path.join(root, "provider-work"),
+          sourceRoots: config.source_roots,
+          // IMA is optional/removable: the provider works from registered snapshots.
+          // Its fixed private cwd is already disjoint from ima_inbox in runtime validation;
+          // putting that offline root into provider guards would force a realpath at dispatch.
+          vaultRoots: [],
+          binary: config.dependencies.claude.path,
+          // Synthesis has no runtime operation in T07a1. A closed deny schema prevents accidental output acceptance.
+          outputSchemas,
+          timeoutMs: PROVIDER_DEFAULTS.timeoutMs,
+          maxBudgetUsd: PROVIDER_DEFAULTS.maxBudgetUsd,
+          spawn: (spec) => track((options.providerSpawn ?? spawnClaudeProcess)(spec)),
+        });
   const curator = new CuratorRuntime({
     pythonPath: config.dependencies.python.path,
     packageRoot: config.dependencies.curator.package_root,
@@ -408,12 +431,16 @@ function components(
       )(store, config.ima_inbox)
     : undefined;
   const control = new ConsoleControl({
+    ...(config.provider ? { defaultModel: config.provider.model } : {}),
     store,
     reader,
     backupControl: backup,
     ...(inbox ? { inbox } : {}),
     pipeline: (input) => {
-      if (input.model !== undefined && input.model !== PROVIDER_DEFAULTS.model)
+      if (
+        (input.model ?? PROVIDER_DEFAULTS.model) !==
+        (config.provider?.model ?? PROVIDER_DEFAULTS.model)
+      )
         throw new Error("invalid_input");
       return new ArticlePipeline({ store, provider, curator, artifacts });
     },
