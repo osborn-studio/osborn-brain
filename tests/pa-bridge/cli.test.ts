@@ -4,7 +4,6 @@ import {
   existsSync,
   linkSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -19,6 +18,7 @@ import {
   runBridgeCli,
   startBridgeDemo,
 } from "../../src/cli/brain-pa-bridge.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
 
 const roots: string[] = [];
 const running: Awaited<ReturnType<typeof startBridgeDemo>>[] = [];
@@ -27,7 +27,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 function directory() {
-  const root = mkdtempSync("/private/tmp/brain-bridge-cli-test-");
+  const root = temporaryDirectory("brain-bridge-cli-test-");
   roots.push(root);
   return path.join(root, "runtime");
 }

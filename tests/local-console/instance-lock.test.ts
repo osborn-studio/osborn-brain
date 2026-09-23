@@ -1,25 +1,18 @@
 import { afterEach, expect, test } from "bun:test";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import {
   acquireInstanceLock,
   currentIdentity,
   processLiveness,
 } from "../../src/local-console/instance-lock.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
 
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 function root() {
-  const value = mkdtempSync("/private/tmp/brain-instance-");
+  const value = temporaryDirectory("brain-instance-");
   roots.push(value);
   return value;
 }

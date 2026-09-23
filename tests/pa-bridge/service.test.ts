@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 import { LocalConsoleStore } from "../../src/local-console/store.ts";
 import type { TrustedConfig } from "../../src/pa-bridge/contracts.ts";
@@ -11,6 +11,7 @@ import {
 } from "../../src/pa-bridge/result-pack.ts";
 import { BrainBridge } from "../../src/pa-bridge/service.ts";
 import { ShadowStore } from "../../src/pa-bridge/shadow.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {
@@ -18,7 +19,7 @@ afterEach(() => {
 });
 const fixtures = path.resolve(import.meta.dir, "../fixtures/pa-bridge/s1");
 export function fixture() {
-  const root = mkdtempSync("/private/tmp/brain-s2-service-");
+  const root = temporaryDirectory("brain-s2-service-");
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(path.join(root, "sources"));
   const now = () => Date.parse("2026-09-22T12:00:00.000Z");

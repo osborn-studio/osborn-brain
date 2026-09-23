@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { LocalConsoleStore } from "../../src/local-console/store.ts";
 import {
@@ -10,6 +10,7 @@ import {
   type SourceRecord,
 } from "../../src/pa-bridge/contracts.ts";
 import { FeedbackConsumer, VALUE_EVENT_TYPES } from "../../src/pa-bridge/feedback.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
 
 const rootFixture = resolve(import.meta.dir, "../fixtures/pa-bridge/s1/golden");
 const record = parseStrict(
@@ -24,7 +25,7 @@ afterEach(() => {
   for (const fn of cleanup.splice(0).reverse()) fn();
 });
 function fixture(mapped = true) {
-  const root = mkdtempSync("/private/tmp/brain-pa-feedback-");
+  const root = temporaryDirectory("brain-pa-feedback-");
   mkdirSync(join(root, "sources"));
   const options = { path: join(root, "brain.sqlite"), snapshots: join(root, "sources") };
   const store = new LocalConsoleStore(options);

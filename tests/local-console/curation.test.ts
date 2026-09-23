@@ -3,7 +3,6 @@ import {
   chmodSync,
   cpSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -24,6 +23,7 @@ import {
   CURATOR_FIXTURE_ROOT,
   fixturePython,
 } from "../fixtures/curator-package.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
 
 const packageRoot = CURATOR_FIXTURE_ROOT;
 const releaseManifest = CURATOR_FIXTURE_MANIFEST;
@@ -44,7 +44,7 @@ function chmodTree(root: string) {
   }
 }
 async function fixture(body = "\uFEFF# Synthetic\r\n😀 原文证据\r\n原文证据\n") {
-  const root = mkdtempSync("/private/tmp/brain-curation-");
+  const root = temporaryDirectory("brain-curation-");
   roots.push(root);
   for (const name of ["sources", "snapshots", "work", "artifacts"])
     mkdirSync(path.join(root, name), { mode: 0o700 });

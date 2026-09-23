@@ -4,7 +4,6 @@ import {
   cpSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -20,6 +19,7 @@ import {
   CURATOR_FIXTURE_ROOT,
   fixturePython,
 } from "../fixtures/curator-package.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
 
 function required<T>(value: T | null | undefined): T {
   if (value == null) throw new Error("missing_fixture");
@@ -39,7 +39,7 @@ function modeTree(dir: string, frozen: boolean) {
   if (frozen) chmodSync(dir, 0o500);
 }
 function fixture() {
-  const root = mkdtempSync("/private/tmp/brain-runtime-");
+  const root = temporaryDirectory("brain-runtime-");
   cleanups.push(() => {
     modeTree(root, false);
     rmSync(root, { recursive: true, force: true });

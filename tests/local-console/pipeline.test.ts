@@ -2,7 +2,6 @@ import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import {
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
@@ -38,6 +37,7 @@ import {
   CURATOR_FIXTURE_ROOT,
   fixturePython,
 } from "../fixtures/curator-package.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
 
 function required<T>(value: T | null | undefined): T {
   if (value === undefined || value === null) throw new Error("missing_fixture");
@@ -169,7 +169,7 @@ async function fixture(
   exporter: "success" | "fail" | "disabled" = "success",
   sourceInput?: { body: string; sourceKey: string },
 ) {
-  const root = mkdtempSync("/private/tmp/brain-pipeline-");
+  const root = temporaryDirectory("brain-pipeline-");
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   for (const name of ["sources", "snapshots", "work", "artifacts"])
     mkdirSync(path.join(root, name), { mode: 0o700 });

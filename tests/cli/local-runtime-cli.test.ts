@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { parseRuntimeArguments } from "../../src/cli/brain-local-runtime.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
 
 const cli = new URL("../../src/cli/brain-local-runtime.ts", import.meta.url).pathname;
 test("CLI accepts only exact check/serve --config absolute-path grammar", () => {
@@ -20,7 +21,7 @@ test("CLI accepts only exact check/serve --config absolute-path grammar", () => 
   });
 });
 test("CLI failures return bounded redacted JSON without argv, paths, config secrets or stack", async () => {
-  const root = mkdtempSync("/private/tmp/brain-runtime-cli-");
+  const root = temporaryDirectory("brain-runtime-cli-");
   try {
     const file = `${root}/private-credentials.json`;
     writeFileSync(

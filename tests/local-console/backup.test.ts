@@ -5,7 +5,6 @@ import {
   existsSync,
   linkSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -23,13 +22,14 @@ import {
 } from "../../src/local-console/backup.ts";
 import { analyzeArticle, RULE_ENGINE_VERSION } from "../../src/local-console/scoring.ts";
 import { LocalConsoleStore } from "../../src/local-console/store.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {
   for (const fn of cleanup.splice(0).reverse()) fn();
 });
 async function fixture() {
-  const root = mkdtempSync("/private/tmp/brain-backup-");
+  const root = temporaryDirectory("brain-backup-");
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   for (const dir of ["input", "snapshots", "artifacts", "backups"])
     mkdirSync(path.join(root, dir), { mode: 0o700 });
