@@ -2,13 +2,14 @@
 
 Status: development verification in progress; no cloud service installed or started.
 
-The selected Brain target is Daoplatform (Ubuntu 24.04). PA remains on Vercel,
+The preferred, conditional Brain target is Daoplatform (Ubuntu 24.04). PA remains on Vercel,
 Alpha embeds OSanalyst on Vercel, and the Mac mini retains collection. This decision
 supersedes the historical same-host PA/Brain assumption in the original D0 checklist.
 
 ## Reproducible checks
 
-The source-preview workflow runs on macOS 14 and Ubuntu 24.04 with Bun 1.3.13.
+The existing required check name `verify` is preserved as an aggregate that fails
+unless both operating systems succeed. The source-preview workflow runs on macOS 14 and Ubuntu 24.04 with Bun 1.3.13.
 Both install locked dependencies and bootstrap the pinned upstream before testing.
 
 - macOS: `bun run verify` includes the native installer tests.
@@ -17,7 +18,8 @@ Both install locked dependencies and bootstrap the pinned upstream before testin
   explicitly requires macOS, launchd and Apple's plutil. It remains required in
   the macOS job. Mock App shell tests still run on both platforms.
 - The runtime `check` preflight and synthetic fixtures resolve the platform temporary directory to a canonical parent;
-  they do not create a fake `/private/tmp` on Linux or relax symlink protections.
+  on macOS this may be the user TMPDIR rather than the sticky shared `/private/tmp`.
+  They do not create a fake `/private/tmp` on Linux or relax symlink protections.
 
 The Linux check covers the existing runtime, single-writer locks, process shutdown,
 SQLite persistence, backup/restore and synthetic PA handoff tests. Passing it does
@@ -32,34 +34,64 @@ placement is conditional on demonstrated isolation and sufficient measured headr
 if this cannot be established, use a separate instance. Docker alone does not
 isolate the host kernel, disk capacity or all I/O contention.
 
-Before any Brain process starts on Daoplatform:
+Before any deployment mutation on Daoplatform (including image pulls or network creation):
 
 1. Record the current services, ports, CPU/memory pressure, disk/inode availability,
    I/O latency and existing service health over representative busy periods. Agree
    latency/error/availability limits before a trial; an idle snapshot is insufficient.
-2. Review an explicit resource budget that leaves headroom for those services.
+2. Do not install or upgrade host packages, Docker or containerd, change account
+   privileges, or build images on the host. Review a prebuilt digest-pinned image
+   and budget its download, unpacked size and layer retention before pulling it.
+   Review an explicit resource budget that leaves headroom for those services.
    Enforce CPU, memory/swap and PID limits on Brain. Bound worker concurrency,
    model subprocess lifetime, upload size, queue size and retries. Unknown budgets
    block startup; do not use unlimited container defaults.
 3. Use a dedicated non-login UID, isolated container network and owned data volume.
+   Inspect current bridge/VPN/tunnel routes before assigning a non-overlapping subnet.
+   Network creation changes host networking and requires review before execution.
+   Use the unique compose project name `osborn-brain` and verify it is unused.
    Do not mount existing service data, credentials, the Docker socket, host root or
    host PID namespace. Drop unnecessary capabilities, disallow privilege escalation
    and use a read-only image with bounded writable temporary storage.
 4. Verify storage quota support and impose limits on article/queue growth, backups
-   and rotated logs. Ordinary bind mounts and Docker memory limits do not cap disk
+   and rotated logs (explicit Docker `max-size` and `max-file`). Ordinary bind mounts and Docker memory limits do not cap disk
    use. Verify block-I/O controls on the actual host and storage. If capacity/I/O
    cannot be bounded adequately, move Brain to a separate instance.
-5. Reserve a nonconflicting loopback port. Do not edit the existing portal, Caddy,
+5. Reserve a nonconflicting loopback port. Publish explicitly to `127.0.0.1`,
+   never to all interfaces; do not assume host firewall rules protect Docker ports. Do not edit the existing portal, Caddy,
    tunnel or database configuration. External ingress, service authentication and
    egress permissions require a separate reviewed configuration before exposure.
 6. Run only generated fixtures in the first bounded trial, with external model
-   calls disabled. Monitor existing services independently while exercising Brain
+   calls disabled and network egress denied. Monitor existing services independently while exercising Brain
    processing, disk growth, restart and backup. Stop Brain on any agreed regression
    or loss of monitoring. Record the actual host results, not just CI results.
-7. Rehearse stopping/removing only Brain, retaining its owned data for diagnosis.
+7. Rehearse stopping/removing only Brain by verified project name and ownership
+   labels, retaining its owned data for diagnosis. Never run unscoped removal,
+   pruning or volume deletion commands.
    Never restart Docker, reboot the host or stop shared services as a Brain rollback.
    Failed verification leaves Brain stopped. Production data transfer remains gated
    on grants, authenticated transport, backup/restore and single-writer handover.
 
 Deployment configuration and live trial evidence remain outstanding. This document
 sets requirements; it is not evidence that isolation has already been enforced.
+
+## Required trial record (unknown means blocked)
+
+The deployment operator must record the reviewer's approval and all values below
+before host mutation; do not invent limits from the 2-core/8-GB plan alone.
+
+| Field | Current value |
+|---|---|
+| Operator / reviewer / approved change window | unknown |
+| Baseline duration and representative load | unknown |
+| Existing-service health endpoints and baseline error/latency | unknown |
+| Maximum error rate / latency regression / outage duration | unknown |
+| CPU quota / memory / swap / PID / concurrency ceilings | unknown |
+| Data / image / log / backup byte limits and minimum free space/inodes | unknown |
+| Block device / I/O controls and measured latency threshold | unknown |
+| Monitoring interval / external monitor / automatic stop mechanism | unknown |
+| Trial duration / generated workload / rollback command and rehearsal | unknown |
+
+A monitor gap, missing value or breached threshold must stop/prevent the Brain
+trial. Quotas cannot guarantee zero disruption on a shared kernel; if the owner's
+requirement demands independence from host failures, choose a separate instance.

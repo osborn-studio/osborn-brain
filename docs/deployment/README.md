@@ -30,3 +30,10 @@ S1/S2 冻结契约、现用本地服务及原始材料均未改动。
 
 JSON 使用标准解析器，重复键按最后一个值解释；人工证据复核须使用无重复键的清单。
 输入读取、解析和检查异常均以退出码 1 关闭，不回显可能包含私有路径的异常内容。
+
+## Current topology decision
+
+The original D0 checker remains a legacy same-host checklist. For the current
+Vercel / Tencent / Mac mini decision and conditional Daoplatform placement, see
+[D1 Linux verification and isolation gates](LINUX-VERIFICATION.md). Completing
+the legacy checklist alone does not authorize this distributed deployment.
