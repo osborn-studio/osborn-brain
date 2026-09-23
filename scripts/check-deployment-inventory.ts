@@ -1,10 +1,16 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
-import { checkInventory, inventoryTemplate } from "../src/deployment/inventory.ts";
+import {
+  checkInventory,
+  distributedInventoryTemplate,
+  inventoryTemplate,
+} from "../src/deployment/inventory.ts";
 
 // File-only input: no network calls, shell execution, or live runtime configuration.
 const args = process.argv.slice(2);
 try {
-  if (args.length === 1 && args[0] === "--template") {
+  if (args.length === 1 && args[0] === "--distributed-template") {
+    console.log(JSON.stringify(distributedInventoryTemplate(), null, 2));
+  } else if (args.length === 1 && args[0] === "--template") {
     console.log(JSON.stringify(inventoryTemplate(), null, 2));
   } else if (args.length === 1 && args[0] && !args[0].startsWith("-")) {
     // O_NONBLOCK prevents a FIFO open from waiting before fstat can reject it.
@@ -32,6 +38,8 @@ try {
   }
 } catch {
   // Never echo untrusted inventory values or filesystem error messages.
-  console.error("Invalid or unreadable inventory. Use --template to generate the required shape.");
+  console.error(
+    "Invalid or unreadable inventory. Use --distributed-template (current) or --template (legacy).",
+  );
   process.exitCode = 1;
 }
