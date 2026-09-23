@@ -16,7 +16,7 @@ Both install locked dependencies and bootstrap the pinned upstream before testin
   Only `tests/ops/local-console-install.test.ts` is excluded because the installer
   explicitly requires macOS, launchd and Apple's plutil. It remains required in
   the macOS job. Mock App shell tests still run on both platforms.
-- Runtime fixtures resolve the platform temporary directory to a canonical parent;
+- The runtime `check` preflight and synthetic fixtures resolve the platform temporary directory to a canonical parent;
   they do not create a fake `/private/tmp` on Linux or relax symlink protections.
 
 The Linux check covers the existing runtime, single-writer locks, process shutdown,

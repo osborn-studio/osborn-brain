@@ -11,6 +11,7 @@ import {
   realpathSync,
   rmSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import Ajv from "ajv";
@@ -423,7 +424,7 @@ export async function checkRuntime(file: string) {
   const config = await readRuntimeConfig(file);
   await dependencies(config);
   // Exercise the exact composition with an ephemeral Store, never open/migrate the business DB.
-  const temp = mkdtempSync("/private/tmp/osborn-runtime-check-");
+  const temp = mkdtempSync(path.join(realpathSync(tmpdir()), "osborn-runtime-check-"));
   let store: LocalConsoleStore | undefined;
   try {
     const database = path.join(temp, "check.sqlite");
