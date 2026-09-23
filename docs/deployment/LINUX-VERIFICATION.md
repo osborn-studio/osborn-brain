@@ -1,6 +1,6 @@
 # D1 Linux runtime verification
 
-Status: development verification in progress; no cloud service installed or started.
+Status: Linux source validation passed; no cloud service installed or started.
 
 The preferred, conditional Brain target is Daoplatform (Ubuntu 24.04). PA remains on Vercel,
 Alpha embeds OSanalyst on Vercel, and the Mac mini retains collection. This decision
@@ -8,7 +8,7 @@ supersedes the historical same-host PA/Brain assumption in the original D0 check
 
 ## Reproducible checks
 
-The existing required check name `verify` is preserved as an aggregate that fails
+The existing check name `verify` is preserved as an aggregate that fails
 unless both operating systems succeed. The source-preview workflow runs on macOS 14 and Ubuntu 24.04 with Bun 1.3.13.
 Both install locked dependencies and bootstrap the pinned upstream before testing.
 
@@ -95,3 +95,25 @@ before host mutation; do not invent limits from the 2-core/8-GB plan alone.
 A monitor gap, missing value or breached threshold must stop/prevent the Brain
 trial. Quotas cannot guarantee zero disruption on a shared kernel; if the owner's
 requirement demands independence from host failures, choose a separate instance.
+
+## Source validation evidence (2026-09-23)
+
+[GitHub Actions run 35869366242](https://github.com/osborn-studio/osborn-brain/actions/runs/35869366242)
+verified commit `7e7de99`: Ubuntu 24.04 passed 640 tests; macOS 14 passed 679 tests;
+both also passed lint, type checking and documentation checks. The aggregate
+`verify` check passed. Lint retained 37 existing warnings.
+
+The first Linux run exposed three failures in runtime preflight due to a hardcoded
+macOS temporary path. The fix uses the canonical system temporary directory;
+existing runtime/CLI tests passed on both platforms after the fix. No safety tests
+were disabled. The only Linux exclusion is the 39-test native macOS installer file.
+
+Two Claude CLI Opus 5.5 reviews informed the revisions. The final review reported
+no blocking defect, with low-priority documentation/cancellation observations.
+Model assertions that it inspected files or executed commands are not accepted as
+verification: the reviews ran with tools disabled. The recorded CI run, not the
+model's narrative, is the source of executed-check evidence. Raw model receipts
+remain outside Git.
+
+This evidence proves source compatibility within the tested environments. It does
+not prove Daoplatform isolation, provider authentication or production readiness.

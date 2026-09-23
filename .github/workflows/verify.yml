@@ -34,7 +34,7 @@ jobs:
       - run: bun run bootstrap:gbrain
       - run: bun run ${{ matrix.command }}
 
-  # Preserve the existing required check name and require both operating systems.
+  # Preserve the existing check name and require both operating systems.
   verify:
     if: always()
     needs: runtime
