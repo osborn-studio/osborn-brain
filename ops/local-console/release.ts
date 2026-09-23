@@ -41,6 +41,7 @@ export const PRODUCT_FILES = [
     "control",
     "curation",
     "deepseek-provider",
+    "deepseek-egress",
     "health",
     "ima-source",
     "ima-inbox",
@@ -131,6 +132,15 @@ function validateInventory(root: string, id: string, installedDependency: boolea
   );
   const precedingReading =
     installedDependency && readingFiles.every((file) => !Object.hasOwn(m.files, file));
+  const providerFiles = ["deepseek-provider", "deepseek-egress"].map(
+    (name) => `src/local-console/${name}.ts`,
+  );
+  const precedingProvider =
+    installedDependency && providerFiles.every((file) => !Object.hasOwn(m.files, file));
+  const precedingEgress =
+    installedDependency &&
+    Object.hasOwn(m.files, "src/local-console/deepseek-provider.ts") &&
+    !Object.hasOwn(m.files, "src/local-console/deepseek-egress.ts");
   const directories: string[] = [];
   if (
     inventory(root, false, directories).join() !==
@@ -145,7 +155,9 @@ function validateInventory(root: string, id: string, installedDependency: boolea
       (file) =>
         (!precedingClosure || !inboxFiles.includes(file)) &&
         (!precedingQuotes || file !== "src/local-console/quote-references.ts") &&
-        (!precedingReading || !readingFiles.includes(file)),
+        (!precedingReading || !readingFiles.includes(file)) &&
+        (!precedingProvider || !providerFiles.includes(file)) &&
+        (!precedingEgress || file !== "src/local-console/deepseek-egress.ts"),
     ),
     ...Object.keys(dependencyPins),
     "curator-release/release.json",

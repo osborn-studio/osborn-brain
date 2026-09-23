@@ -1,0 +1,14 @@
+[Unit]
+Description=Brain fixed DeepSeek Unix socket
+[Socket]
+ListenStream=/run/osborn-brain-egress/deepseek.sock
+SocketUser=root
+SocketGroup=osborn-brain
+SocketMode=0660
+DirectoryMode=0755
+RemoveOnStop=true
+TriggerLimitIntervalSec=0
+PollLimitIntervalSec=2s
+PollLimitBurst=10
+[Install]
+WantedBy=sockets.target

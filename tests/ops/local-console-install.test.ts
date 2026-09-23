@@ -201,6 +201,21 @@ test("pre-reading dependency closure remains valid but incomplete reading closur
   );
 }, 30_000);
 
+test("historical provider closures remain usable only as pinned Curator dependencies", async () => {
+  const f = fixture();
+  const release = await build(f);
+  const { validateInstalledDependencyRelease } = await import("../../ops/local-console/release.ts");
+  for (const removed of [["deepseek-provider", "deepseek-egress"], ["deepseek-egress"]]) {
+    const previous = await precedingRelease(f, release, removed);
+    expect(validateInstalledDependencyRelease(previous.root, previous.id).id).toBe(previous.id);
+    expect(() => validateRelease(previous.root, previous.id)).toThrow("release_inventory_mismatch");
+  }
+  const invalid = await precedingRelease(f, release, ["deepseek-provider"]);
+  expect(() => validateInstalledDependencyRelease(invalid.root, invalid.id)).toThrow(
+    "release_inventory_mismatch",
+  );
+}, 30_000);
+
 test("a complete pre-inbox release can remain a frozen Curator dependency but cannot be activated", async () => {
   const f = fixture();
   const release = await build(f);

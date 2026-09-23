@@ -22,6 +22,11 @@ import { ArtifactStore } from "./artifacts.ts";
 import { FixedBackupControl } from "./backup-control.ts";
 import { ConsoleControl } from "./control.ts";
 import { CURATOR_PACKAGE, CuratorRuntime, type SpawnCurator, spawnCurator } from "./curation.ts";
+import {
+  checkDeepSeekEgress,
+  deepSeekEgressFetch,
+  EGRESS_CREDENTIAL_PLACEHOLDER,
+} from "./deepseek-egress.ts";
 import { DeepSeekProvider } from "./deepseek-provider.ts";
 import { ImaInbox } from "./ima-inbox.ts";
 import type { ImaInboxConfig } from "./inbox-types.ts";
@@ -59,7 +64,11 @@ export interface RuntimeConfig {
   source_roots: string[];
   independent_backup_root?: string;
   ima_inbox?: ImaInboxConfig;
-  provider?: { kind: "deepseek-api"; model: "deepseek-flash" | "deepseek-v4-pro" };
+  provider?: {
+    kind: "deepseek-api";
+    model: "deepseek-flash" | "deepseek-v4-pro";
+    transport?: "unix-egress";
+  };
   dependencies: {
     bun: Binary;
     claude: Binary;
@@ -364,7 +373,10 @@ function components(
     },
   };
   let apiKey = "";
-  if (config.provider?.kind === "deepseek-api") {
+  if (config.provider?.transport === "unix-egress") {
+    checkDeepSeekEgress();
+    apiKey = EGRESS_CREDENTIAL_PLACEHOLDER;
+  } else if (config.provider?.kind === "deepseek-api") {
     const credentialFile = path.join(root, "config", "deepseek.json");
     try {
       regular(credentialFile, true);
@@ -382,7 +394,11 @@ function components(
   }
   const provider =
     config.provider?.kind === "deepseek-api"
-      ? new DeepSeekProvider({ apiKey, outputSchemas })
+      ? new DeepSeekProvider({
+          apiKey,
+          outputSchemas,
+          ...(config.provider.transport === "unix-egress" ? { fetch: deepSeekEgressFetch } : {}),
+        })
       : new ClaudeCliProvider({
           cwd: path.join(root, "provider-work"),
           sourceRoots: config.source_roots,

@@ -11,7 +11,8 @@
       "required": ["kind", "model"],
       "properties": {
         "kind": { "const": "deepseek-api" },
-        "model": { "enum": ["deepseek-flash", "deepseek-v4-pro"] }
+        "model": { "enum": ["deepseek-flash", "deepseek-v4-pro"] },
+        "transport": { "const": "unix-egress" }
       }
     },
     "schema_version": {
