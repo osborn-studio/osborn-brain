@@ -37,3 +37,34 @@ The original D0 checker remains a legacy same-host checklist. For the current
 Vercel / Tencent / Mac mini decision and conditional Daoplatform placement, see
 [D1 Linux verification and isolation gates](LINUX-VERIFICATION.md). Completing
 the legacy checklist alone does not authorize this distributed deployment.
+
+## D0 本机只读观测
+
+在待核查机器上使用现有 Bun 运行（不安装或重启服务）：
+
+```sh
+bun scripts/probe-deployment-host.ts --path /existing/data/directory
+```
+
+必须显式指定已存在的绝对目录。输出只来自执行机器的 OS API 与该目录所在文件系统：
+内核、架构、OS 可见 CPU 数、内存字节数、磁盘总量/空闲/可用字节数、Bun 版本、
+观测时间和主机自行报告的 hostname。容量以十进制字符串保存，避免大整数精度丢失。
+目录符号链接会解析，输出同时列出请求路径与解析路径；不读取目录内文件内容。
+
+退出 0 仅表示观测成功；错误退出 1 且不回显路径。输出含基础设施信息，应保存于
+仓库外受控位置。它不自动填充 D0 清单，也不签署证据或证明云实例身份。
+操作者须把腾讯云控制台实例/地域证据与执行机器对应，再将适当值和观测文件引用
+填入清单；Mac 上的测试只证明探针可执行，不能充当云服务器验收。
+
+CPU/内存受虚拟化和容器环境影响，不等于容器配额或可分配额度；磁盘观测不是目录
+占用量，也不证明备份。网络文件系统的元数据调用可能等待挂载恢复，应选择已知
+本地目录。服务配额、地域、数据库、代理、进程管理、备份、RPO/RTO 与切换窗口
+均留在 `unmeasured`，不会根据硬件容量或 hostname 猜测。
+
+探针版本由 `probeVersion` 标识；OS 无法枚举 CPU 时计数为 null，并列入未测项。
+`osReportedFreeBytes` 的语义随 OS/runtime 变化，不用于跨平台比较空闲率。
+文件系统字节按 Node/Bun statfs 暴露的 bsize 计算；仅适用于该计数单位与分配块单位
+一致的文件系统（应在目标 ext4/APFS 等本地盘复核），不宣称支持任意 FUSE/网络挂载。
+探针不是原子快照；采样期间重挂载或路径被替换会影响对应关系，盘点期间须保持目录稳定。
+上线盘点时必须用 `df -B1 <directory>` 与探针输出交叉核对块单位；未核对前不得把
+磁盘字节结果视为已验证容量证据。开发验证见 [探针验证记录](HOST-PROBE-VERIFICATION.md)。
