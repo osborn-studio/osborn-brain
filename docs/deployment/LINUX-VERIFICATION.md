@@ -1,6 +1,7 @@
 # D1 Linux runtime verification
 
-Status: Linux source validation passed; no cloud service installed or started.
+Status: Linux source validation passed at `7e7de99` as recorded below; the PR7/PR8
+integrated head requires a fresh CI run. No cloud service installed or started.
 
 The preferred, conditional Brain target is Daoplatform (Ubuntu 24.04). PA remains on Vercel,
 Alpha embeds OSanalyst on Vercel, and the Mac mini retains collection. This decision

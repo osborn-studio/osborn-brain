@@ -42,8 +42,9 @@ bun scripts/check-deployment-inventory.ts /tmp/brain-inventory.json
 `evidenceVerified: false` 和 `productionAuthorized: false`。报告不回显事实值或证据路径。
 仅读取普通文件；实际读取限制 128 KiB、每个字符串 4096 个 UTF-16 代码单元；仅接受固定字段，防止拼写错误被忽略。
 
-以下仅适用于历史 `/1`：后续仍需真实 D0 盘点与操作者复核、D0-P 主机决策、D1 Linux/权限/传输契约、
+两版均仍需真实 D0 盘点与操作者复核、D1 Linux/权限/传输契约、
 D2 隔离演练、D3 连接器、D4 恢复、D5 经确认的切换窗口、D6 现场验收。
+D0-P 同机主机决策仅适用于历史 `/1`；当前 D0–D6 门槛以 [部署边界](TOPOLOGY.md) 为准。
 S1/S2 冻结契约、现用本地服务及原始材料均未改动。
 
 JSON 使用标准解析器，重复键按最后一个值解释；人工证据复核须使用无重复键的清单。
@@ -87,6 +88,9 @@ CLI 错误帮助文本新增 `/2` 提示；`/1` 输入、报告和退出码兼�
 ```sh
 bun scripts/probe-deployment-host.ts --path /existing/data/directory
 ```
+
+若目标主机没有 Bun，不为此安装宿主机软件；探针标记为未执行，使用现有系统工具
+进行只读观测并记录来源。上传探针或其他文件同样须遵守部署变更门槛。
 
 必须显式指定已存在的绝对目录。输出只来自执行机器的 OS API 与该目录所在文件系统：
 内核、架构、OS 可见 CPU 数、内存字节数、磁盘总量/空闲/可用字节数、Bun 版本、
