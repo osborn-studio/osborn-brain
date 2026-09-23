@@ -3,7 +3,6 @@ import * as fs from "node:fs";
 import {
   linkSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -15,6 +14,7 @@ import { hashBytes, snapshotLocalSource } from "../../src/capture/local-source.t
 import { ArtifactStore, buildArtifact } from "../../src/local-console/artifacts.ts";
 import { readSafe, safePath, stableJson } from "../../src/local-console/curation.ts";
 import { buildQuoteCatalog } from "../../src/local-console/quote-references.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -22,7 +22,7 @@ afterEach(() => {
 });
 
 test("publication hard-link aliases preserve strict path and symlink checks", () => {
-  const root = mkdtempSync("/private/tmp/brain-artifact-path-");
+  const root = temporaryDirectory("brain-artifact-path-");
   roots.push(root);
   const staged = path.join(root, ".pending.json");
   const published = path.join(root, "artifact.json");
@@ -76,7 +76,7 @@ test("publication hard-link aliases preserve strict path and symlink checks", ()
 });
 
 async function fixture() {
-  const root = mkdtempSync("/private/tmp/brain-artifact-");
+  const root = temporaryDirectory("brain-artifact-");
   roots.push(root);
   for (const name of ["sources", "snapshots", "artifacts"])
     mkdirSync(path.join(root, name), { mode: 0o700 });

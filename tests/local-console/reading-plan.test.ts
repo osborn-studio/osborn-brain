@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { hashBytes } from "../../src/capture/local-source.ts";
 import { imaSourceKey, parseImaMarkdown } from "../../src/local-console/ima-source.ts";
 import { estimateReadingMinutes, ReadingPlanner } from "../../src/local-console/reading-plan.ts";
@@ -10,13 +10,14 @@ import type {
 } from "../../src/local-console/reading-types.ts";
 import { analyzeArticle, SEMANTIC_DIMENSIONS } from "../../src/local-console/scoring.ts";
 import { LocalConsoleStore } from "../../src/local-console/store.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {
   for (const fn of cleanup.splice(0).reverse()) fn();
 });
 function fixture() {
-  const root = mkdtempSync("/private/tmp/brain-reading-plan-");
+  const root = temporaryDirectory("brain-reading-plan-");
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(`${root}/input`);
   mkdirSync(`${root}/snapshots`);

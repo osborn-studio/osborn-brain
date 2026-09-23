@@ -15,7 +15,11 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -24,4 +28,7 @@ jobs:
           bun-version: 1.3.13
       - run: bun install --frozen-lockfile
       - run: bun run bootstrap:gbrain
-      - run: bun run verify
+      - if: runner.os == 'macOS'
+        run: bun run verify
+      - if: runner.os == 'Linux'
+        run: bun run verify:linux

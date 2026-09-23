@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { handleControlApi, SessionManager } from "../../src/local-console/api.ts";
 import { ConsoleControl } from "../../src/local-console/control.ts";
@@ -21,6 +21,7 @@ import {
 import { FeedbackConsumer } from "../../src/pa-bridge/feedback.ts";
 import { BrainBridge } from "../../src/pa-bridge/service.ts";
 import { ShadowStore } from "../../src/pa-bridge/shadow.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
 
 const fixtureRoot = resolve(import.meta.dir, "../fixtures/pa-bridge/s1/golden");
 const source = parseStrict(
@@ -34,7 +35,7 @@ afterEach(() => {
   for (const close of cleanups.splice(0).reverse()) close();
 });
 async function fixture() {
-  const root = mkdtempSync("/private/tmp/brain-s2-access-");
+  const root = temporaryDirectory("brain-s2-access-");
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "snapshots"));
   let time = Date.parse("2026-09-22T12:00:00.000Z");
@@ -311,7 +312,7 @@ test("legacy Wiki HTTP cannot relabel a PA parent as local; internal acceptance 
 });
 
 test("same-body PA versions keep independent local identities, expiry and exact citation targets", async () => {
-  const root = mkdtempSync("/private/tmp/brain-s2-same-body-");
+  const root = temporaryDirectory("brain-s2-same-body-");
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "snapshots"));
   let time = Date.parse("2026-09-22T12:00:00.000Z");

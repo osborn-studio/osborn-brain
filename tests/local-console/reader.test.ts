@@ -1,16 +1,17 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ArtifactStore } from "../../src/local-console/artifacts.ts";
 import { ArticleReader } from "../../src/local-console/reader.ts";
 import { LocalConsoleStore } from "../../src/local-console/store.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {
   for (const fn of cleanup.splice(0).reverse()) fn();
 });
 async function fixture() {
-  const root = mkdtempSync("/private/tmp/brain-reader-");
+  const root = temporaryDirectory("brain-reader-");
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   for (const name of ["source", "snapshots", "artifacts"])
     mkdirSync(path.join(root, name), { mode: 0o700 });

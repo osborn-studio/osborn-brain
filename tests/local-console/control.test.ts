@@ -1,11 +1,12 @@
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { ConsoleControl } from "../../src/local-console/control.ts";
 import { ArticlePipeline } from "../../src/local-console/pipeline.ts";
 import type { ArticleReader } from "../../src/local-console/reader.ts";
 import { LocalConsoleStore } from "../../src/local-console/store.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
 
 const cleanup: (() => void)[] = [];
 function required<T>(value: T | null | undefined): T {
@@ -16,7 +17,7 @@ afterEach(() => {
   for (const fn of cleanup.splice(0).reverse()) fn();
 });
 async function fixture() {
-  const root = mkdtempSync("/private/tmp/brain-control-");
+  const root = temporaryDirectory("brain-control-");
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   for (const name of ["sources", "snapshots"]) mkdirSync(path.join(root, name));
   const options = {

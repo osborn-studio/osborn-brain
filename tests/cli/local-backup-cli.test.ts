@@ -1,15 +1,16 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { runBackupCli } from "../../src/cli/brain-local-backup.ts";
 import { LocalConsoleStore } from "../../src/local-console/store.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
 
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 function fixture() {
-  const root = mkdtempSync("/private/tmp/backup-cli-");
+  const root = temporaryDirectory("backup-cli-");
   roots.push(root);
   for (const dir of ["sources", "artifacts", "backups"])
     mkdirSync(path.join(root, dir), { mode: 0o700 });

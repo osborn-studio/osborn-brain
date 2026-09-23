@@ -1,16 +1,17 @@
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { FixedBackupControl } from "../../src/local-console/backup-control.ts";
 import { LocalConsoleStore } from "../../src/local-console/store.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {
   for (const fn of cleanup.splice(0).reverse()) fn();
 });
 async function fixture(independent = false) {
-  const root = mkdtempSync("/private/tmp/backup-control-");
+  const root = temporaryDirectory("backup-control-");
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   for (const dir of ["snapshots", "artifacts", "internal", "independent", "input"])
     mkdirSync(path.join(root, dir), { mode: 0o700 });

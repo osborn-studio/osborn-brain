@@ -1,15 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { ImaInbox } from "../../src/local-console/ima-inbox.ts";
 import { LocalConsoleStore } from "../../src/local-console/store.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
 
 const cleanup: (() => void | Promise<void>)[] = [];
 afterEach(async () => {
@@ -19,7 +12,7 @@ function note(id = "article1", body = "真正的正文，有原文依据。", at
   return `---\nsource: ima\nmedia_id: ${id}\nkb_id: library1\nmedia_type: wechat\ntitle: 收件测试\nsynced_at: "${at}"\ncontent_format: markdown-from-html\nsource_url: "https://mp.weixin.qq.com/s/example"\n---\n${body}\n`;
 }
 function fixture() {
-  const root = mkdtempSync("/private/tmp/brain-ima-scan-");
+  const root = temporaryDirectory("brain-ima-scan-");
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   const input = `${root}/input`,
     snapshots = `${root}/snapshots`;
