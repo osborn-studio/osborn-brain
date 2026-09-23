@@ -22,6 +22,10 @@ export interface BatchInput {
   policy: { sensitivity: "public"; provider_policy: "cloud_allowed" };
 }
 export interface ControlOptions {
+  /** Trusted runtime mode; HTTP callers cannot enable this capability. */
+  cloudMachineMode?: boolean;
+  machineControl?: { status(): object; abandon(id: string): object };
+  defaultModel?: string;
   store: LocalConsoleStore;
   pipeline: ArticlePipeline | ((input: PipelineInput) => ArticlePipeline);
   reader: ArticleReader;
@@ -71,6 +75,7 @@ export class ConsoleControl {
     return typeof pipeline === "function" ? pipeline(input) : pipeline;
   }
   batch(input: BatchInput) {
+    if (this.#options.cloudMachineMode) throw new Error("cloud_machine_only");
     if (this.#draining) throw new Error("control_busy");
     exactKeys(input, ["version_ids", "question", "revision", "policy"]);
     exactKeys(input.policy, ["sensitivity", "provider_policy"]);
@@ -95,6 +100,7 @@ export class ConsoleControl {
         provider_policy: input.policy.provider_policy,
       },
       redactionApplied: false,
+      ...(this.#options.defaultModel ? { model: this.#options.defaultModel } : {}),
     }));
     const plans = requests.map((request) => this.#pipeline(request).plan(request));
     const batchId = `cbatch_${hashBytes(JSON.stringify(requests))}`;
@@ -225,7 +231,19 @@ export class ConsoleControl {
       paused: this.#options.store.isPaused(),
       active: this.#current !== null,
       background_error: this.#lastError,
+      ...(this.#options.machineControl ? { machine: this.#options.machineControl.status() } : {}),
     };
+  }
+  abandonMachine(input: unknown) {
+    exactKeys(input, ["state_id"]);
+    const id = (input as { state_id: unknown }).state_id;
+    if (
+      typeof id !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)
+    )
+      throw new Error("invalid_input");
+    if (this.#draining || !this.#options.machineControl) throw new Error("control_busy");
+    return this.#options.machineControl.abandon(id);
   }
   pause() {
     this.#options.store.setPaused(true);
@@ -237,6 +255,12 @@ export class ConsoleControl {
     // failed/outcome_unknown/conflict jobs, and never invents liveness evidence for old leases.
     for (const jobId of this.#options.store.pendingControlInputs()) {
       const input = this.#options.store.processingInput(jobId) as unknown as PipelineInput;
+      if (
+        this.#options.cloudMachineMode &&
+        input.revision.startsWith("pa_") &&
+        input.policy.sensitivity === "internal"
+      )
+        continue;
       if (input.policy.sensitivity !== "public" || input.policy.provider_policy !== "cloud_allowed")
         throw new Error("invalid_input");
       this.#enqueue({ input, batchId: this.#options.store.jobBudget(jobId) });

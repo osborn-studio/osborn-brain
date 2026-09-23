@@ -166,6 +166,21 @@ test("strict Brain envelope retains provenance, partial source, all offsets and 
   ).toThrow();
   expect(readFileSync(f.input.snapshot.raw_path)).toEqual(f.bytes);
 });
+test("DeepSeek artifact preserves provider identity through publish and read", async () => {
+  const f = await fixture();
+  const artifact = buildArtifact({
+    ...f.input,
+    providerEnvelope: {
+      ...f.input.providerEnvelope,
+      provider: "deepseek-api",
+      requested_model: "deepseek-flash",
+      actual_models: ["deepseek-flash"],
+    },
+  });
+  expect(f.store.publish(artifact).status).toBe("created");
+  expect(f.store.read(artifact.artifact_id).provider_envelope.provider).toBe("deepseek-api");
+  expect(f.store.read(artifact.artifact_id).semantic_support).toBe("unchecked");
+});
 test("reference artifact retains wire output, resolves a source span and rejects mapping or wire tampering", async () => {
   const f = await fixture();
   const catalog = buildQuoteCatalog(f.bytes, f.input.snapshot.source_key);

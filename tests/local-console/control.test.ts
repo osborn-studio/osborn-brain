@@ -87,6 +87,30 @@ async function fixture() {
   };
 }
 
+test("cloud mode cannot submit public batches or resume its internal jobs through the local queue", async () => {
+  const f = await fixture();
+  const control = new ConsoleControl({
+    store: f.store,
+    pipeline: f.pipeline,
+    reader: f.reader,
+    cloudMachineMode: true,
+  });
+  expect(() => control.batch(f.input)).toThrow("cloud_machine_only");
+  const version = required(f.ids[0]);
+  const input = {
+    version_id: version,
+    revision: "pa_11111111-1111-4111-8111-111111111111",
+    question: "Synthetic",
+    policy: { sensitivity: "internal" as const, provider_policy: "cloud_allowed" as const },
+    redactionApplied: false,
+  };
+  f.store.registerProcessingBatch([f.pipeline.plan(input)], "cloud_test_batch");
+  control.resume();
+  await control.idle();
+  expect(f.visits).toHaveLength(0);
+  expect(f.store.isPaused()).toBe(false);
+});
+
 test("batch pre-registers all jobs under one fixed budget and continues without a client", async () => {
   const f = await fixture();
   const accepted = f.control.batch(f.input);

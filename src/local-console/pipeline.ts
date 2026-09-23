@@ -38,7 +38,7 @@ import {
   STAGES,
 } from "./store.ts";
 
-export const PIPELINE_PROMPT_VERSION = "t04b-v4-source-refs";
+export const PIPELINE_PROMPT_VERSION = "t04b-v6-score-source-refs";
 export interface PipelineInput {
   readonly version_id: string;
   readonly revision: string;

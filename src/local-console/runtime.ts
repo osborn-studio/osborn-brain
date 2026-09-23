@@ -18,10 +18,20 @@ import Ajv from "ajv";
 import runtimeSchema from "../../config/local-runtime.schema.json" with { type: "json" };
 import semanticSchema from "../../config/local-semantic-score.schema.json" with { type: "json" };
 import { hashBytes } from "../capture/local-source.ts";
+import { machineProcessor } from "../cloud-machine/processor.ts";
+import { startMachineRunner } from "../cloud-machine/runner.ts";
+import { checkPaEgress } from "../cloud-machine/transport.ts";
+import { MachineWorker } from "../cloud-machine/worker.ts";
 import { ArtifactStore } from "./artifacts.ts";
 import { FixedBackupControl } from "./backup-control.ts";
 import { ConsoleControl } from "./control.ts";
 import { CURATOR_PACKAGE, CuratorRuntime, type SpawnCurator, spawnCurator } from "./curation.ts";
+import {
+  checkDeepSeekEgress,
+  deepSeekEgressFetch,
+  EGRESS_CREDENTIAL_PLACEHOLDER,
+} from "./deepseek-egress.ts";
+import { DeepSeekProvider } from "./deepseek-provider.ts";
 import { ImaInbox } from "./ima-inbox.ts";
 import type { ImaInboxConfig } from "./inbox-types.ts";
 import {
@@ -58,6 +68,12 @@ export interface RuntimeConfig {
   source_roots: string[];
   independent_backup_root?: string;
   ima_inbox?: ImaInboxConfig;
+  cloud_machine?: { owner: string; producer_commit: string; max_jobs: number };
+  provider?: {
+    kind: "deepseek-api";
+    model: "deepseek-flash" | "deepseek-v4-pro";
+    transport?: "unix-egress";
+  };
   dependencies: {
     bun: Binary;
     claude: Binary;
@@ -163,6 +179,13 @@ export async function readRuntimeConfig(file: string): Promise<RuntimeConfig> {
   }
   if (!validate(data)) throw new Error("invalid_config");
   const config = structuredClone(data);
+  if (
+    config.cloud_machine &&
+    (config.provider?.transport !== "unix-egress" ||
+      config.ima_inbox ||
+      config.source_roots.length !== 1)
+  )
+    throw new Error("invalid_config");
   if (config.service.uid !== process.getuid?.() || process.geteuid?.() !== config.service.uid)
     throw new Error("wrong_user");
   privateDirectory(config.runtime_root);
@@ -351,29 +374,57 @@ function components(
     void reaped.then(() => children.delete(reaped));
     return child;
   }
-  const provider = new ClaudeCliProvider({
-    cwd: path.join(root, "provider-work"),
-    sourceRoots: config.source_roots,
-    // IMA is optional/removable: the provider works from registered snapshots.
-    // Its fixed private cwd is already disjoint from ima_inbox in runtime validation;
-    // putting that offline root into provider guards would force a realpath at dispatch.
-    vaultRoots: [],
-    binary: config.dependencies.claude.path,
-    // Synthesis has no runtime operation in T07a1. A closed deny schema prevents accidental output acceptance.
-    outputSchemas: {
-      score: semanticSchema,
-      curate: CURATOR_WIRE_SCHEMA,
-      synthesize: {
-        type: "object",
-        additionalProperties: false,
-        properties: {},
-        not: { type: "object", additionalProperties: false, properties: {} },
-      },
+  const outputSchemas = {
+    score: semanticSchema,
+    curate: CURATOR_WIRE_SCHEMA,
+    synthesize: {
+      type: "object",
+      additionalProperties: false,
+      properties: {},
+      not: { type: "object", additionalProperties: false, properties: {} },
     },
-    timeoutMs: PROVIDER_DEFAULTS.timeoutMs,
-    maxBudgetUsd: PROVIDER_DEFAULTS.maxBudgetUsd,
-    spawn: (spec) => track((options.providerSpawn ?? spawnClaudeProcess)(spec)),
-  });
+  };
+  let apiKey = "";
+  if (config.provider?.transport === "unix-egress") {
+    checkDeepSeekEgress();
+    apiKey = EGRESS_CREDENTIAL_PLACEHOLDER;
+  } else if (config.provider?.kind === "deepseek-api") {
+    const credentialFile = path.join(root, "config", "deepseek.json");
+    try {
+      regular(credentialFile, true);
+      const credential = JSON.parse(read(credentialFile, 4096).toString("utf8"));
+      if (
+        credential.provider !== "deepseek" ||
+        credential.api_type !== "standard" ||
+        typeof credential.api_key !== "string"
+      )
+        throw new Error();
+      apiKey = credential.api_key;
+    } catch {
+      throw new Error("dependency_unavailable");
+    }
+  }
+  const provider =
+    config.provider?.kind === "deepseek-api"
+      ? new DeepSeekProvider({
+          apiKey,
+          outputSchemas,
+          ...(config.provider.transport === "unix-egress" ? { fetch: deepSeekEgressFetch } : {}),
+        })
+      : new ClaudeCliProvider({
+          cwd: path.join(root, "provider-work"),
+          sourceRoots: config.source_roots,
+          // IMA is optional/removable: the provider works from registered snapshots.
+          // Its fixed private cwd is already disjoint from ima_inbox in runtime validation;
+          // putting that offline root into provider guards would force a realpath at dispatch.
+          vaultRoots: [],
+          binary: config.dependencies.claude.path,
+          // Synthesis has no runtime operation in T07a1. A closed deny schema prevents accidental output acceptance.
+          outputSchemas,
+          timeoutMs: PROVIDER_DEFAULTS.timeoutMs,
+          maxBudgetUsd: PROVIDER_DEFAULTS.maxBudgetUsd,
+          spawn: (spec) => track((options.providerSpawn ?? spawnClaudeProcess)(spec)),
+        });
   const curator = new CuratorRuntime({
     pythonPath: config.dependencies.python.path,
     packageRoot: config.dependencies.curator.package_root,
@@ -389,6 +440,30 @@ function components(
     sourceRoots: config.source_roots,
   });
   const reader = new ArticleReader(store, artifacts);
+  const machine = config.cloud_machine
+    ? (() => {
+        checkPaEgress();
+        const intakeRoot = config.source_roots[0];
+        if (!intakeRoot || !config.provider) throw new Error("invalid_config");
+        privateDirectory(intakeRoot);
+        return new MachineWorker({
+          owner: config.cloud_machine.owner,
+          maxJobs: config.cloud_machine.max_jobs,
+          model: config.provider.model,
+          store,
+          process: machineProcessor({
+            store,
+            provider,
+            curator,
+            artifacts,
+            reader,
+            intakeRoot,
+            producerCommit: config.cloud_machine.producer_commit,
+            model: config.provider.model,
+          }),
+        });
+      })()
+    : undefined;
   const backup = new FixedBackupControl({
     store,
     databasePath,
@@ -408,17 +483,22 @@ function components(
       )(store, config.ima_inbox)
     : undefined;
   const control = new ConsoleControl({
+    ...(machine ? { cloudMachineMode: true, machineControl: machine } : {}),
+    ...(config.provider ? { defaultModel: config.provider.model } : {}),
     store,
     reader,
     backupControl: backup,
     ...(inbox ? { inbox } : {}),
     pipeline: (input) => {
-      if (input.model !== undefined && input.model !== PROVIDER_DEFAULTS.model)
+      if (
+        (input.model ?? PROVIDER_DEFAULTS.model) !==
+        (config.provider?.model ?? PROVIDER_DEFAULTS.model)
+      )
         throw new Error("invalid_input");
       return new ArticlePipeline({ store, provider, curator, artifacts });
     },
   });
-  return { control, backup, inbox, drainChildren: () => Promise.all(children) };
+  return { control, backup, inbox, machine, drainChildren: () => Promise.all(children) };
 }
 export async function checkRuntime(file: string) {
   const config = await readRuntimeConfig(file);
@@ -463,6 +543,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
   let store: LocalConsoleStore | undefined;
   let server: ReturnType<typeof startConsole> | undefined;
   let scanner: Pick<ImaInbox, "start" | "scan" | "view" | "source" | "stop"> | undefined;
+  let machineRunner: ReturnType<typeof startMachineRunner> | undefined;
   try {
     const database = path.join(config.runtime_root, "brain.sqlite");
     store = new LocalConsoleStore({
@@ -477,7 +558,12 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
       return false;
     });
     store.recoverSnapshots();
-    const { control, backup, inbox, drainChildren } = components(config, store, database, options);
+    const { control, backup, inbox, machine, drainChildren } = components(
+      config,
+      store,
+      database,
+      options,
+    );
     scanner = inbox;
     server = (options.listen ?? startConsole)({
       port: config.service.port,
@@ -490,6 +576,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
     inbox?.start();
     backup.rediscover();
     if (!store.isPaused()) control.resume();
+    if (machine) machineRunner = startMachineRunner(machine, store, config.runtime_root);
     const liveStore = store,
       liveServer = server;
     let closing: Promise<{ timed_out: boolean; lock_released: boolean }> | undefined;
@@ -503,6 +590,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
         closing ??= (async () => {
           // Clear the collector timer synchronously before waiting on accepted HTTP work.
           const inboxStopped = inbox?.stop();
+          const machineStopped = machineRunner?.stop();
           void inboxStopped?.catch(() => {});
           control.beginDrain();
           let timer: ReturnType<typeof setTimeout> | undefined;
@@ -511,6 +599,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
             // can still start a backup after reading its body; observe drains only afterwards.
             await liveServer.stop(false);
             if (inboxStopped) await inboxStopped;
+            if (machineStopped) await machineStopped;
             await Promise.all([control.idle(), backup.idle()]);
             await drainChildren();
             return true;
@@ -537,6 +626,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
   } catch (error) {
     await server?.stop(true);
     await scanner?.stop();
+    await machineRunner?.stop();
     store?.close();
     lock.release();
     throw error;

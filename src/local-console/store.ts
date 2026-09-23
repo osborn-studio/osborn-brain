@@ -265,6 +265,13 @@ export class LocalConsoleStore {
       this.#db.run("PRAGMA synchronous = FULL");
       this.#db.run("PRAGMA journal_mode = WAL");
       this.#migrate();
+      // Additive performance indexes; older v4 readers remain compatible. No journal/body rewrite.
+      this.#db.run(
+        "CREATE INDEX IF NOT EXISTS events_bridge_lookup ON events(json_extract(event_json,'$.aggregate_type'),json_extract(event_json,'$.payload.decision'),json_extract(event_json,'$.aggregate_id'),offset DESC)",
+      );
+      this.#db.run(
+        "CREATE INDEX IF NOT EXISTS events_source_access_lookup ON events(json_extract(event_json,'$.payload.record.version_id'),offset DESC) WHERE json_extract(event_json,'$.aggregate_type')='pa_bridge' AND json_extract(event_json,'$.payload.decision')='source_access'",
+      );
       // Receipts share this transaction domain; protect the database and WAL sidecars.
       for (const file of [options.path, `${options.path}-wal`, `${options.path}-shm`])
         if (existsSync(file)) chmodSync(file, 0o600);
@@ -692,6 +699,30 @@ export class LocalConsoleStore {
 
   /** Explicit processing revision only. Re-import and model selection never invoke this. */
   createProcessing(versionId: string, spec: ProcessingSpec): void {
+    const machineSource = JSON.parse(this.#version(versionId).snapshot_json) as SourceSnapshot;
+    if (machineSource.source_key.startsWith("pa-machine:")) {
+      const grant = this.latestBridgeRecord(
+        "cloud_machine_source",
+        spec.revision.replace(/^pa_/, ""),
+      );
+      const pins = grant?.pins as Record<string, unknown> | undefined;
+      const job = grant?.job as Record<string, unknown> | undefined;
+      const policy = spec.config.policy as Record<string, unknown> | undefined;
+      if (
+        !grant ||
+        !pins ||
+        !job ||
+        spec.revision !== `pa_${grant.job_id}` ||
+        machineSource.source_key !==
+          `pa-machine:${job.user_id}:${pins.item_id}:${pins.revision_id}` ||
+        pins.body_hash !== machineSource.raw_sha256 ||
+        spec.config.model !== grant.model ||
+        policy?.sensitivity !== "internal" ||
+        policy?.provider_policy !== "cloud_allowed" ||
+        !this.sourceAccessAllowed(versionId)
+      )
+        throw new Error("external_processing_denied");
+    }
     if (
       (JSON.parse(this.#version(versionId).snapshot_json) as SourceSnapshot).source_key.startsWith(
         "pa:",
@@ -1007,6 +1038,8 @@ export class LocalConsoleStore {
           const parent = this.readWikiRevision(input.previous_revision_id);
           for (const id of parent.source_version_ids) {
             const source = JSON.parse(this.#version(id).snapshot_json) as SourceSnapshot;
+            if (source.source_key.startsWith("pa-machine:"))
+              throw new Error("bridge_acceptance_required");
             if (source.source_key.startsWith("pa:")) {
               if (!internal?.paBridgeAccepted) throw new Error("bridge_acceptance_required");
               if (!input.source_version_ids.includes(id)) throw new Error("binding_mismatch");
@@ -1017,6 +1050,12 @@ export class LocalConsoleStore {
           checkReadId(id, "version");
           this.#version(id);
           this.assertSourceAccess(id);
+          if (
+            (JSON.parse(this.#version(id).snapshot_json) as SourceSnapshot).source_key.startsWith(
+              "pa-machine:",
+            )
+          )
+            throw new Error("bridge_acceptance_required");
           if (
             !internal?.paBridgeAccepted &&
             (JSON.parse(this.#version(id).snapshot_json) as SourceSnapshot).source_key.startsWith(
@@ -1145,6 +1184,25 @@ export class LocalConsoleStore {
       [kind],
     ).map((row) => JSON.parse(row.event_json).payload.record as Record<string, unknown>);
   }
+  /** Bounded journal lookup in the existing synchronous FULL transaction/backup domain. */
+  latestBridgeRecord(kind: string, id: string): Record<string, unknown> | null {
+    controlId(kind);
+    controlId(id);
+    const row = this.#budgetRows<{ event_json: string }>(
+      "SELECT event_json FROM events WHERE json_extract(event_json,'$.aggregate_type')='pa_bridge' AND json_extract(event_json,'$.payload.decision')=? AND json_extract(event_json,'$.aggregate_id')=? ORDER BY offset DESC LIMIT 1",
+      [kind, id],
+    )[0];
+    return row ? JSON.parse(row.event_json).payload.record : null;
+  }
+  latestMachineStates(): Record<string, unknown>[] {
+    // One bounded scan of metadata, excluding durable empty-poll records. Never materialize source/result payloads.
+    const rows = this.#budgetRows<{ event_json: string }>(
+      "SELECT event_json FROM (SELECT event_json, offset, ROW_NUMBER() OVER (PARTITION BY json_extract(event_json,'$.aggregate_id') ORDER BY offset DESC) AS n FROM events WHERE json_extract(event_json,'$.aggregate_type')='pa_bridge' AND json_extract(event_json,'$.payload.decision')='cloud_machine_state') WHERE n=1 AND json_extract(event_json,'$.payload.record.phase')<>'empty' ORDER BY offset LIMIT 2002",
+      [],
+    );
+    if (rows.length > 2001) throw new Error("journal_limit");
+    return rows.map((row) => JSON.parse(row.event_json).payload.record);
+  }
   appendBridgeRecord(kind: string, id: string, record: object): void {
     controlId(kind);
     controlId(id);
@@ -1153,15 +1211,13 @@ export class LocalConsoleStore {
     this.#decision("pa_bridge", id, kind, { record: record as JsonObject });
   }
   sourceAccessAllowed(versionId: string): boolean {
-    if (
-      !(JSON.parse(this.#version(versionId).snapshot_json) as SourceSnapshot).source_key.startsWith(
-        "pa:",
-      )
-    )
-      return true;
-    const row = this.bridgeRecords("source_access").findLast(
-      (entry) => entry.version_id === versionId,
-    );
+    const key = (JSON.parse(this.#version(versionId).snapshot_json) as SourceSnapshot).source_key;
+    if (!key.startsWith("pa:") && !key.startsWith("pa-machine:")) return true;
+    const record = this.#budgetRows<{ event_json: string }>(
+      "SELECT event_json FROM events WHERE json_extract(event_json,'$.aggregate_type')='pa_bridge' AND json_extract(event_json,'$.payload.decision')='source_access' AND json_extract(event_json,'$.payload.record.version_id')=? ORDER BY offset DESC LIMIT 1",
+      [versionId],
+    )[0];
+    const row = record ? JSON.parse(record.event_json).payload.record : null;
     return (
       row?.allowed === true &&
       typeof row.valid_until === "string" &&

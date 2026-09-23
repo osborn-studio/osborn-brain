@@ -101,6 +101,37 @@ function fixture() {
   save();
   return { root, runtime, config, file, save };
 }
+test("cloud machine configuration requires fixed egress, one private intake and a bounded explicit limit", async () => {
+  const f = fixture();
+  const cloud_machine = {
+    owner: "11111111-1111-4111-8111-111111111111",
+    producer_commit: "a".repeat(40),
+    max_jobs: 1,
+  };
+  f.save({ ...f.config, cloud_machine });
+  await expect(readRuntimeConfig(f.file)).rejects.toThrow("invalid_config");
+  const config = {
+    ...f.config,
+    cloud_machine,
+    provider: { kind: "deepseek-api", model: "deepseek-flash", transport: "unix-egress" },
+  };
+  f.save(config);
+  expect((await readRuntimeConfig(f.file)).cloud_machine?.max_jobs).toBe(1);
+  for (const max_jobs of [0, 2001, 1.5]) {
+    f.save({ ...config, cloud_machine: { ...cloud_machine, max_jobs } });
+    await expect(readRuntimeConfig(f.file)).rejects.toThrow("invalid_config");
+  }
+  f.save({
+    ...config,
+    ima_inbox: {
+      root: `${f.root}/input`,
+      captured_after: "2026-09-23T00:00:00.000Z",
+      interval_seconds: 60,
+    },
+  });
+  await expect(readRuntimeConfig(f.file)).rejects.toThrow("invalid_config");
+});
+
 test("check composes dependencies without runtime DB, HTTP or provider work and returns redacted JSON", async () => {
   const f = fixture();
   const before = readdirSync(f.runtime);
@@ -110,6 +141,27 @@ test("check composes dependencies without runtime DB, HTTP or provider work and 
   expect(existsSync(`${f.runtime}/brain.sqlite`)).toBe(false);
   expect(readdirSync(f.runtime)).toEqual(before);
   expect(readdirSync(`${f.runtime}/curator-work`)).toEqual([]);
+});
+test("DeepSeek runtime requires private standard credentials without probing the network", async () => {
+  const f = fixture();
+  f.save({ ...f.config, provider: { kind: "deepseek-api", model: "deepseek-flash" } });
+  await expect(checkRuntime(f.file)).rejects.toThrow("dependency_unavailable");
+  const credential = `${f.runtime}/config/deepseek.json`;
+  writeFileSync(
+    credential,
+    JSON.stringify({ provider: "deepseek", api_type: "standard", api_key: "synthetic-test-key" }),
+    { mode: 0o600 },
+  );
+  const report = await checkRuntime(f.file);
+  expect(report.ok).toBe(true);
+  expect(JSON.stringify(report)).not.toContain("synthetic-test-key");
+  writeFileSync(
+    credential,
+    JSON.stringify({ provider: "deepseek", api_type: "standard", api_key: "" }),
+  );
+  await expect(checkRuntime(f.file)).rejects.toThrow("Invalid provider credential");
+  chmodSync(credential, 0o644);
+  await expect(checkRuntime(f.file)).rejects.toThrow();
 });
 test("strict config rejects secrets, unknown keys, wrong identity/port/version, overlap and permissions", async () => {
   const f = fixture();

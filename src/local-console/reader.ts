@@ -48,18 +48,15 @@ export class ArticleReader {
     if (stableJson(result("rule_score")) !== stableJson(rule))
       throw new Error("artifact_unavailable");
     const semantic = validateProviderEnvelope(result("semantic_score"), semanticSchema);
-    if (
-      semantic.status !== "succeeded" ||
-      semantic.operation !== "score" ||
-      !validateSemanticScore(semantic.output, {
-        source_text: evidence.text,
-        question: "",
-        version_id: job.version_id,
-        skill_version: job.skill_version,
-        prompt_version: job.prompt_version,
-        source_completeness: source.snapshot.source_completeness,
-      }).ok
-    )
+    const resolvedSemantic = validateSemanticScore(semantic.output, {
+      source_text: evidence.text,
+      question: "",
+      version_id: job.version_id,
+      skill_version: job.skill_version,
+      prompt_version: job.prompt_version,
+      source_completeness: source.snapshot.source_completeness,
+    });
+    if (semantic.status !== "succeeded" || semantic.operation !== "score" || !resolvedSemantic.ok)
       throw new Error("artifact_unavailable");
     const curator = artifact.curator_result;
     return {
@@ -88,7 +85,7 @@ export class ArticleReader {
       limitations: artifact.limitations,
       character_offset_unit: artifact.character_offset_unit,
       rule_score: rule,
-      semantic_score: semantic.output,
+      semantic_score: resolvedSemantic.output,
       provenance: {
         quotation_method: artifact.quote_resolution?.algorithm ?? "literal-quotes",
         provider: artifact.provider_envelope.provider,

@@ -1,0 +1,52 @@
+[Unit]
+Description=Brain fixed DeepSeek egress (one bounded request)
+Requires=osborn-brain-egress.socket
+After=osborn-brain-egress.socket
+StartLimitIntervalSec=0
+[Service]
+Type=exec
+User=osborn-brain-egress
+Group=osborn-brain-egress
+LoadCredential=deepseek.json:/etc/osborn-brain/deepseek.json
+# Provisioning substitutes the actual existing Brain UID for @BRAIN_UID@.
+ExecStart=/usr/bin/python3 -I /opt/osborn-brain/egress/deepseek-egress.py --credential %d/deepseek.json --worker-uid @BRAIN_UID@
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0077
+Restart=no
+RuntimeMaxSec=250
+TimeoutStopSec=5
+KillMode=control-group
+CPUQuota=10%
+MemoryMax=128M
+MemorySwapMax=0
+TasksMax=16
+LimitNOFILE=64
+LimitFSIZE=1M
+Nice=10
+IOWeight=10
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+RestrictRealtime=yes
+ProtectClock=yes
+ProtectHostname=yes
+PrivateIPC=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SocketBindDeny=any
+InaccessiblePaths=-/var/lib/docker -/run/docker.sock -/var/lib/osborn-brain
+StandardOutput=null
+StandardError=journal
