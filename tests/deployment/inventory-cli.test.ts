@@ -86,3 +86,17 @@ test("invalid UTF-8 cannot be silently repaired by decoding", () => {
   writeFileSync(path, Buffer.from([0xff]));
   expect(run(path).exitCode).toBe(1);
 });
+test("distributed CLI template roundtrip uses v2 and does not demand PA migration", () => {
+  const template = run("--distributed-template");
+  expect(template.exitCode).toBe(0);
+  const input = JSON.parse(template.stdout.toString());
+  expect(input.schemaVersion).toBe("brain-deployment-inventory/2");
+  const result = run(fixture(template.stdout.toString()));
+  expect(result.exitCode).toBe(2);
+  const report = JSON.parse(result.stdout.toString());
+  expect(report.schemaVersion).toBe("brain-deployment-checklist-report/2");
+  expect(report.blockers).not.toContain("pa_host_decision_required");
+  for (const key of Object.keys(input.facts))
+    input.facts[key] = { value: "synthetic", evidence: "fixture" };
+  expect(run(fixture(JSON.stringify(input))).exitCode).toBe(0);
+});

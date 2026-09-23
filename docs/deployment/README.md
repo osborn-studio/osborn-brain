@@ -1,4 +1,22 @@
-# PA / Brain 云部署：D0 清单检查器
+# PA / Brain 分布式部署：D0 清单检查器
+
+当前决策见 [部署边界](TOPOLOGY.md)：PA 与 Alpha＋OSanalyst 在 Vercel，Brain 在腾讯云，
+Mac mini 负责采集。当前使用 `/2` 清单：
+
+```sh
+bun scripts/check-deployment-inventory.ts --distributed-template > /tmp/brain-inventory-v2.json
+bun scripts/check-deployment-inventory.ts /tmp/brain-inventory-v2.json
+```
+
+`topology=vercel_tencent_mac_mini` 表示已选架构，所有事实值仍为 null。
+新增托管平台限制、Alpha/OSanalyst 部署归属、Mac mini 身份、跨主机鉴权、云加工 grant、
+幂等/回执和离线重放证据项。`/2` 不再要求 PA VM CPU/内存配额，改为托管平台限制。
+Brain 写入者切换窗口保留为 `brain_writer_cutover_window`，与 connector 故障恢复窗口分别记录。字段完整性不验证实际服务地址、协议或证据真实性。
+报告使用 `/2` 标识，始终 `evidenceVerified=false`、`productionAuthorized=false`。
+不要只替换旧 JSON 的版本号：显式生成新模板，仅在语义一致时人工转录可核实的证据。
+
+以下包含 `/1` 历史背景和两版通用输入规则。只有同机决策要求属于旧版，不再代表当前目标；
+null、证据格式、大小限制、退出码、脱敏与重复键规则适用于两版。旧模板、验证规则及报告保持不变。
 
 本增量把 2026-09-22《11-部署目标与迁移门槛》D0 的信息要求变成可运行检查。
 这是**操作者填写的证据索引**，不会连接主机、读取凭证、修改服务或验证证据真实性。
@@ -24,12 +42,36 @@ bun scripts/check-deployment-inventory.ts /tmp/brain-inventory.json
 `evidenceVerified: false` 和 `productionAuthorized: false`。报告不回显事实值或证据路径。
 仅读取普通文件；实际读取限制 128 KiB、每个字符串 4096 个 UTF-16 代码单元；仅接受固定字段，防止拼写错误被忽略。
 
-后续仍需真实 D0 盘点与操作者复核、D0-P 主机决策、D1 Linux/权限/传输契约、
+以下仅适用于历史 `/1`：后续仍需真实 D0 盘点与操作者复核、D0-P 主机决策、D1 Linux/权限/传输契约、
 D2 隔离演练、D3 连接器、D4 恢复、D5 经确认的切换窗口、D6 现场验收。
 S1/S2 冻结契约、现用本地服务及原始材料均未改动。
 
 JSON 使用标准解析器，重复键按最后一个值解释；人工证据复核须使用无重复键的清单。
 输入读取、解析和检查异常均以退出码 1 关闭，不回显可能包含私有路径的异常内容。
+
+## /2 字段归属
+
+`brain_*` 资源、队列、日志、存储、备份和 RPO/RTO 都属于 Brain。
+`connector_*` 磁盘/队列高水位、日志保留、恢复窗口和离线重放属于 Mac mini；
+`mac_mini_connector_identity` 绑定其受限身份。PA、Alpha 的托管限制及数据归属/备份
+独立记录，不能用 Brain 的备份代替。
+
+三个交接边（connector→PA、PA↔Brain、PA→Alpha）各自记录授权证据；服务凭证存储/
+轮换和 PA outbox 在 Vercel 的实际触发方式另列。`brain_network` 必须覆盖两端实际
+地域的连通性、延迟与允许的入口；不能仅填写“有网络”。云用途授权依然独立核实。
+这些字段是人工证据索引，不是服务配置，也没有声明某个 API 协议版本已冻结。
+CLI 错误帮助文本新增 `/2` 提示；`/1` 输入、报告和退出码兼容，不承诺 stderr 文案不变。
+
+`cloud_processing_grant`、`cloud_replication_grant`、`pa_display_grant`、`external_model_grant`
+分别索引云加工、云复制、PA 展示、外部模型用途的证据；模型用途禁用时应记录禁用控制
+及其验证，不能为了填表而开启外部调用。Brain 写入者与 Mac mini 路由分别记录
+`brain_writer_cutover_window` 和 `connector_route_cutover_window`。
+
+`transport_retry_idempotency/result_feedback_receipts` 为整套交接的证据目录，必须逐边
+列出 connector→PA、PA↔Brain、PA→Alpha 的适用协议和回执，不允许用一个边替代其他边。
+`responsible_actor/verification_date` 是报告汇总责任人/日期，每项证据仍需自身执行者/时间。
+`alpha_osanalyst_deployment` 应包含 Alpha 托管地域；`brain_network` 指 PA↔Brain，并在
+`connector_offline_replay` 的证据中覆盖 Mac mini→PA 网络恢复。
 
 ## D0 本机只读观测
 
