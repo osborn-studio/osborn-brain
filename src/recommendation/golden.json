@@ -1,0 +1,64 @@
+{
+  "input": {
+    "schema_version": "brain-recommendation-input/1",
+    "scope": "synthetic-owner",
+    "as_of": "2026-09-24T00:00:00.000Z",
+    "budget_minutes": 60,
+    "include_completed": false,
+    "profile": {
+      "epoch": 1,
+      "revision": 1,
+      "personalization_enabled": true,
+      "questions": [],
+      "topics": [
+        {
+          "topic_id": "ai-engineering",
+          "value": "more"
+        }
+      ],
+      "blocked_sources": []
+    },
+    "presentation": {
+      "revision": 1,
+      "last_exploration_topic": null,
+      "completed_hashes": [],
+      "deferred": [],
+      "served": []
+    },
+    "candidates": [
+      {
+        "canonical_id": "a",
+        "version_id": "a-1",
+        "scope": "synthetic-owner",
+        "source_id": "fixture",
+        "body": "😀 Ｓｔｒａße 人工智能",
+        "body_hash": "91ecd9f98fcfdfc265956aa383b020725547c4c0fb5ed718fa632bcbd496fc9e",
+        "title": "公开合成样例",
+        "title_hash": "b920cdf00dfa51571719a81a2283b4909dd21e26b94cbb0b2cdca39d5619e2c0",
+        "available_at": "2026-09-23T00:00:00.000Z",
+        "event_at": null,
+        "published_at": null,
+        "completeness": "complete",
+        "quality": null
+      },
+      {
+        "canonical_id": "b",
+        "version_id": "b-1",
+        "scope": "synthetic-owner",
+        "source_id": "fixture",
+        "body": "投资研究资料",
+        "body_hash": "a9cca5e9fcfe7359164a8b00c52c4e92c175dd24b3b03fc6f87828b0983f216a",
+        "title": "公开合成样例",
+        "title_hash": "b920cdf00dfa51571719a81a2283b4909dd21e26b94cbb0b2cdca39d5619e2c0",
+        "available_at": "2026-09-23T00:00:00.000Z",
+        "event_at": null,
+        "published_at": null,
+        "completeness": "complete",
+        "quality": null
+      }
+    ]
+  },
+  "expected_order": ["a", "b"],
+  "expected_p": ["M", "U"],
+  "expected_c": ["U", "U"]
+}

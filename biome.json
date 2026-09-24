@@ -6,6 +6,8 @@
       "!!runtime",
       "!!.runtime",
       "!!vendor",
+      "!!dist",
+      "!!src/recommendation/input-validator.cjs",
       "!!config/pa-bridge/contracts.schema.json",
       "!!tests/fixtures/pa-bridge/s1",
       "!!docs/handoffs/pa-brain-s2/golden"
