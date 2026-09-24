@@ -1,0 +1,8 @@
+{
+  "version": "brain-taxonomy/1",
+  "topics": [
+    { "id": "ai-engineering", "aliases": ["人工智能", "大语言模型", "LLM", "agent", "AI"] },
+    { "id": "investment-research", "aliases": ["投资研究", "估值", "股票", "equity", "valuation"] },
+    { "id": "knowledge-systems", "aliases": ["知识库", "Obsidian", "Notion", "knowledge base"] }
+  ]
+}
