@@ -124,6 +124,8 @@ export async function reviewShadow(
     fetch?: typeof fetch;
     timeoutMs?: number;
     onDispatch?: () => void;
+    /** Prepare a fresh remote grant; returned fence must run synchronously before fetch. */
+    beforeDispatch?: (input: ReviewInput) => Promise<() => void>;
   },
 ): Promise<Receipt | { status: "disabled" }> {
   if (!options.enabled) return { status: "disabled" };
@@ -215,9 +217,30 @@ export async function reviewShadow(
       abort.abort();
     }, timeoutMs);
     const start = Date.now();
+    const monotonicStart = performance.now();
     let stage: Failure = "network";
     let dispatchAttempted = false;
     try {
+      let remoteFence: (() => void) | undefined;
+      if (options.beforeDispatch) {
+        let hookTimer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const limit = Math.max(1, Math.floor(Math.min(5000, timeoutMs / 3)));
+          const hookDeadline = new Promise<never>((_, reject) => {
+            hookTimer = setTimeout(() => reject(new Error("grant_timeout")), limit);
+          });
+          remoteFence = await Promise.race([
+            options.beforeDispatch(snapshot),
+            deadline,
+            hookDeadline,
+          ]);
+        } finally {
+          clearTimeout(hookTimer);
+        }
+        if (performance.now() - monotonicStart > timeoutMs / 2)
+          throw new Error("dispatch_budget_exhausted");
+      }
+      remoteFence?.();
       options.onDispatch?.();
       dispatchAttempted = true;
       const response = await Promise.race([

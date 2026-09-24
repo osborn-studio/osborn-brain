@@ -192,6 +192,9 @@ class PaEgressTests(unittest.TestCase):
         self.assertEqual(egress.SOCKET, '/run/osborn-brain-pa-egress/pa.sock')
         uid = '11111111-1111-4111-8111-111111111111'
         self.assertEqual(egress.validate_request(json.dumps({'action':'claim','request_id':uid}).encode())['request_id'], uid)
+        self.assertEqual(egress.validate_request(json.dumps({'action':'shadow_check','job_id':uid,'grant_id':uid}).encode())['grant_id'], uid)
+        for action in ('shadow_authorize','shadow_revoke'):
+            with self.assertRaises(ValueError): egress.validate_request(json.dumps({'action':action,'job_id':uid,'grant_id':uid}).encode())
         for payload in ({'action':'enqueue'}, {'action':'feedback','job_id':uid}, {'action':'claim','request_id':uid,'url':'https://evil.test'}, {'action':'job','job_id':'bad'}, {'action':'publish','job_id':uid,'analysis':{},'digest':'bad'}, {'action':'report','job_id':uid,'error_code':'accepted_by_human'}):
             with self.assertRaises(ValueError):
                 egress.validate_request(json.dumps(payload).encode())

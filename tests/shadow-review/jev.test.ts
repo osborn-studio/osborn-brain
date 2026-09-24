@@ -277,3 +277,71 @@ test("CLI rejects typo instead of claiming successful disabled execution", async
   });
   expect(await p.exited).toBe(2);
 });
+
+test("asynchronous grant refusal leaves no provider receipt or pending attempt", async () => {
+  const root = await dir();
+  let calls = 0;
+  await expect(
+    reviewShadow(input, {
+      enabled: true,
+      apiKey: "test-only-key",
+      receiptsDirectory: root,
+      beforeDispatch: async () => {
+        throw new Error("revoked");
+      },
+      fetch: (async () => {
+        calls++;
+        return Response.json(answer());
+      }) as unknown as typeof fetch,
+    }),
+  ).rejects.toThrow("Shadow dispatch denied");
+  expect(calls).toBe(0);
+  expect(await readdir(root)).toEqual([]);
+});
+test("prepared remote fence runs after async work immediately before local fence and fetch", async () => {
+  const root = await dir(),
+    events: string[] = [];
+  await reviewShadow(input, {
+    enabled: true,
+    apiKey: "test-only-key",
+    receiptsDirectory: root,
+    beforeDispatch: async () => {
+      await Promise.resolve();
+      events.push("prepared");
+      return () => {
+        events.push("remote-fence");
+      };
+    },
+    onDispatch: () => {
+      events.push("local-fence");
+    },
+    fetch: (async () => {
+      events.push("fetch");
+      return Response.json(answer());
+    }) as unknown as typeof fetch,
+  });
+  expect(events).toEqual(["prepared", "remote-fence", "local-fence", "fetch"]);
+});
+test("remote grant timeout cannot later dispatch a provider request", async () => {
+  const root = await dir();
+  let calls = 0;
+  await expect(
+    reviewShadow(input, {
+      enabled: true,
+      apiKey: "test-only-key",
+      receiptsDirectory: root,
+      timeoutMs: 10,
+      beforeDispatch: async () => {
+        await new Promise((r) => setTimeout(r, 30));
+        return () => {};
+      },
+      fetch: (async () => {
+        calls++;
+        return Response.json(answer());
+      }) as unknown as typeof fetch,
+    }),
+  ).rejects.toThrow("Shadow dispatch denied");
+  await new Promise((r) => setTimeout(r, 40));
+  expect(calls).toBe(0);
+  expect(await readdir(root)).toEqual([]);
+});
