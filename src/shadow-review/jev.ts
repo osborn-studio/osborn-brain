@@ -220,9 +220,24 @@ export async function reviewShadow(
     let stage: Failure = "network";
     let dispatchAttempted = false;
     try {
-      const remoteFence = options.beforeDispatch
-        ? await Promise.race([options.beforeDispatch(snapshot), deadline])
-        : undefined;
+      let remoteFence: (() => void) | undefined;
+      if (options.beforeDispatch) {
+        let hookTimer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const limit = Math.max(1, Math.floor(Math.min(5000, timeoutMs / 3)));
+          const hookDeadline = new Promise<never>((_, reject) => {
+            hookTimer = setTimeout(() => reject(new Error("grant_timeout")), limit);
+          });
+          remoteFence = await Promise.race([
+            options.beforeDispatch(snapshot),
+            deadline,
+            hookDeadline,
+          ]);
+        } finally {
+          clearTimeout(hookTimer);
+        }
+        if (Date.now() - start > timeoutMs / 2) throw new Error("dispatch_budget_exhausted");
+      }
       remoteFence?.();
       options.onDispatch?.();
       dispatchAttempted = true;

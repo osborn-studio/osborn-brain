@@ -12,6 +12,7 @@
 独立 RPC brain_jev_access 保留原机器 RPC 行为；表不能由 anon/authenticated/service_role 直接访问。
 
 每个授权固定 TypeSafe、evidence_shadow、jev-1.13.0，绑定 owner/job/pins。
+同一任务同时最多一个未撤销、未到期授权；不同 ID 的并发提交也不能创建第二份。
 有效期取父任务剩余期限与 24 小时的较小值。相同 ID 重放不会延长，撤销记录追加且不可变。
 父任务撤销/到期、正文/版本/归属/捕获代际变化均拒绝检查；返回仅含元数据，不含正文。
 授权不是计费额度：真实队列还必须使用持久预算预留与未知结果账本。
@@ -21,8 +22,8 @@
 preparePaJevGrant 捕获已验证的 PA source；核对本次 ReviewInput.document 与既有
 articleBody(source.body) 完全一致，再通过固定 PA Unix 代理查询，不缓存授权。
 返回值必须逐项匹配协议、owner/job/grant/pins、provider/purpose/model。
-校验 checked_at 不超过 5 秒，未来偏差最多 1 秒；异常时拒绝。
-reviewShadow 的 beforeDispatch 异步 hook 受整体期限限制，完成后同步检查授权与暂停，再调用 fetch。
+校验 checked_at 不超过 5 秒，未来偏差最多 1 秒，并以本机单调计时限制整个查询到派发窗口；异常时拒绝。
+reviewShadow 的 beforeDispatch 异步 hook 限制为总时限的三分之一且最多 5 秒；余下预算不足一半时不派发。完成后同步检查授权与暂停，再调用 fetch。
 拒绝或超时只清理自己未派发的 pending 标记，不生成虚假的供应商失败回执。
 
 这是派发前快照，不是跨主机原子撤销：PA 检查提交后仍可能发生撤销。
@@ -37,3 +38,12 @@ reviewShadow 的 beforeDispatch 异步 hook 受整体期限限制，完成后同
 - 一致性备份和外部撤销账本：只恢复旧 PA 数据库可能复活撤销记录，恢复后必须保持开关关闭，
   先核对账本/重新授权。此次 rollback 只撤回 RPC 执行权，保留授权与撤销证据。
 - 先验证 Linux 合计资源隔离，再迁移、显式授权单篇、派发和验证回执。千篇开关保持原状。
+
+## 维护边界
+
+关闭 Jev 专用开关不影响会话撤销；关闭整个机器通道仍会拒绝全部路由。全局停用期间如需撤销，
+必须走受控服务端维护流程，重新开启前核查撤销结果，不能把失败的 HTTP 请求当作已撤销。
+父任务及不可变授权记录会限制账号物理删除，需独立保留/清除决策，不做级联删除。
+rollback 保留表，所以不得直接重新执行建表迁移；完成证据核查后，由受控迁移只恢复 RPC 执行权。
+后续真实队列接线还必须绑定 Curator 成果摘要和 source_claim 列表；当前 helper 只绑定原文，
+不能把它视为对任意 claims 文本的外发授权。

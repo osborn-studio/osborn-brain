@@ -180,3 +180,17 @@ test("PA grant preparation composes with actual shadow dispatch and denial clean
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("PostgreSQL microsecond timestamps and parent-expiry equality are accepted", async () => {
+  const postgres = grant();
+  postgres.checked_at = postgres.checked_at.replace("Z", "456+00:00");
+  postgres.expires_at = source.job.expires_at.replace("Z", ".000000+00:00");
+  const prepare = preparePaJevGrant({
+    source,
+    owner,
+    grantId: id,
+    assertLive: () => {},
+    request: async () => ({ ok: true, grant: postgres }),
+  });
+  expect(typeof (await prepare(reviewInput))).toBe("function");
+});

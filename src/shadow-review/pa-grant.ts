@@ -21,13 +21,14 @@ export function preparePaJevGrant(options: {
     validateInput(input);
     if (input.document !== articleBody(source.body)) throw new Error("shadow_source_mismatch");
     options.assertLive();
+    const started = performance.now();
     const result = await request({
       action: "shadow_check",
       job_id: source.job_id,
       grant_id: grantId,
     });
-    const g = result.grant as Record<string, unknown>;
     try {
+      const g = result?.grant as Record<string, unknown>;
       exactKeys(g, [
         "protocol",
         "id",
@@ -65,7 +66,12 @@ export function preparePaJevGrant(options: {
       const fence = () => {
         options.assertLive();
         const now = Date.now();
-        if (expires <= now || now - checked > 5000 || checked - now > 1000)
+        if (
+          performance.now() - started > 5000 ||
+          expires <= now ||
+          now - checked > 5000 ||
+          checked - now > 1000
+        )
           throw new Error("shadow_grant_stale");
       };
       fence();
