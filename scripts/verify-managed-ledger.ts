@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { SQL } from "bun";
 import { managedState, managedStore } from "../src/deletion-ledger/managed.ts";
 import { postgresStore, verifyStorageConfig } from "../src/deletion-ledger/provider.ts";
@@ -250,6 +250,18 @@ try {
   await admin`SELECT pg_reload_conf()`;
   await Bun.sleep(100);
   assert.deepEqual(await store(uncertain), replayed);
+  const [history] =
+    await db`SELECT jsonb_agg(to_jsonb(t) ORDER BY subject,epoch)::text AS body FROM deletion_private.tombstone t`;
+  writeFileSync(
+    `${dir}/acknowledged.json`,
+    JSON.stringify({
+      namespace_id: n.namespace_id,
+      generation: n.generation,
+      history: history.body,
+      subject: base.subject,
+      expected_epoch: 6,
+    }),
+  );
   console.log(
     "PASS: real physical standby, fresh/read/retry WAL barriers, per-request replica proof, mode/privilege gates, concurrent CAS, paused replication timeout and reconciliation, cancelled COMMIT, silent sync-release, pin/role drift rejection. Synthetic local fixture; not managed-cloud failover certification.",
   );

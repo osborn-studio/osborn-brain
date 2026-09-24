@@ -74,7 +74,29 @@ in command arguments or put them in Git.
 No automatic mode downgrade or repinning exists. After promotion/rebuild, a missing
 or renamed standby closes the API until an operator verifies the new topology and
 re-pins it through an explicit recovery procedure. Initial enrollment is one-shot
-and rejects repeated enrollment; recovery tooling is still a release gate. Availability during that interval is intentionally sacrificed.
+and rejects repeated enrollment. Availability during that interval is intentionally sacrificed.
+
+For controlled recovery, drain API processes, establish that the promoted primary
+contains every acknowledged receipt, and independently verify its replacement
+standby. Run [recover-managed.sql](../../../ops/deletion-ledger/recover-managed.sql)
+as the exact non-login owner, using `namespace_id`, `expected_generation`,
+`expected_standby` (old pin), and `standby_name` (verified new pin). The script
+compares the old state under locks and atomically changes the pin and increments
+the generation. A post-commit flush proof is required before reporting success.
+Wrong or replayed expected state fails; no automatic retry or repin occurs.
+Use an authorized administrative login with `-c 'SET ROLE brain_deletion_owner'`
+before `-f recover-managed.sql`; the non-login database owner needs TEMP privilege.
+The existing pin may be kept deliberately when only fencing an old generation.
+
+A disconnect or failure after COMMIT means **unknown outcome**: keep the API
+closed, inspect namespace/generation/pin and acknowledged history, and obtain a
+fresh durability proof before updating clients to the observed new generation.
+Pass `-v verify_only=true` with the **original** expected generation and intended
+new pin. This compares generation to expected+1 and pin to the intended target,
+writes a fresh WAL barrier, and proves it without incrementing again. It is safe
+to repeat this verification while APIs remain drained. Do not blindly increment again. Administrative COMMIT deliberately has no SQL
+statement timeout because cancellation cannot prove rollback; operators must
+monitor replication waits. This procedure cannot recover missing tombstones.
 
 ## Acceptance and remaining gates
 
@@ -93,6 +115,9 @@ The fixture tests a real physical standby, legacy upgrade preserving identity
 and receipts, mode enrollment, successful writes/read/retry, concurrent CAS,
 paused WAL reception, cancelled SyncRep COMMIT, silent waiter release by clearing
 standby names, retry reconciliation, and wrong pin/runtime privilege rejection.
+The harness then stops the primary, promotes the acknowledged standby, builds
+a replacement, and verifies preserved history, old-pin rejection, atomic
+repin/generation changes, failed and repeated recovery, and stale-client fencing.
 Unit tests cover transparent reconnect/missing nonce rejection and the four-call
 admission limit recovering after timeout. These are local software tests, not
 cloud disaster-recovery evidence.
@@ -104,9 +129,9 @@ Before real PA enablement, still required:
   reconnect and re-enrollment must fail closed until independently validated.
 - PA backup restoration against the live independent ledger, alerts and outage
   behaviour, HTTPS authentication/rate limits, and safe deployment rollback.
-- A managed generation-advance/recovery procedure. The existing
-  `advance-generation.sql` intentionally rejects replica configurations; it is
-  **not** a recovery script for this mode.
+- Cloud execution of the managed recovery runbook. Local promotion acceptance
+  does not certify provider failover. The existing `advance-generation.sql`
+  intentionally rejects replicas; use the separate owner-only managed procedure.
 
 A ledger PITR/clone can restore the same namespace and lower floors. This preview
 cannot detect that automatically and must remain closed if completeness of prior
