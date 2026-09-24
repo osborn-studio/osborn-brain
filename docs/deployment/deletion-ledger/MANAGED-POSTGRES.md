@@ -9,9 +9,14 @@ make the initial single-primary ledger compatible with managed failover.
 
 - PA remains on Vercel/Supabase; Brain compute remains on Tencent Singapore.
 - The reusable PostgreSQL instance is in **Shanghai**, not Singapore. Cross-region
-  latency remains to be measured. Three TCP/TLS probes from the running Brain
-  service network namespace failed with `Network is unreachable`. Local Mac
-  connectivity does not prove cloud connectivity.
+  database-query latency remains to be measured. Three probes from the running
+  Brain article-worker network namespace failed with `Network is unreachable`;
+  this isolation is preserved. Host-network probes initially timed out. After
+  adding a dedicated DB ingress security group for the Daoplatform public `/32`
+  address and PostgreSQL internal port 5432, three host TLS 1.3 handshakes with
+  certificate verification passed (633/221/1324 ms including connection setup).
+  The existing shared security group was not edited; Mac TLS access was retested.
+  These three probes are not a latency SLO or application authentication test.
 - `brain_deletion_ledger` is a dedicated database for deletion epochs and receipts,
   not a migration destination for all Brain articles or PA tables.
 - It is outside PA application backups and the Brain VM restore boundary. Its own
@@ -92,6 +97,15 @@ The managed database remains ineligible for that preview even when healthy.
 6. Review/deploy the complete PA production delta and migrations, then enroll
    immutable namespace, generation and server-side secrets. Enable owner-only
    reading only after the above evidence is accepted. Keep W4b auto-promotion off.
+
+## Source verification
+
+OSStack finite Loop Engineering completed `bun run verify` successfully, including
+lint, typecheck, tests and documentation checks. An earlier run hit the 120-second
+wrapper timeout; the rerun used 600 seconds. Loop evidence is stored outside the
+repository so its generated state is not treated as application source by lint.
+The real local PostgreSQL acceptance script also passed. Source remains in draft
+PR review; requested independent Claude audit is still blocked by expired login.
 
 ## References
 
