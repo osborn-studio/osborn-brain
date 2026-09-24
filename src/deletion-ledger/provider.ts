@@ -2,11 +2,24 @@ import { timingSafeEqual } from "node:crypto";
 import type { SQL } from "bun";
 
 // Refuse an accidentally privileged deployment credential before serving traffic.
-export async function verifyRuntimeRole(sql: SQL): Promise<void> {
+export async function verifyRuntimeRole(
+  sql: SQL,
+  clientRole = "brain_deletion_client",
+  managed = false,
+): Promise<void> {
   const rows = await sql`
-    SELECT r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls
+    SELECT (${managed} AND (r.rolconnlimit<4 OR r.rolconnlimit>8))
+      OR NOT EXISTS(SELECT 1 FROM pg_roles allowed WHERE allowed.rolname=${clientRole} AND pg_has_role(current_user,allowed.oid,'USAGE'))
+      OR EXISTS(SELECT 1 FROM pg_roles parent WHERE parent.oid<>r.oid AND parent.rolname<>${clientRole} AND pg_has_role(current_user,parent.oid,'MEMBER'))
+      OR pg_has_role(current_user,'pg_read_all_stats','USAGE')
+      OR pg_has_role(current_user,'pg_monitor','USAGE')
+      OR pg_has_role(current_user,'pg_signal_backend','USAGE')
+      OR r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls
       OR pg_has_role(current_user, c.relowner, 'MEMBER')
       OR pg_has_role(current_user, (SELECT proowner FROM pg_proc WHERE oid='deletion_private.call(jsonb)'::regprocedure), 'MEMBER')
+      OR EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+        WHERE n.nspname='deletion_private' AND pg_has_role(current_user,p.proowner,'MEMBER'))
+      OR has_table_privilege(current_user,'deletion_private.durability','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
       OR has_schema_privilege(current_user,'deletion_private','CREATE')
       OR has_table_privilege(current_user,'deletion_private.tombstone','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
       OR has_table_privilege(current_user,'deletion_private.namespace','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES') AS unsafe
@@ -39,6 +52,7 @@ export function postgresStore(sql: SQL): LedgerStore {
     sql.begin(async (tx) => {
       await tx`SET TRANSACTION ISOLATION LEVEL READ COMMITTED`;
       await tx`SET LOCAL synchronous_commit = on`;
+      await tx`SET LOCAL brain.ledger_expected_mode = 'single_primary'`;
       await tx`SET LOCAL statement_timeout = '2500ms'`;
       await tx`SET LOCAL lock_timeout = '1500ms'`;
       const rows =

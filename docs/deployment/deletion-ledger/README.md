@@ -2,6 +2,8 @@
 
 Status: source preview, **not enabled in production**. An isolated managed PostgreSQL database is now prepared, but HA compatibility and recovery remain gated; see [managed PostgreSQL preparation](MANAGED-POSTGRES.md). PA reading remains off by default. This provider belongs to Brain's operations boundary; it contains no articles or interests. PA remains on Vercel.
 
+Managed-sync development and its separate gates: [MANAGED-SYNC.md](MANAGED-SYNC.md).
+
 ## What this adds / 本次能力
 
 PA's “clear personalization” survives restoration of an older PA backup. A separate PostgreSQL primary records only pseudonymous subject, epoch, operation UUID, receipt UUID and time. PA consults it before reading personalization. The API acknowledges only after synchronous commit. Requests carry an enrolled namespace UUID and deployment generation; a stale instance is rejected before it writes.

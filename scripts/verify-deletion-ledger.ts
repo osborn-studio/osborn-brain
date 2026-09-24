@@ -37,9 +37,14 @@ try {
     username: process.env.PGUSER ?? process.env.USER,
     max: 1,
   });
+  const functions = await Bun.file(
+    new URL("../ops/deletion-ledger/functions.sql", import.meta.url),
+  ).text();
   const schema = (
     await Bun.file(new URL("../ops/deletion-ledger/schema.sql", import.meta.url)).text()
-  ).replaceAll("brain_deletion_client", group);
+  )
+    .replace("\\ir functions.sql", () => functions)
+    .replaceAll("brain_deletion_client", group);
   // psql executes the installation transaction exactly as operators do.
   const fixtureEnv = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.startsWith("PG")),
@@ -92,7 +97,7 @@ try {
   };
 
   client = new SQL({ hostname: "127.0.0.1", port: 55439, database: name, username: role, max: 4 });
-  await verifyRuntimeRole(client);
+  await verifyRuntimeRole(client, group);
   await assert.rejects(verifyRuntimeRole(db));
   const [storage] =
     await db`SELECT version() AS version,current_setting('wal_sync_method') AS method`;
@@ -208,6 +213,7 @@ try {
     await attacker.unsafe(
       "CREATE DOMAIN pg_temp.text AS pg_catalog.text CHECK(pg_temp.pwn(VALUE))",
     );
+    await attacker`SET brain.ledger_expected_mode = 'single_primary'`;
     await attacker`SELECT deletion_private.call(${JSON.stringify({ ...base, action: "latest" })}::pg_catalog.text::pg_catalog.jsonb)`;
     assert.deepEqual(
       await db`SELECT count(*)::int AS count FROM deletion_private.tombstone`,

@@ -74,6 +74,11 @@ The managed database remains ineligible for that preview even when healthy.
 
 ## Next implementation gates, in order
 
+Update: [managed-sync source implementation](MANAGED-SYNC.md) now exists with local
+physical-replication tests and a completed first Opus review. The below sequence
+still gates production; this preparation snapshot does not prove deployment.
+
+
 1. Implement an explicit managed-sync provider mode, with mode pinned in both
    installation and runtime configuration. Do not silently remove existing gates.
    Define commit acknowledgement, unknown outcomes, bounded resource use and
@@ -105,7 +110,8 @@ lint, typecheck, tests and documentation checks. An earlier run hit the 120-seco
 wrapper timeout; the rerun used 600 seconds. Loop evidence is stored outside the
 repository so its generated state is not treated as application source by lint.
 The real local PostgreSQL acceptance script also passed. Source remains in draft
-PR review; requested independent Claude audit is still blocked by expired login.
+PR review; the preparation-stage Claude call was blocked by expired login. Login was later
+restored and [three managed-sync reviews](MANAGED-SYNC-AUDIT.md) completed.
 
 ## References
 

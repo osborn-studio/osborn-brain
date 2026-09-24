@@ -1,4 +1,5 @@
 import { SQL } from "bun";
+import { managedState, managedStore } from "./managed.ts";
 import {
   ledgerHandler,
   postgresStore,
@@ -13,18 +14,34 @@ const endpoint = new URL(url);
 const remote = !["127.0.0.1", "localhost", "[::1]"].includes(endpoint.hostname);
 if (remote && endpoint.searchParams.get("sslmode") !== "verify-full")
   throw new Error("Remote ledger database requires verified TLS");
-const sql = new SQL(url, {
-  max: 4,
-  connectionTimeout: 3,
-  idleTimeout: 20,
-  ...(remote ? { tls: { rejectUnauthorized: true, serverName: endpoint.hostname } } : {}),
-});
-await verifyRuntimeRole(sql);
-await verifyStorageConfig(sql);
+const mode = process.env.DELETION_LEDGER_DURABILITY_MODE ?? "single_primary";
+if (mode !== "single_primary" && mode !== "managed_sync")
+  throw new Error("Invalid durability mode");
+const caPath = process.env.DELETION_LEDGER_CA_FILE;
+const ca = caPath ? await Bun.file(caPath).text() : undefined;
+const connect = () =>
+  new SQL(url, {
+    max: mode === "managed_sync" ? 1 : 4,
+    connectionTimeout: 3,
+    idleTimeout: 20,
+    ...(remote
+      ? { tls: { rejectUnauthorized: true, serverName: endpoint.hostname, ...(ca ? { ca } : {}) } }
+      : {}),
+  });
+const sql = connect();
+try {
+  await verifyRuntimeRole(sql, "brain_deletion_client", mode === "managed_sync");
+  if (mode === "managed_sync") await managedState(sql);
+  else await verifyStorageConfig(sql);
+} catch {
+  await sql.close({ timeout: 0 });
+  throw new Error("Ledger startup gate closed");
+}
+if (mode === "managed_sync") await sql.close();
 const handler = ledgerHandler(
   process.env.DELETION_LEDGER_TOKEN ?? "",
   process.env.DELETION_LEDGER_NAMESPACE ?? "",
-  postgresStore(sql),
+  mode === "managed_sync" ? managedStore(connect) : postgresStore(sql),
 );
 let inFlight = 0;
 const server = Bun.serve({
