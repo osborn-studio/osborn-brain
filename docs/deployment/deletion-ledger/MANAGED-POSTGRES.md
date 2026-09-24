@@ -1,3 +1,5 @@
+> Historical preparation snapshot. Current source, cloud latency results and rollout order: [owner beta rollout](OWNER-BETA-ROLLOUT.md). Managed mode, audits and phase measurements now exist; production activation remains gated.
+
 # Managed PostgreSQL preparation / 托管 PostgreSQL 准备
 
 2026-09-24. **Prepared infrastructure, not an enabled ledger service.**
