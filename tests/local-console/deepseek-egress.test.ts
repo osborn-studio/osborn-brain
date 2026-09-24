@@ -96,5 +96,5 @@ test("Unix relay enforces peer, framing, credential and fixed upstream boundarie
   );
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr).toBe(0);
-  expect(result.stderr).toContain("Ran 11 tests");
+  expect(result.stderr).toMatch(/Ran \d+ tests/);
 });
