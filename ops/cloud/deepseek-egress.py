@@ -146,7 +146,7 @@ def read_key(file):
     obj = json.loads(raw, object_pairs_hook=no_duplicates)
     key = obj.get('api_key') if isinstance(obj, dict) else None
     if PURPOSE == 'jev-shadow':
-        if not isinstance(obj, dict) or set(obj) != {'provider', 'api_key'} or obj['provider'] != 'typesafe' or not isinstance(key, str) or not re.fullmatch(r'[\x21-\x7e]{1,512}', key):
+        if not isinstance(obj, dict) or set(obj) != {'provider', 'api_key'} or obj['provider'] != 'typesafe' or not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9._-]{20,512}', key):
             raise ValueError('credential_unavailable')
         return key
     if PURPOSE == 'pa-machine':
@@ -194,8 +194,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.request.settimeout(10)
         super().setup()
 
-    def reply(self, status, body):
+    def reply(self, status, body, stage=None):
         self.send_response_only(status)
+        if PURPOSE == 'jev-shadow':
+            self.send_header('X-Osborn-Egress-Stage', stage or 'unknown')
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
@@ -216,13 +218,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if len(expires) != 1 or not expires[0].isascii() or not expires[0].isdigit() or not now < int(expires[0]) <= now + 6000:
                 raise ValueError('expired_request')
         except Exception:
-            self.reply(400, b'{"error":"invalid_request"}')
+            self.reply(400, b'{"error":"invalid_request"}', 'rejected')
             return
         try:
             status, body = upstream(raw, self.server.key)
-            self.reply(status, body)
+            self.reply(status, body, 'dispatched')
         except Exception:
-            self.reply(502, b'{"error":"upstream_outcome_unknown"}')
+            self.reply(502, b'{"error":"upstream_outcome_unknown"}', 'unknown')
 
 
 class Server(socketserver.UnixStreamServer):
@@ -262,20 +264,24 @@ def reject_pending_activation():
         return
     try:
         with socket.fromfd(3, socket.AF_UNIX, socket.SOCK_STREAM) as listener:
-            if listener.getsockname() != SOCKET or not listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
+            if listener.getsockname() not in (SOCKET, '/run/osborn-brain-pa-egress/pa.sock', '/run/osborn-brain-jev-egress/jev.sock') or not listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN):
                 return
             listener.settimeout(0.25)
             with listener.accept()[0] as client:
                 client.settimeout(0.25)
                 body = b'{"error":"egress_unavailable"}'
-                client.sendall(f'HTTP/1.0 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n'.encode() + body)
+                client.sendall(f'HTTP/1.0 503 Service Unavailable\r\nContent-Type: application/json\r\nX-Osborn-Egress-Stage: rejected\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n'.encode() + body)
     except Exception:
         pass
 
 
-if __name__ == '__main__':
+def entrypoint():
     try:
         main()
-    except Exception:
+    except BaseException:
         reject_pending_activation()
         raise SystemExit('egress_start_failed')
+
+
+if __name__ == "__main__":
+    entrypoint()

@@ -1,6 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
-import { JEV_EGRESS_CREDENTIAL, jevEgressFetch } from "../../src/shadow-review/egress.ts";
+import {
+  JEV_EGRESS_CREDENTIAL,
+  jevEgressFetch,
+  jevEgressStage,
+} from "../../src/shadow-review/egress.ts";
 import { reviewShadow } from "../../src/shadow-review/jev.ts";
 
 test("Jev egress refuses arbitrary URLs and methods", () => {
@@ -13,7 +17,7 @@ test("Jev egress refuses arbitrary URLs and methods", () => {
   expect(() => jevEgressFetch("https://api.typesafe.ai/v1/systemone", { method: "GET" })).toThrow();
 });
 
-test("real Jev wire request crosses Unix relay with no worker credential and validates its receipt", async () => {
+test("synthetic Jev wire request crosses Unix relay with no worker credential and validates its receipt", async () => {
   const root = mkdtempSync("/tmp/brain-jev-egress-");
   const child = Bun.spawn(
     [
@@ -49,9 +53,13 @@ test("real Jev wire request crosses Unix relay with no worker credential and val
     );
     const result = await reviewShadow(
       {
-        document: "Synthetic material.",
+        document: "\u0000".repeat(100000),
         primaryModel: "unknown",
-        claims: [{ id: "c0", text: "The source proves a purchase.", primaryVerdict: null }],
+        claims: Array.from({ length: 8 }, (_, i) => ({
+          id: `c${i}`,
+          text: "\u0000".repeat(2000),
+          primaryVerdict: null,
+        })),
       },
       {
         enabled: true,
@@ -62,6 +70,7 @@ test("real Jev wire request crosses Unix relay with no worker credential and val
     );
     expect(result.status).toBe("complete");
     if (result.status === "complete") {
+      expect(result.decisions).toHaveLength(8);
       expect(result.decisions?.[0]?.verdict).toBe("insufficient");
       expect(result.decisions?.[0]?.disagrees).toBeNull();
     }
@@ -74,3 +83,13 @@ test("real Jev wire request crosses Unix relay with no worker credential and val
     rmSync(root, { recursive: true, force: true });
   }
 }, 15000);
+
+test("relay stage defaults to unknown and never infers from HTTP status", () => {
+  expect(jevEgressStage(new Response(null, { status: 400 }))).toBe("unknown");
+  for (const stage of ["rejected", "dispatched", "unknown"] as const)
+    expect(
+      jevEgressStage(
+        new Response(null, { status: 400, headers: { "X-Osborn-Egress-Stage": stage } }),
+      ),
+    ).toBe(stage);
+});
