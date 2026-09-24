@@ -48,7 +48,10 @@ BEGIN
  OR p->>'runtime_generation' IS DISTINCT FROM n.generation::text THEN
   RAISE EXCEPTION 'restore gate closed' USING ERRCODE='55000';
  END IF;
- IF current_setting('synchronous_standby_names') <> '' OR current_setting('synchronous_commit') <> 'on' OR current_setting('fsync') <> 'on' OR current_setting('full_page_writes') <> 'on'
+ -- Empty standby names can still describe an asynchronous HA cluster. Fail closed
+ -- for any connected replica; operators must also exclude offline failover targets.
+ IF EXISTS(SELECT 1 FROM pg_stat_replication)
+ OR current_setting('synchronous_standby_names') <> '' OR current_setting('synchronous_commit') <> 'on' OR current_setting('fsync') <> 'on' OR current_setting('full_page_writes') <> 'on'
  OR pg_is_in_recovery() THEN RAISE EXCEPTION 'durability unavailable' USING ERRCODE='58000'; END IF;
  -- Caller also commits with synchronous_commit=on; do not acknowledge inside a transaction.
  SELECT coalesce(max(epoch),1) INTO current_epoch FROM deletion_private.tombstone WHERE subject=s;

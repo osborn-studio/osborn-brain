@@ -19,10 +19,12 @@ export async function verifyRuntimeRole(sql: SQL): Promise<void> {
 export async function verifyStorageConfig(sql: SQL): Promise<void> {
   const [r] = await sql`SELECT version() AS version, current_setting('wal_sync_method') AS method,
     current_setting('synchronous_standby_names') AS standbys, current_setting('fsync') AS fsync, current_setting('full_page_writes') AS full_page_writes,
+    EXISTS(SELECT 1 FROM pg_stat_replication) AS has_replicas,
     pg_is_in_recovery() AS recovery`;
   if (
     r?.fsync !== "on" ||
     r.standbys !== "" ||
+    r.has_replicas !== false ||
     r.full_page_writes !== "on" ||
     r.recovery ||
     (r.version.toLowerCase().includes("darwin") && r.method !== "fsync_writethrough")
