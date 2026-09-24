@@ -217,6 +217,7 @@ export async function reviewShadow(
       abort.abort();
     }, timeoutMs);
     const start = Date.now();
+    const monotonicStart = performance.now();
     let stage: Failure = "network";
     let dispatchAttempted = false;
     try {
@@ -236,7 +237,7 @@ export async function reviewShadow(
         } finally {
           clearTimeout(hookTimer);
         }
-        if (Date.now() - start > timeoutMs / 2) throw new Error("dispatch_budget_exhausted");
+        if (performance.now() - monotonicStart > timeoutMs / 2) throw new Error("dispatch_budget_exhausted");
       }
       remoteFence?.();
       options.onDispatch?.();
