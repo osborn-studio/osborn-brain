@@ -1,7 +1,8 @@
 # OSBORN Brain development
 
-The implementation entry is `docs/local-console/README.md`; read
-`07-发布状态与下一步.md` before changing implementation or reporting readiness.
+The documentation entry is `docs/README.md`; local implementation starts at
+`docs/local-console/README.md`. Read
+`docs/local-console/07-发布状态与下一步.md` and `docs/deployment/TOPOLOGY.md` before changing implementation or reporting readiness.
 The July documents under `300_Projects` and `000_System` are historical design
 and engineering evidence. They do not override local-v0 scope or prove live usage.
 
