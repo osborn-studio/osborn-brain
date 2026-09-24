@@ -49,5 +49,36 @@ availability caveats are in [MANAGED-SYNC.md](MANAGED-SYNC.md).
 
 The production ledger was not upgraded or enrolled, and no production Brain
 worker, PA recommendation flag, HTTPS ledger endpoint or generation was changed.
-Production remains gated on measured deployment latency, managed recovery tooling,
+Production remains gated on measured deployment latency, cloud validation of recovery tooling,
 controlled failover, PA backup restoration and ledger self-restore policy.
+
+## Controlled recovery follow-up
+
+The disposable physical fixture now stops the old primary, promotes its standby
+and builds a new named replica. It checks every historical tombstone before and
+after owner-only recovery, rejects the old pin, wrong generation, wrong prior pin
+and invalid new pin, then verifies a single atomic generation increment and
+stale-client/replay rejection. These are executed local PostgreSQL tests, not a
+Tencent failover result.
+
+Singapore request timing remains unmeasured: the host SSH public key was obtained
+through authenticated Tencent TAT, but the available SSH identity was rejected
+with `Permission denied (publickey)`. No SSH trust checks were disabled, credentials
+were not placed in TAT commands, and running services were not changed.
+
+Claude CLI `claude-opus-5-5` reviewed the recovery follow-up. It found that a
+post-COMMIT proof failure could be mistaken for rollback, negative tests accepted
+any error, and the documented command omitted SET ROLE. All three were addressed:
+explicit committed/unproven errors, repeatable verify-only mode, targeted negative
+assertions, and an executable owner-role invocation. The fixture injects a failure
+in the proof block **after actual COMMIT**, verifies the persisted generation, then
+proves it twice without a second increment. This injection tests operator recovery
+semantics; it is not a simulated cloud network failure. The replacement standby is
+also queried independently for the recovered generation and pin.
+
+A second actual `claude-opus-5-5` call reviewed the corrected recovery flow and
+reported no blocking safety bugs within preview scope. It noted that PostgreSQL
+query cancellation can bypass the custom post-commit error wrapper; the runbook
+therefore treats **any** post-commit interruption as unknown and requires verify-only
+reconciliation. Verification proves the observed state, not the identity of the
+operator who changed it. Model review is not counted as an executed test.

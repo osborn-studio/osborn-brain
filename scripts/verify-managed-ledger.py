@@ -4,7 +4,7 @@ root = pathlib.Path(__file__).resolve().parent.parent
 pg_bin = os.environ.get('BRAIN_TEST_PG_BIN')
 if pg_bin: os.environ['PATH'] = pg_bin + os.pathsep + os.environ['PATH']
 base = pathlib.Path(tempfile.mkdtemp(prefix='bdl-', dir='/tmp'))
-primary, standby = base/'primary', base/'standby'
+primary, standby, replacement = base/'primary', base/'standby', base/'replacement'
 
 def run(args, **kwargs):
     result = subprocess.run(args, capture_output=True, text=True, timeout=60, **kwargs)
@@ -37,8 +37,23 @@ try:
     env.update(BRAIN_FIXTURE_PRIMARY=str(pport), BRAIN_FIXTURE_STANDBY=str(sport), BRAIN_FIXTURE_DIR=str(base))
     result = subprocess.run(['bun','run','scripts/verify-managed-ledger.ts'], cwd=root, env=env, timeout=180)
     if result.returncode: raise RuntimeError('Managed fixture acceptance failed')
+    # Actual controlled failover: stop old primary before promoting its acknowledged standby.
+    run(['pg_ctl','-D',str(primary),'-m','immediate','-w','stop'], env=env)
+    started.remove(primary)
+    run(['pg_ctl','-D',str(standby),'-w','promote'], env=env)
+    nport = free_port()
+    while nport in [pport,sport]: nport = free_port()
+    run(['pg_basebackup','-h','127.0.0.1','-p',str(sport),'-U','fixture_admin','-D',str(replacement),'-R','--checkpoint=fast'], env=env)
+    with (replacement/'postgresql.auto.conf').open('a') as f:
+        f.write(f"\nport={nport}\nprimary_conninfo='host=127.0.0.1 port={sport} user=fixture_admin application_name=ledger_replica_2'\n")
+    run(['pg_ctl','-D',str(replacement),'-l',str(base/'replacement.log'),'-w','start'], env=env); started.append(replacement)
+    with (standby/'postgresql.conf').open('a') as f: f.write("\nsynchronous_standby_names='ledger_replica_2'\n")
+    run(['pg_ctl','-D',str(standby),'reload'], env=env)
+    env.update(BRAIN_FIXTURE_PROMOTED=str(sport), BRAIN_FIXTURE_REPLACEMENT=str(nport))
+    result = subprocess.run(['bun','run','scripts/verify-managed-recovery.ts'], cwd=root, env=env, timeout=120)
+    if result.returncode: raise RuntimeError('Managed recovery acceptance failed')
 finally:
     for data in reversed(started):
-        subprocess.run(['pg_ctl','-D',str(data),'-m','immediate','-w','stop'],capture_output=True,timeout=30)
+        subprocess.run(['pg_ctl','-D',str(data),'-m','immediate','-w','stop'],capture_output=True,timeout=30,env=env)
     # Only remove the unpredictable directory created by this process.
     shutil.rmtree(base)
