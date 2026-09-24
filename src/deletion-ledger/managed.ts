@@ -2,6 +2,15 @@ import { randomUUID } from "node:crypto";
 import type { SQL } from "bun";
 import { type LedgerStore, verifyRuntimeRole } from "./provider.ts";
 
+// Constant-only batch: no request values may be interpolated into unsafe SQL.
+// Timeouts also cover nonce/state checks, before the ledger mutation.
+const MANAGED_TX_SETTINGS =
+  "SET TRANSACTION ISOLATION LEVEL READ COMMITTED; " +
+  "SET LOCAL synchronous_commit = on; " +
+  "SET LOCAL brain.ledger_expected_mode = 'managed_sync'; " +
+  "SET LOCAL statement_timeout = '2500ms'; " +
+  "SET LOCAL lock_timeout = '1500ms';";
+
 type StorageState = { mode: string; backend: string; lsn: string; session?: string };
 export async function managedState(sql: SQL): Promise<StorageState> {
   const [row] = await sql`SELECT deletion_private.storage_state() AS state`;
@@ -42,16 +51,12 @@ export function managedStore(createConnection: () => SQL, deadlineMs = 4500): Le
         const nonce = randomUUID();
         let before: StorageState | undefined;
         const receipt = await db.begin(async (tx) => {
-          await tx`SET TRANSACTION ISOLATION LEVEL READ COMMITTED`;
-          await tx`SET LOCAL synchronous_commit = on`;
-          await tx`SET LOCAL brain.ledger_expected_mode = 'managed_sync'`;
+          await tx.unsafe(MANAGED_TX_SETTINGS);
           await tx`SELECT set_config('brain.ledger_session', ${nonce}, false)`;
           const [state] = await tx`SELECT deletion_private.storage_state() AS state`;
           before = state.state;
           if (before?.mode !== "managed_sync" || before.session !== nonce)
             throw new Error("Managed mode mismatch");
-          await tx`SET LOCAL statement_timeout = '2500ms'`;
-          await tx`SET LOCAL lock_timeout = '1500ms'`;
           const rows =
             await tx`SELECT deletion_private.call(${JSON.stringify(input)}::text::jsonb) AS receipt`;
           await tx`SET LOCAL statement_timeout = 0`;

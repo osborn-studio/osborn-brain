@@ -41,6 +41,10 @@ function connection(
     return [];
   };
   const sql = Object.assign(query, {
+    unsafe: async (text: string, ...params: unknown[]) => {
+      if (params.length) throw new Error("settings batch must not bind request values");
+      return query([text] as unknown as TemplateStringsArray);
+    },
     begin: async (fn: (tx: SQL) => Promise<unknown>) => fn(sql as unknown as SQL),
     close: async () => {
       closed++;

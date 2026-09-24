@@ -82,3 +82,10 @@ query cancellation can bypass the custom post-commit error wrapper; the runbook
 therefore treats **any** post-commit interruption as unknown and requires verify-only
 reconciliation. Verification proves the observed state, not the identity of the
 operator who changed it. Model review is not counted as an executed test.
+
+## Singapore-host measurement supersedes the SSH blockage
+
+A subsequent isolated test used authenticated Tencent TAT with an ephemeral
+encrypted credential transfer, without changing SSH authorization. Actual host
+measurements are in [SINGAPORE-LATENCY.md](SINGAPORE-LATENCY.md): six of eleven
+baseline calls hit the unchanged deadline. The latency release gate remains closed.
