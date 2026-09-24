@@ -63,6 +63,8 @@ export const PRODUCT_FILES = [
   "src/capture/local-source.ts",
   "src/shadow-review/jev.ts",
   "src/shadow-review/queue.ts",
+  "src/shadow-review/pa-grant.ts",
+  "src/shadow-review/pa-queue-binding.ts",
   ...["transport", "projection", "worker", "processor", "runner"].map(
     (n) => `src/cloud-machine/${n}.ts`,
   ),
@@ -154,7 +156,10 @@ function validateInventory(root: string, id: string, installedDependency: boolea
     PRODUCT_FILES.filter((f) => f.startsWith("src/cloud-machine/")).every(
       (f) => !Object.hasOwn(m.files, f),
     );
-  const shadowFiles = ["src/shadow-review/jev.ts", "src/shadow-review/queue.ts"];
+  const paShadowFiles = ["src/shadow-review/pa-grant.ts", "src/shadow-review/pa-queue-binding.ts"];
+  const precedingPaShadow =
+    installedDependency && paShadowFiles.every((f) => !Object.hasOwn(m.files, f));
+  const shadowFiles = ["src/shadow-review/jev.ts", "src/shadow-review/queue.ts", ...paShadowFiles];
   const precedingShadow =
     installedDependency && shadowFiles.every((f) => !Object.hasOwn(m.files, f));
   const directories: string[] = [];
@@ -170,6 +175,7 @@ function validateInventory(root: string, id: string, installedDependency: boolea
     ...PRODUCT_FILES.filter(
       (file) =>
         (!precedingShadow || !shadowFiles.includes(file)) &&
+        (!precedingPaShadow || !paShadowFiles.includes(file)) &&
         (!precedingClosure || !inboxFiles.includes(file)) &&
         (!precedingQuotes || file !== "src/local-console/quote-references.ts") &&
         (!precedingSourceQuality || file !== "src/local-console/source-quality.ts") &&

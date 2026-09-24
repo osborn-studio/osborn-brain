@@ -47,3 +47,28 @@ reviewShadow 的 beforeDispatch 异步 hook 限制为总时限的三分之一且
 rollback 保留表，所以不得直接重新执行建表迁移；完成证据核查后，由受控迁移只恢复 RPC 执行权。
 后续真实队列接线还必须绑定 Curator 成果摘要和 source_claim 列表；当前 helper 只绑定原文，
 不能把它视为对任意 claims 文本的外发授权。
+
+## 持久队列绑定增量（开发 API，未启用云端）
+
+`ShadowQueue` 的可选 `pa` 模式固定 owner，普通 `enqueue` 被拒绝；`enqueuePa`
+只收 job/artifact/grant ID，正文、策略与陈述来自受信运行时 resolver 读取的已提交成果。
+入队验证完整 artifact、原文 hash、字节数、DeepSeek 模型归属及正文内引用，按八条分片。
+队列保存 owner/job/grant、source/artifact 摘要与分片号；派发前重新读取成果并逐项比较，
+再执行实时 PA shadow_check。授权和成果 ID 不属于任务去重身份，同一 owner/job/分片的再次绑定必须完全一致，不能借换 ID 重发。
+完成或拒绝后清空活动正文和绑定，仅保留摘要、状态、预算与回执。
+
+PA 任务使用独立 shadow_pa_jobs 表，旧本地 worker 查询 shadow_jobs 得不到 PA 任务。
+PA 回执按绑定摘要分目录，避免其他 job 或本地回执绕过本次授权检查。数据库增加绑定列和固定模式记录。旧本地队列可兼容升级，但有历史任务的本地队列不能
+改成 PA 队列；新实现拒绝切换 owner 或降级到 local。旧版本程序不认识模式记录和 PA 表，部署及回滚仍须固定兼容版本；它不具备 PA 队列恢复能力。
+
+`assertRecoveryReady` 是必需的运行时接口，在登记、预算预留前、证据读取和最终派发时
+检查恢复状态；恢复未就绪时不派发。测试证明该接口的拒绝行为，不证明外部恢复账本已经
+接通。resolver 也必须使用受控来源/成果存储，不能由文章或模型提供任意文件路径。
+本增量仍保留本地精确 hash 授权作为附加门槛；PA grant 不会由这个本地文件签发。
+
+现用 runtime 仍拒绝 cloud_machine/unix-egress 与 shadow_review 的组合。受限 Jev 客户端、
+到期时间传播、外部恢复代际和撤销账本、安装包及资源验收仍需完成后才能开放该组合。
+恢复 PA 旧备份后，仅重新调用 shadow_check 仍不足以防止旧授权复活。
+此次不迁移 PA 数据库、不变更云配置、不启用 Jev，也不影响 DeepSeek 主加工队列。
+
+当前 PA 服务端授权仍按原文 pins 限定，尚不签发 artifact/claims 摘要；该服务端契约扩展也属于云端启用门槛。本地摘要核验不替代远端对衍生成果的精确授权。
