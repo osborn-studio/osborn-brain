@@ -1,5 +1,5 @@
 import { readFile, stat } from "node:fs/promises";
-import { reviewShadow, validateInput } from "../src/shadow-review/jev.ts";
+import { reviewShadow, ShadowReviewError, validateInput } from "../src/shadow-review/jev.ts";
 
 async function main() {
   const args = process.argv.slice(2);
@@ -7,6 +7,7 @@ async function main() {
     console.log(
       "Disabled. Explicit opt-in: bun run scripts/review-jev-shadow.ts --enable-external INPUT.json PRIVATE_RECEIPTS_DIR",
     );
+    if (args.length > 0) process.exitCode = 2;
     return;
   }
   const inputPath = args[1] as string;
@@ -22,9 +23,11 @@ async function main() {
   if (receipt.status === "failed") process.exitCode = 1;
 }
 if (import.meta.main)
-  main().catch(() => {
-    console.error(
-      "Shadow review could not run; check input, credential and private receipt directory. No automatic retry.",
-    );
+  main().catch((error: unknown) => {
+    if (error instanceof ShadowReviewError) console.error(error.message);
+    else
+      console.error(
+        "Shadow review could not run; check input, credential and private receipt directory. No automatic retry.",
+      );
     process.exitCode = 1;
   });

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { MODEL, type ReviewInput, reviewShadow } from "../../src/shadow-review/jev.ts";
@@ -74,7 +74,8 @@ test("records disagreement without raw content or credential; replay does not ca
     expect(receipt.decisions?.[0]?.disagrees).toBe(true);
     expect(receipt.mode).toBe("shadow_only");
   }
-  expect(await reviewShadow(input, opts)).toEqual(receipt);
+  if (receipt.status === "disabled") throw new Error("unexpected disabled");
+  expect(await reviewShadow(input, opts)).toEqual({ ...receipt, replayed: true });
   expect(calls).toBe(1);
   for (const file of await readdir(root)) {
     const text = await readFile(path.join(root, file), "utf8");
@@ -128,7 +129,8 @@ test("timeout, HTTP errors and huge responses produce sanitized durable failures
     const r = await reviewShadow(input, opts);
     expect(r.status).toBe("failed");
     expect(JSON.stringify(r)).not.toContain("secret");
-    expect(await reviewShadow(input, { ...opts, fetch: mock() })).toEqual(r);
+    if (r.status === "disabled") throw new Error("unexpected disabled");
+    expect(await reviewShadow(input, { ...opts, fetch: mock() })).toEqual({ ...r, replayed: true });
   }
 });
 test("pending attempt prevents a concurrent or crashed attempt from spending again", async () => {
@@ -186,8 +188,92 @@ test("tampered cached identity fails without a second request", async () => {
   const receipt = await reviewShadow(input, opts);
   if (receipt.status !== "complete") throw new Error("expected completion");
   await writeFile(
-    path.join(root, `${receipt.inputHash}.json`),
-    JSON.stringify({ ...receipt, inputHash: "wrong" }),
+    path.join(root, `${receipt.requestHash}.provider.json`),
+    JSON.stringify({ ...receipt, requestHash: "wrong" }),
   );
   await expect(reviewShadow(input, opts)).rejects.toThrow("Invalid stored");
+});
+
+test("changing primary labels, model or local IDs never re-bills identical provider request", async () => {
+  const root = await dir();
+  let calls = 0;
+  const transport = (async () => {
+    calls++;
+    return Response.json(answer());
+  }) as unknown as typeof fetch;
+  const opts = { enabled: true, apiKey: "test", receiptsDirectory: root, fetch: transport };
+  const first = await reviewShadow(input, opts);
+  const changed = {
+    ...input,
+    primaryModel: "other-model",
+    claims: [
+      { text: "Purchases have occurred.", id: "other-id", primaryVerdict: "contradicted" as const },
+    ],
+  };
+  const second = await reviewShadow(changed, opts);
+  if (first.status !== "complete" || second.status !== "complete")
+    throw new Error("completion expected");
+  expect(calls).toBe(1);
+  expect(second.requestHash).toBe(first.requestHash);
+  expect(second.inputHash).not.toBe(first.inputHash);
+  expect(second.replayed).toBe(true);
+  expect(second.decisions?.[0]?.disagrees).toBe(false);
+  expect(second.decisions?.[0]?.claimId).toBe("other-id");
+});
+test("deadline covers stalled body after headers", async () => {
+  const r = await reviewShadow(input, {
+    enabled: true,
+    apiKey: "test",
+    receiptsDirectory: await dir(),
+    timeoutMs: 10,
+    fetch: (async () =>
+      new Response(new ReadableStream({ start() {} }))) as unknown as typeof fetch,
+  });
+  if (r.status !== "failed") throw new Error("failure expected");
+  expect(r.error).toBe("timeout");
+});
+test("receipt persistence failure warns about attempted request and retains reservation", async () => {
+  const root = await dir();
+  const transport = (async () => {
+    const pending = (await readdir(root)).find((p) => p.endsWith(".pending"));
+    if (!pending) throw new Error("missing marker");
+    await mkdir(path.join(root, pending.replace(/\.pending$/, ".tmp")));
+    return Response.json(answer());
+  }) as unknown as typeof fetch;
+  await expect(
+    reviewShadow(input, {
+      enabled: true,
+      apiKey: "test",
+      receiptsDirectory: root,
+      fetch: transport,
+    }),
+  ).rejects.toThrow("request attempted");
+  await expect(
+    reviewShadow(input, { enabled: true, apiKey: "test", receiptsDirectory: root, fetch: mock() }),
+  ).rejects.toThrow("reserved");
+});
+test("public directory and malformed timeout are refused before provider use", async () => {
+  const root = await dir();
+  await chmod(root, 0o755);
+  await expect(
+    reviewShadow(input, { enabled: true, apiKey: "test", receiptsDirectory: root, fetch: mock() }),
+  ).rejects.toThrow("private");
+  await chmod(root, 0o700);
+  await expect(
+    reviewShadow(input, {
+      enabled: true,
+      apiKey: "test",
+      receiptsDirectory: root,
+      fetch: mock(),
+      timeoutMs: Number.NaN,
+    }),
+  ).rejects.toThrow("timeout");
+  expect(await readdir(root)).toEqual([]);
+});
+test("CLI rejects typo instead of claiming successful disabled execution", async () => {
+  const p = Bun.spawn([process.execPath, "scripts/review-jev-shadow.ts", "--enable-externals"], {
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  expect(await p.exited).toBe(2);
 });
