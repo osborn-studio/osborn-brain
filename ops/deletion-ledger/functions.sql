@@ -9,6 +9,7 @@ BEGIN
  IF m='single_primary' THEN
   RETURN current_setting('synchronous_standby_names')='' AND NOT EXISTS(SELECT 1 FROM pg_stat_replication);
  END IF;
+ IF lower(version()) LIKE '%darwin%' AND current_setting('wal_sync_method')<>'fsync_writethrough' THEN RETURN false; END IF;
  -- Only one simple named physical standby is supported. No wildcard/quorum parsing.
  IF m<>'managed_sync' OR current_setting('synchronous_standby_names') !~ '^[A-Za-z_][A-Za-z0-9_]*$'
  THEN RETURN false; END IF;

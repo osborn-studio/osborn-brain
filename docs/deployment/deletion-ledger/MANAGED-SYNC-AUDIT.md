@@ -39,6 +39,9 @@ availability caveats are in [MANAGED-SYNC.md](MANAGED-SYNC.md).
 - Tencent PostgreSQL 18.4, separate temporary database: verified TLS, managed
   enrollment proof, advance/retry/latest, one winner under concurrent CAS and
   stale generation rejection. **No primary failover or PA restore was run.**
+- The temporary cloud database, its owner/runtime roles and local credential
+  were removed after acceptance. The production ledger still has zero tombstones
+  and its legacy schema is unchanged.
 - Cloud rehearsal ran from Mac with a **15-second** timeout. The seven measured
   calls took 6.2–11.7 seconds. This does not validate the server's 4.5-second limit
   or PA's 5-second HTTP timeout from the eventual Singapore service; production

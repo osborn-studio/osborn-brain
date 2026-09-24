@@ -69,6 +69,10 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Install PostgreSQL 17 physical replication fixture
         run: |
+          # Ubuntu's default repository does not carry PG17; use signed PGDG packages.
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl --fail --silent --show-error -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          printf '%s\n' 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
           sudo apt-get update -qq
           sudo apt-get install -y postgresql-17
       - run: python3 scripts/verify-managed-ledger.py
