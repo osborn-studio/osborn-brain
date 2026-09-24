@@ -3,6 +3,7 @@ import { type ArtifactStore, buildArtifact } from "./artifacts.ts";
 import { sourceEvidence, stableJson } from "./curation.ts";
 import { validateProviderEnvelope } from "./provider.ts";
 import { analyzeArticle, validateSemanticScore } from "./scoring.ts";
+import { articleBody, SOURCE_QUALITY_PROMPT_VERSION } from "./source-quality.ts";
 import type { LocalConsoleStore } from "./store.ts";
 
 /** Plain text data only. UI consumers must use textContent, never innerHTML/Markdown HTML. */
@@ -44,12 +45,16 @@ export class ArticleReader {
       throw new Error("artifact_unavailable");
     const text = source.bytes.toString("utf8");
     const evidence = sourceEvidence(source.bytes, source.snapshot.source_key);
-    const rule = analyzeArticle(evidence.title, evidence.text);
+    const body =
+      job.prompt_version === SOURCE_QUALITY_PROMPT_VERSION
+        ? articleBody(evidence.text)
+        : evidence.text;
+    const rule = analyzeArticle(evidence.title, body);
     if (stableJson(result("rule_score")) !== stableJson(rule))
       throw new Error("artifact_unavailable");
     const semantic = validateProviderEnvelope(result("semantic_score"), semanticSchema);
     const resolvedSemantic = validateSemanticScore(semantic.output, {
-      source_text: evidence.text,
+      source_text: body,
       question: "",
       version_id: job.version_id,
       skill_version: job.skill_version,
