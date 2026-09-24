@@ -28,7 +28,7 @@ test("candidate preserves 100-item selection and fixed exploration positions", (
   const seed = input.candidates[0];
   if (!seed) throw new Error("missing fixture");
   input.candidates = Array.from({ length: 100 }, (_, i) => {
-    const body = (i % 5 === 0 ? "知识系统" : "人工智能") + " 合成 " + i;
+    const body = `人工智能 合成 ${i}`;
     return {
       ...seed,
       canonical_id: String(i),
@@ -38,8 +38,40 @@ test("candidate preserves 100-item selection and fixed exploration positions", (
       body_hash: sha256(body),
     };
   });
+  input.profile.questions = [
+    {
+      id: "q",
+      keywords: ["人工智能"],
+      topic_ids: [],
+      created_at: "2026-09-23T00:00:00.000Z",
+      expires_at: "2026-10-01T00:00:00.000Z",
+      deadline: null,
+      time_sensitive: false,
+    },
+  ];
+  const last = input.candidates[99]!;
+  last.body = "量子星系";
+  last.body_hash = sha256(last.body);
+  last.quality = {
+    body_hash: last.body_hash,
+    context_hash: "content-eval-v1",
+    dimensions: [
+      { id: "verifiability", value: 3, scope: "external_check", check_id: "x" },
+      { id: "explanatory_depth", value: 3, scope: "source", check_id: null },
+    ],
+    checks: [
+      {
+        id: "x",
+        body_hash: last.body_hash,
+        valid_at: "2026-01-01T00:00:00.000Z",
+        expires_at: "2027-01-01T00:00:00.000Z",
+      },
+    ],
+  };
   const a = baseline(input),
     b = recommend(input);
+  expect(a.selected[9]?.exploration).toBe(true);
+  expect(b.selected[9]?.canonical_id).toBe("99");
   expect(b.selected.map((x) => x.body_hash).sort()).toEqual(
     a.selected.map((x) => x.body_hash).sort(),
   );
