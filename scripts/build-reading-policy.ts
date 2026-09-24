@@ -4,7 +4,15 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { sha256 } from "../src/recommendation/core.ts";
-import { manifest, runGoldenFixtures } from "../src/recommendation/manifest.ts";
+
+const candidate = process.argv.includes("--candidate");
+const { manifest, runGoldenFixtures } = candidate
+  ? await import("../src/recommendation/candidate.ts")
+  : await import("../src/recommendation/manifest.ts");
+const packageName = candidate
+  ? "@osborn/brain-reading-policy-candidate"
+  : "@osborn/brain-reading-policy";
+const packageVersion = candidate ? "1.1.0" : "1.0.0";
 
 import { generateValidatorSource } from "./build-recommendation-validator.ts";
 
@@ -13,10 +21,10 @@ if (readFileSync("src/recommendation/input-validator.cjs", "utf8") !== generateV
 const actualNode = spawnSync("node", ["-p", "process.versions.node"], { encoding: "utf8" });
 if (actualNode.status !== 0) throw new Error(actualNode.stderr);
 const ajvVersion = JSON.parse(readFileSync("node_modules/ajv/package.json", "utf8")).version;
-const output = resolve("dist/reading-policy");
+const output = resolve(candidate ? "dist/reading-policy-candidate" : "dist/reading-policy");
 mkdirSync(output, { recursive: true });
 const built = await Bun.build({
-  entrypoints: ["src/recommendation/index.ts"],
+  entrypoints: [candidate ? "src/recommendation/candidate.ts" : "src/recommendation/index.ts"],
   outdir: output,
   naming: "index.mjs",
   target: "node",
@@ -39,7 +47,7 @@ if (JSON.stringify(JSON.parse(actual.stdout)) !== JSON.stringify(runGoldenFixtur
   throw new Error("node_bundle_golden_mismatch");
 writeFileSync(
   resolve(output, "package.json"),
-  `${JSON.stringify({ name: "@osborn/brain-reading-policy", version: "1.0.0", private: true, type: "module", main: "./index.mjs", exports: { ".": "./index.mjs" }, engines: { node: ">=22" }, files: ["index.mjs", "manifest.json", "golden-result.json", "UNICODE-LICENSE.txt", "UNICODE-NOTICE.md", "README.md", "THIRD-PARTY-NOTICES.txt"] }, null, 2)}\n`,
+  `${JSON.stringify({ name: packageName, version: packageVersion, private: true, type: "module", main: "./index.mjs", exports: { ".": "./index.mjs" }, engines: { node: ">=22" }, files: ["index.mjs", "manifest.json", "golden-result.json", "UNICODE-LICENSE.txt", "UNICODE-NOTICE.md", "README.md", "THIRD-PARTY-NOTICES.txt"] }, null, 2)}\n`,
 );
 writeFileSync(
   resolve(output, "manifest.json"),
@@ -95,7 +103,10 @@ const listing = spawnSync("tar", ["-tf", resolve("dist", filename)], { encoding:
 if (listing.status !== 0 || !listing.stdout.includes("package/THIRD-PARTY-NOTICES.txt"))
   throw new Error("artifact_license_missing");
 writeFileSync(
-  resolve("dist", "reading-policy-artifact.json"),
+  resolve(
+    "dist",
+    candidate ? "reading-policy-candidate-artifact.json" : "reading-policy-artifact.json",
+  ),
   JSON.stringify(
     {
       filename,

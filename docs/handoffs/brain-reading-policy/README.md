@@ -39,3 +39,12 @@ Run `bun test tests/recommendation tests/local-console/scoring.test.ts`, `bun ru
 Tests and generated examples are synthetic. Real reading quality, PA production runtime, profile transactions, restore drills, Wiki acceptance, old-article retrieval, investment actions and deployment require their own next-stage evidence.
 
 Final execution evidence: [verification and audit dispositions](VERIFICATION.md).
+
+## W4a update
+
+[Policy control and deployment procedure](W4-POLICY-CONTROL.md) supersedes the
+"Implement next in PA" checklist for manual activation, fixed-baseline rollback,
+pause, and aggregate shadow comparison. Personal production enablement and W4b
+outcome learning remain gated. The independent deletion-ledger provider changes
+from PR #14 are included in this main-targeted branch because that PR merged into
+the earlier feature branch rather than main.

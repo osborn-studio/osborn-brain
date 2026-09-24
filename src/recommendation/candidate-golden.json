@@ -1,0 +1,92 @@
+{
+  "input": {
+    "schema_version": "brain-recommendation-input/1",
+    "scope": "synthetic-owner",
+    "as_of": "2026-09-24T00:00:00.000Z",
+    "budget_minutes": 60,
+    "include_completed": false,
+    "profile": {
+      "epoch": 1,
+      "revision": 1,
+      "personalization_enabled": true,
+      "questions": [],
+      "topics": [
+        {
+          "topic_id": "ai-engineering",
+          "value": "more"
+        }
+      ],
+      "blocked_sources": []
+    },
+    "presentation": {
+      "revision": 1,
+      "last_exploration_topic": null,
+      "completed_hashes": [],
+      "deferred": [],
+      "served": []
+    },
+    "candidates": [
+      {
+        "canonical_id": "a",
+        "version_id": "0",
+        "scope": "synthetic-owner",
+        "source_id": "source-a",
+        "body": "人工智能 合成文章 0",
+        "body_hash": "ce33a6bd8beaa0d16951e258bbc8268eb4c0f22eac6aeee8d8884bbeb133bcd5",
+        "title": "公开合成样例",
+        "title_hash": "b920cdf00dfa51571719a81a2283b4909dd21e26b94cbb0b2cdca39d5619e2c0",
+        "available_at": "2026-09-23T00:00:00.000Z",
+        "event_at": null,
+        "published_at": null,
+        "completeness": "complete",
+        "quality": null
+      },
+      {
+        "canonical_id": "b",
+        "version_id": "1",
+        "scope": "synthetic-owner",
+        "source_id": "source-a",
+        "body": "人工智能 合成文章 1",
+        "body_hash": "969a9f260fa01ed0e7bc41c9f53d538e66b237ff54f3caf557d0f0250e10588b",
+        "title": "公开合成样例",
+        "title_hash": "b920cdf00dfa51571719a81a2283b4909dd21e26b94cbb0b2cdca39d5619e2c0",
+        "available_at": "2026-09-23T00:00:00.000Z",
+        "event_at": null,
+        "published_at": null,
+        "completeness": "complete",
+        "quality": null
+      },
+      {
+        "canonical_id": "c",
+        "version_id": "2",
+        "scope": "synthetic-owner",
+        "source_id": "source-b",
+        "body": "人工智能 合成文章 2",
+        "body_hash": "503c6238f0d5a6b6ff2d1acad9b0b003d41cf525f7d59417abaa307bd35994bb",
+        "title": "公开合成样例",
+        "title_hash": "b920cdf00dfa51571719a81a2283b4909dd21e26b94cbb0b2cdca39d5619e2c0",
+        "available_at": "2026-09-23T00:00:00.000Z",
+        "event_at": null,
+        "published_at": null,
+        "completeness": "complete",
+        "quality": null
+      },
+      {
+        "canonical_id": "d",
+        "version_id": "3",
+        "scope": "synthetic-owner",
+        "source_id": "source-b",
+        "body": "人工智能 合成文章 3",
+        "body_hash": "483112027f3cc2a6e9ed6332e86f48af99a1bb90de4a5879724116ab17f2f789",
+        "title": "公开合成样例",
+        "title_hash": "b920cdf00dfa51571719a81a2283b4909dd21e26b94cbb0b2cdca39d5619e2c0",
+        "available_at": "2026-09-23T00:00:00.000Z",
+        "event_at": null,
+        "published_at": null,
+        "completeness": "complete",
+        "quality": null
+      }
+    ]
+  },
+  "expected_order": ["a", "c", "b", "d"]
+}
