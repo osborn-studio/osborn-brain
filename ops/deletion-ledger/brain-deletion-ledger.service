@@ -1,0 +1,33 @@
+[Unit]
+Description=Brain independent deletion boundary API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=brain-ledger
+Group=brain-ledger
+WorkingDirectory=/opt/osborn-brain
+EnvironmentFile=/etc/osborn-brain/deletion-ledger.env
+ExecStart=/usr/local/bin/bun run src/deletion-ledger/server.ts
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=256M
+CPUQuota=20%
+TasksMax=32
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
