@@ -1,0 +1,38 @@
+# Synthetic rehearsal only. Explicit opt-in listener lives inside the container.
+# Do not publish 43218 on all host interfaces or attach unrelated containers.
+name: brain-ledger-rehearsal
+services:
+  api:
+    image: oven/bun@sha256:7c0d9d34e4cb696e989314b190c9085063e96aa62f0389a28bfb4af7755c3bca
+    platform: linux/amd64
+    user: "10001:10001"
+    command: ["bun", "/app/container-entry.js"]
+    volumes:
+      - ./release:/app:ro
+      - ./secrets/ledger.json:/run/secrets/ledger.json:ro
+    networks:
+      ledger:
+        ipv4_address: 172.30.77.2
+        aliases: [brain-ledger-rehearsal-upstream]
+    read_only: true
+    tmpfs:
+      - /tmp:size=8m,mode=1777
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "1"
+      net.ipv6.conf.default.disable_ipv6: "1"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.25
+    pids_limit: 32
+    restart: "no"
+    logging:
+      driver: local
+      options:
+        max-size: "5m"
+        max-file: "2"
+networks:
+  ledger:
+    external: true
+    name: brain-ledger-rehearsal

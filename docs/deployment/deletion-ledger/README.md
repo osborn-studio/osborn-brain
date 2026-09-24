@@ -40,3 +40,5 @@ Cross-project local: set `PA_READING_TEST_WORKSPACE` to the PA worktree containi
 Production still needs: credential privilege audit; verified HTTPS and DB TLS; WAL/fsync/failover checks; durable readback after restart; retention policy and denied mutation evidence; authenticated old-generation rejection; an actual provider-independent PA backup/restore drill; outage/retry and no-secrets logging checks. Local success is not evidence of these cloud properties.
 
 Implementation references: [PostgreSQL SECURITY DEFINER](https://www.postgresql.org/docs/17/sql-createfunction.html), [WAL durability settings](https://www.postgresql.org/docs/17/runtime-config-wal.html), [Bun SQL transactions](https://bun.sh/docs/runtime/sql). Runtime is pinned by this repo to Bun 1.3.13 and verified locally; documentation's current release is not an automatic upgrade.
+
+Synthetic container ingress and actual-region/PA recovery evidence: [HTTPS rehearsal](HTTPS-REHEARSAL.md). Container wildcard binding is explicit and isolated; the default host listener remains loopback. Personal traffic stays disabled.
