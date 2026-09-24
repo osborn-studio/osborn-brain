@@ -14,6 +14,7 @@ import {
   type ReadingPlanView,
 } from "./reading-types.ts";
 import { analyzeArticle, validateSemanticScore } from "./scoring.ts";
+import { articleBody, SOURCE_QUALITY_PROMPT_VERSION } from "./source-quality.ts";
 import { boundedText, controlId, exactKeys, type LocalConsoleStore } from "./store.ts";
 
 export const READING_POLICY_VERSION = "local-reading-v2";
@@ -241,7 +242,8 @@ export class ReadingPlanner {
         envelope.status === "succeeded" &&
         envelope.operation === "score" &&
         validateSemanticScore(envelope.output, {
-          source_text: text,
+          source_text:
+            saved.job.prompt_version === SOURCE_QUALITY_PROMPT_VERSION ? articleBody(text) : text,
           question,
           version_id: versionId,
           skill_version: saved.job.skill_version,

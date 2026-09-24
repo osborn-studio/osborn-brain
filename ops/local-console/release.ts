@@ -56,6 +56,7 @@ export const PRODUCT_FILES = [
     "reading-types",
     "runtime",
     "scoring",
+    "source-quality",
     "server",
     "store",
   ].map((n) => `src/local-console/${n}.ts`),
@@ -128,6 +129,8 @@ function validateInventory(root: string, id: string, installedDependency: boolea
   );
   const precedingClosure =
     installedDependency && inboxFiles.every((file) => !Object.hasOwn(m.files, file));
+  const precedingSourceQuality =
+    installedDependency && !Object.hasOwn(m.files, "src/local-console/source-quality.ts");
   const precedingQuotes =
     installedDependency && !Object.hasOwn(m.files, "src/local-console/quote-references.ts");
   const readingFiles = ["reading-plan", "reading-types"].map(
@@ -163,6 +166,7 @@ function validateInventory(root: string, id: string, installedDependency: boolea
       (file) =>
         (!precedingClosure || !inboxFiles.includes(file)) &&
         (!precedingQuotes || file !== "src/local-console/quote-references.ts") &&
+        (!precedingSourceQuality || file !== "src/local-console/source-quality.ts") &&
         (!precedingReading || !readingFiles.includes(file)) &&
         (!precedingProvider || !providerFiles.includes(file)) &&
         (!precedingMachine || !file.startsWith("src/cloud-machine/")) &&

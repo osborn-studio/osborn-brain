@@ -22,7 +22,7 @@ const cleanup: (() => void)[] = [];
 afterEach(() => {
   for (const clean of cleanup.splice(0).reverse()) clean();
 });
-function setup() {
+function setup(body = "# Synthetic article\r\n😀 Exact evidence.\r\n") {
   const root = temporaryDirectory("brain-cloud-processor-");
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   for (const name of ["intake", "sources", "work", "artifacts"])
@@ -48,7 +48,7 @@ function setup() {
     sourceRoots: [intakeRoot],
   });
   const id = "11111111-1111-4111-8111-111111111111";
-  const body = "# Synthetic article\r\n😀 Exact evidence.\r\n";
+
   const source: PaSource = {
     job_id: id,
     body,
@@ -72,8 +72,10 @@ function setup() {
   };
   new MachineJournal(store).put("source", id, source as unknown as Record<string, unknown>);
   let dispatches = 0;
+  const prompts: string[] = [];
   const provider: PipelineProvider = {
     execute: async (request, hooks) => {
+      prompts.push(request.prompt);
       hooks.onDispatch();
       dispatches++;
       let output: Record<string, unknown>;
@@ -144,6 +146,7 @@ function setup() {
     store,
     source,
     dispatches: () => dispatches,
+    prompts,
     options: {
       store,
       artifacts,
@@ -203,4 +206,77 @@ test("withdrawal after a paid response blocks further dispatch and publication",
   expect(f.dispatches()).toBe(1);
   expect(published).toBe(false);
   expect(f.store.listJobs(50).some((j) => j.state === "outcome_unknown")).toBe(true);
+});
+
+test("cloud pipeline excludes generated appendices from both paid prompts while retaining original PA pins and quote bytes", async () => {
+  const prefix = "# Synthetic article\r\n😀 Exact evidence.\r\n";
+  const f = setup(
+    prefix +
+      "<!-- BATCH-20-ENTITIES-START -->\nPRIVATE_APPENDIX_SENTINEL\n<!-- BATCH-20-ENTITIES-END -->",
+  );
+  let published: Record<string, unknown> | undefined;
+  await machineProcessor(f.options)(f.source, {
+    assertLive() {},
+    checkGrant: async () => {},
+    publish: async (value) => {
+      published = value;
+    },
+  });
+  expect(f.prompts).toHaveLength(2);
+  for (const prompt of f.prompts) expect(prompt).not.toContain("PRIVATE_APPENDIX_SENTINEL");
+  expect(published?.pins).toEqual(f.source.pins);
+  const claims = published?.claims as { quote: string; byte_start: number; byte_end: number }[];
+  for (const claim of claims)
+    expect(Buffer.from(f.source.body).subarray(claim.byte_start, claim.byte_end).toString()).toBe(
+      claim.quote,
+    );
+  expect(f.store.listJudgments()).toHaveLength(0);
+});
+
+test("excluded appendix quotes cannot be smuggled through a provider response", async () => {
+  const f = setup(
+    "# Synthetic\n正文\n<!-- BATCH-20-ENTITIES-START -->\nExact evidence.\n<!-- BATCH-20-ENTITIES-END -->",
+  );
+  let published = false;
+  await expect(
+    machineProcessor(f.options)(f.source, {
+      assertLive() {},
+      checkGrant: async () => {},
+      publish: async () => {
+        published = true;
+      },
+    }),
+  ).rejects.toThrow("processing_validation_failed");
+  expect(published).toBe(false);
+  expect(f.dispatches()).toBe(2);
+});
+
+test("malformed appendices stop before any paid dispatch", async () => {
+  const f = setup("正文\n<!-- BATCH-20-ENTITIES-START -->\n未结束");
+  await expect(
+    machineProcessor(f.options)(f.source, {
+      assertLive() {},
+      checkGrant: async () => {},
+      publish: async () => {
+        throw new Error("must not publish");
+      },
+    }),
+  ).rejects.toThrow();
+  expect(f.dispatches()).toBe(0);
+});
+
+test("a body quote repeated in excluded appendix remains valid and points to original body", async () => {
+  const f = setup(
+    "😀 Exact evidence.\n<!-- BATCH-20-ENTITIES-START -->\nExact evidence.\n<!-- BATCH-20-ENTITIES-END -->",
+  );
+  let published: Record<string, unknown> | undefined;
+  await machineProcessor(f.options)(f.source, {
+    assertLive() {},
+    checkGrant: async () => {},
+    publish: async (value) => {
+      published = value;
+    },
+  });
+  expect(published?.pins).toEqual(f.source.pins);
+  expect(f.dispatches()).toBe(2);
 });
