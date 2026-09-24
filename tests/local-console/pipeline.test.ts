@@ -985,3 +985,22 @@ test("a registered historical revision retains v6 on upgrade and never redispatc
     expect(request.prompt).not.toContain("freshness must be null");
   }
 });
+
+test("shadow sink observes committed result on replay and cannot roll back export", async () => {
+  const f = await fixture();
+  let observed = 0;
+  const pipeline = new ArticlePipeline({
+    ...f.dependencies,
+    shadowQueue: {
+      enqueue({ artifact }) {
+        observed++;
+        expect(artifact.semantic_support).toBe("unchecked");
+        throw new Error("shadow unavailable");
+      },
+    },
+  });
+  await pipeline.run(f.input, { manual: true });
+  expect(f.jobs().every((job) => job.state === "succeeded")).toBe(true);
+  await pipeline.run(f.input, { manual: true });
+  expect(observed).toBe(2);
+});

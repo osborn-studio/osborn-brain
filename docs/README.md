@@ -47,3 +47,5 @@ Neat 的机械检查通过不等于模型语义审计、生产部署或真人验
 ## Jev 旁路复核
 
 - [显式运行、回执与验收边界](deployment/JEV-SHADOW.md)：开发预览；未接入现用 worker 或发布状态。
+
+- [Jev 本地自动旁路队列](deployment/JEV-QUEUE.md)：显式授权、累计调用上限与恢复边界；云端出网尚未适配。

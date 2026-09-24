@@ -9,7 +9,7 @@ const verdicts = ["supported", "contradicted", "insufficient"] as const;
 export type Verdict = (typeof verdicts)[number];
 export interface ReviewInput {
   document: string;
-  claims: { id: string; text: string; primaryVerdict: Verdict }[];
+  claims: { id: string; text: string; primaryVerdict: Verdict | null }[];
   primaryModel: string;
 }
 type Failure = "network" | "timeout" | "http" | "size" | "schema";
@@ -30,7 +30,12 @@ export interface Receipt extends ProviderReceipt {
   inputHash: string;
   primaryModel: string;
   replayed: boolean;
-  decisions?: { claimId: string; verdict: Verdict; primaryVerdict: Verdict; disagrees: boolean }[];
+  decisions?: {
+    claimId: string;
+    verdict: Verdict;
+    primaryVerdict: Verdict | null;
+    disagrees: boolean | null;
+  }[];
 }
 export class ShadowReviewError extends Error {}
 export function validateInput(value: unknown): asserts value is ReviewInput {
@@ -54,7 +59,7 @@ export function validateInput(value: unknown): asserts value is ReviewInput {
         typeof c.text !== "string" ||
         !c.text.trim() ||
         Buffer.byteLength(c.text) > 2000 ||
-        !verdicts.includes(c.primaryVerdict),
+        (c.primaryVerdict !== null && !verdicts.includes(c.primaryVerdict)),
     )
   )
     throw new ShadowReviewError("Invalid shadow review input");
@@ -117,6 +122,7 @@ export async function reviewShadow(
     receiptsDirectory: string;
     fetch?: typeof fetch;
     timeoutMs?: number;
+    onDispatch?: () => void;
   },
 ): Promise<Receipt | { status: "disabled" }> {
   if (!options.enabled) return { status: "disabled" };
@@ -210,6 +216,7 @@ export async function reviewShadow(
     const start = Date.now();
     let stage: Failure = "network";
     try {
+      options.onDispatch?.();
       const response = await Promise.race([
         (options.fetch ?? fetch)(endpoint, {
           method: "POST",
@@ -304,7 +311,7 @@ export async function reviewShadow(
       claimId: c.id,
       verdict: provider.verdicts?.[i] as Verdict,
       primaryVerdict: c.primaryVerdict,
-      disagrees: provider.verdicts?.[i] !== c.primaryVerdict,
+      disagrees: c.primaryVerdict === null ? null : provider.verdicts?.[i] !== c.primaryVerdict,
     }));
   // Comparisons are local and rebuildable; the provider receipt is the billing barrier.
   try {

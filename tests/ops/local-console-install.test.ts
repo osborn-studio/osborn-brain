@@ -172,7 +172,9 @@ async function precedingRelease(
   const manifest = JSON.parse(readFileSync(`${release.root}/release-manifest.json`, "utf8")) as {
     files: Record<string, string>;
   };
-  const removed = removedModules.map((name) => `src/local-console/${name}.ts`);
+  const removed = removedModules.map((name) =>
+    name.startsWith("src/") ? name : `src/local-console/${name}.ts`,
+  );
   for (const key of inventory(release.root)) {
     if (removed.includes(key) || key === "release-manifest.json") continue;
     mkdirSync(path.dirname(`${legacy}/${key}`), { recursive: true, mode: 0o700 });
@@ -1138,3 +1140,20 @@ test("first activation failure preserves anything the newly started service coul
   await install(options);
   expect(readFileSync(`${f.base}/data/brain.sqlite`, "utf8")).toBe("newly written data");
 }, 30_000);
+
+test("Jev release closure is complete and old dependencies remain non-activatable", async () => {
+  const f = fixture();
+  const release = await build(f);
+  const { PRODUCT_FILES, validateInstalledDependencyRelease } = await import(
+    "../../ops/local-console/release.ts"
+  );
+  const files = ["src/shadow-review/jev.ts", "src/shadow-review/queue.ts"];
+  for (const file of files) expect(PRODUCT_FILES).toContain(file);
+  const old = await precedingRelease(f, release, files);
+  expect(validateInstalledDependencyRelease(old.root, old.id).id).toBe(old.id);
+  expect(() => validateRelease(old.root, old.id)).toThrow("release_inventory_mismatch");
+  const partial = await precedingRelease(f, release, [files[0] as string]);
+  expect(() => validateInstalledDependencyRelease(partial.root, partial.id)).toThrow(
+    "release_inventory_mismatch",
+  );
+}, 30000);
