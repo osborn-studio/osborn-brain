@@ -1,0 +1,25 @@
+# Add only to the reviewed daoplatform.ai site block, before fallback handlers.
+# No new access logger, automatic upstream retries, cookie forwarding or CORS.
+handle /v1/deletion-ledger {
+  request_body {
+    max_size 2048
+    read_timeout 2s
+    write_timeout 5s
+  }
+  header {
+    Cache-Control "no-store"
+    X-Content-Type-Options "nosniff"
+    -Server
+  }
+  reverse_proxy brain-ledger-rehearsal-upstream:43218 {
+    lb_try_duration 0
+    request_buffers 2048
+    header_up -Cookie
+    transport http {
+      dial_timeout 1s
+      response_header_timeout 4800ms
+      read_timeout 5s
+      write_timeout 3s
+    }
+  }
+}
