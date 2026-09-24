@@ -770,10 +770,10 @@ export class LocalConsoleStore {
   resolveArtifact(id: string): { artifact_id: string; job: Job } {
     checkReadId(id);
     const jobs = this.#db
-      .query<Job, []>(
-        "SELECT * FROM jobs WHERE stage = 'commit_result' AND state = 'succeeded' ORDER BY rowid",
+      .query<Job, [string, string, string]>(
+        "SELECT j.* FROM jobs j JOIN results r ON r.job_id = j.job_id WHERE j.stage = 'commit_result' AND j.state = 'succeeded' AND (r.output = ? OR j.version_id = ? OR j.canonical_id = ?) ORDER BY j.rowid",
       )
-      .all();
+      .all(id, id, id);
     const matches = jobs.flatMap((job) => {
       const output = this.readResult(job.job_id);
       if (!output || !/^art_[a-f0-9]{64}$/.test(output)) return [];

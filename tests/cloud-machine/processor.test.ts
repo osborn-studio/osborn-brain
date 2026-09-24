@@ -280,3 +280,57 @@ test("a body quote repeated in excluded appendix remains valid and points to ori
   expect(published?.pins).toEqual(f.source.pins);
   expect(f.dispatches()).toBe(2);
 });
+
+test("successive distinct cloud articles publish without reopening a previous source grant", async () => {
+  const f = setup();
+  const second = structuredClone(f.source);
+  const id = "22222222-2222-4222-8222-222222222222";
+  second.job_id = id;
+  second.job.id = id;
+  second.body = "# Second synthetic article\nExact evidence.\n";
+  second.pins = {
+    ...second.pins,
+    saved_id: id,
+    item_id: id,
+    revision_id: id,
+    body_hash: hashBytes(second.body),
+  };
+  new MachineJournal(f.store).put("source", id, second as unknown as Record<string, unknown>);
+  const published: string[] = [];
+  const artifactIds: string[] = [];
+  for (const source of [f.source, second]) {
+    await machineProcessor(f.options)(source, {
+      assertLive() {},
+      checkGrant: async () => {},
+      publish: async (analysis) => {
+        published.push(String(analysis.job_id));
+        const committed = f.store
+          .listJobs(100)
+          .find(
+            (j) => j.processing_revision === `pa_${source.job_id}` && j.stage === "commit_result",
+          );
+        if (!committed) throw new Error("fixture_commit_missing");
+        const artifactId = f.store.readResult(committed.job_id);
+        if (!artifactId) throw new Error("fixture_artifact_missing");
+        for (const lookup of [artifactId, committed.version_id, committed.canonical_id])
+          expect(f.store.resolveArtifact(lookup).artifact_id).toBe(artifactId);
+        artifactIds.push(artifactId);
+      },
+    });
+    const job = f.store.listJobs(100).find((j) => j.processing_revision === `pa_${source.job_id}`);
+    if (!job) throw new Error("fixture_job_missing");
+    expect(f.store.sourceAccessAllowed(job.version_id)).toBe(false);
+    const artifactId = artifactIds.at(-1);
+    if (!artifactId) throw new Error("fixture_artifact_missing");
+    expect(() => f.options.reader.read(artifactId)).toThrow("source_access_blocked");
+  }
+  expect(published).toEqual([f.source.job_id, second.job_id]);
+  expect(f.dispatches()).toBe(4);
+  expect(
+    f.store
+      .listJobs(100)
+      .filter((j) => j.processing_revision.startsWith("pa_"))
+      .every((j) => j.state === "succeeded"),
+  ).toBe(true);
+  expect(() => f.options.reader.read(`art_${"f".repeat(64)}`)).toThrow("artifact_unavailable");
+});
