@@ -139,6 +139,13 @@ acknowledgments is unknown. A counter persisted only in PA backups would roll ba
 too; no claim of independent rollback protection is made. Generation increments
 alone do not reconstruct missing tombstones.
 
+## Singapore latency measurement
+
+[Actual Singapore-host measurement](SINGAPORE-LATENCY.md) reached the database,
+but six of eleven baseline requests hit the unchanged 4.5-second deadline.
+The deployment latency gate is **not passed**. Fixed transaction settings are
+batched to reduce four round trips; this is not evidence that the gate is resolved.
+
 ## Audit disposition
 
 Claude CLI `claude-opus-5-5` completed design review. Adopted: flush-based proof,
