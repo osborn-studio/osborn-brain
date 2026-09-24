@@ -1,4 +1,5 @@
 import { SQL } from "bun";
+import { ledgerAdmission, ledgerBindHost } from "./frontdoor.ts";
 import { managedState, managedStore } from "./managed.ts";
 import {
   ledgerHandler,
@@ -9,6 +10,7 @@ import {
 
 // Explicit configuration only. Never reuse PA's DATABASE_URL or initialize storage on boot.
 const url = process.env.DELETION_LEDGER_DATABASE_URL;
+const hostname = ledgerBindHost(process.env.DELETION_LEDGER_NETWORK);
 if (!url || !/^postgres(ql)?:\/\//.test(url)) throw new Error("Missing independent PostgreSQL URL");
 const endpoint = new URL(url);
 const remote = !["127.0.0.1", "localhost", "[::1]"].includes(endpoint.hostname);
@@ -43,23 +45,13 @@ const handler = ledgerHandler(
   process.env.DELETION_LEDGER_NAMESPACE ?? "",
   mode === "managed_sync" ? managedStore(connect) : postgresStore(sql),
 );
-let inFlight = 0;
 const server = Bun.serve({
   development: false,
   error: () => new Response(null, { status: 503, headers: { "Cache-Control": "no-store" } }),
-  hostname: "127.0.0.1",
+  hostname,
   port: 43218,
   maxRequestBodySize: 2048,
-  async fetch(request) {
-    if (inFlight >= 16)
-      return new Response(null, { status: 503, headers: { "Cache-Control": "no-store" } });
-    inFlight++;
-    try {
-      return await handler(request);
-    } finally {
-      inFlight--;
-    }
-  },
+  fetch: ledgerAdmission(handler),
 });
 const shutdown = async () => {
   await server.stop();
