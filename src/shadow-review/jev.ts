@@ -124,6 +124,8 @@ export async function reviewShadow(
     fetch?: typeof fetch;
     timeoutMs?: number;
     onDispatch?: () => void;
+    /** Prepare a fresh remote grant; returned fence must run synchronously before fetch. */
+    beforeDispatch?: (input: ReviewInput) => Promise<() => void>;
   },
 ): Promise<Receipt | { status: "disabled" }> {
   if (!options.enabled) return { status: "disabled" };
@@ -218,6 +220,10 @@ export async function reviewShadow(
     let stage: Failure = "network";
     let dispatchAttempted = false;
     try {
+      const remoteFence = options.beforeDispatch
+        ? await Promise.race([options.beforeDispatch(snapshot), deadline])
+        : undefined;
+      remoteFence?.();
       options.onDispatch?.();
       dispatchAttempted = true;
       const response = await Promise.race([

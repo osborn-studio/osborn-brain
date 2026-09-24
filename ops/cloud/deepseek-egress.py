@@ -109,6 +109,7 @@ def validate_jev_request(obj):
 
 def validate_pa_request(obj):
     fields = {
+        'shadow_check': {'job_id', 'grant_id'},
         'start': {'job_id', 'execution_id'}, 'claim': {'request_id'}, 'job': {'job_id'},
         'publish': {'job_id', 'analysis', 'digest'},
         'report': {'job_id', 'error_code'},
@@ -119,7 +120,7 @@ def validate_pa_request(obj):
         raise ValueError('invalid_request')
     if set(obj) != fields[obj['action']] | {'action'}:
         raise ValueError('invalid_request')
-    for field in ('request_id', 'job_id', 'event_id', 'receipt_id', 'execution_id'):
+    for field in ('request_id', 'job_id', 'event_id', 'receipt_id', 'execution_id', 'grant_id'):
         if field in obj and (not isinstance(obj[field], str) or not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', obj[field])):
             raise ValueError('invalid_request')
     if obj['action'] == 'publish' and (not isinstance(obj['analysis'], dict) or not isinstance(obj['digest'], str) or not re.fullmatch(r'[a-f0-9]{64}', obj['digest'])):

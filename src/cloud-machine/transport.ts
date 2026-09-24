@@ -31,6 +31,7 @@ export function checkPaEgress() {
   }
 }
 const keys: Record<string, string[]> = {
+  shadow_check: ["job_id", "grant_id"],
   start: ["job_id", "execution_id"],
   claim: ["request_id"],
   job: ["job_id"],
@@ -48,7 +49,7 @@ export async function paMachineRequest(input: Record<string, unknown>, fetcher =
     Object.keys(input).sort().join("|") !== ["action", ...(keys[action] ?? [])].sort().join("|")
   )
     throw new PaTransportError("invalid_request");
-  for (const key of ["request_id", "job_id", "event_id", "receipt_id", "execution_id"])
+  for (const key of ["request_id", "job_id", "event_id", "receipt_id", "execution_id", "grant_id"])
     if (key in input && (typeof input[key] !== "string" || !UUID.test(input[key])))
       throw new PaTransportError("invalid_request");
   const body = JSON.stringify(input);

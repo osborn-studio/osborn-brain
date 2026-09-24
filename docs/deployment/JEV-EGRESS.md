@@ -25,7 +25,7 @@
 
 ## 启用前仍需完成
 
-1. PA 签发独立 TypeSafe/evidence_shadow 授权，绑定 owner、原文 hash、版本、用途与期限；
+1. [PA 专用授权源码](JEV-PA-GRANTS.md) 已建立，尚未部署；PA 签发独立 TypeSafe/evidence_shadow 授权，绑定 owner、原文 hash、版本、用途与期限；
    不能继承 DeepSeek grant。定义撤销/过期及备份恢复后的失效规则。
 2. Brain 在入队及派发前核验该授权，队列重启后重新核验；暂停、未知结果和消费账本保留现有约束。
 3. 接入安装包与运行时，继续隔离 API Key；验证 socket UID/GID/路径及错误回执。
