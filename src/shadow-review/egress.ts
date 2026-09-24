@@ -23,7 +23,12 @@ export function checkJevEgress() {
   }
 }
 export function jevEgressFetch(url: string, init: RequestInit): Promise<Response> {
-  if (url !== "https://api.typesafe.ai/v1/systemone" || init.method !== "POST")
+  if (
+    url !== "https://api.typesafe.ai/v1/systemone" ||
+    init?.method !== "POST" ||
+    typeof init.body !== "string" ||
+    Buffer.byteLength(init.body) > 750000
+  )
     throw new Error("dependency_unavailable");
   return fetch("http://localhost/v1/systemone", {
     method: "POST",
@@ -36,4 +41,10 @@ export function jevEgressFetch(url: string, init: RequestInit): Promise<Response
     redirect: "error",
     unix: JEV_EGRESS_SOCKET,
   });
+}
+
+// Transport evidence only: absent/unrecognized metadata never proves non-dispatch.
+export function jevEgressStage(response: Response): "rejected" | "dispatched" | "unknown" {
+  const stage = response.headers.get("X-Osborn-Egress-Stage");
+  return stage === "rejected" || stage === "dispatched" ? stage : "unknown";
 }

@@ -9,7 +9,7 @@ User=osborn-brain-jev-egress
 Group=osborn-brain-jev-egress
 LoadCredential=typesafe.json:/etc/osborn-brain/typesafe.json
 # Provisioning substitutes the actual existing Brain UID for @BRAIN_UID@.
-ExecStart=/usr/bin/python3 -I /opt/osborn-brain/egress/deepseek-egress.py --credential %d/typesafe.json --worker-uid @BRAIN_UID@ --purpose jev-shadow
+ExecStart=/usr/bin/python3 -I -B /opt/osborn-brain/egress/deepseek-egress.py --credential %d/typesafe.json --worker-uid @BRAIN_UID@ --purpose jev-shadow
 Environment=PYTHONDONTWRITEBYTECODE=1
 UMask=0077
 Restart=no
@@ -30,6 +30,8 @@ PrivateDevices=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
+ProtectProc=invisible
+ProcSubset=pid
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
@@ -47,6 +49,6 @@ PrivateIPC=yes
 RemoveIPC=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SocketBindDeny=any
-InaccessiblePaths=-/var/lib/docker -/run/docker.sock -/var/lib/osborn-brain
+InaccessiblePaths=-/var/lib/docker -/run/docker.sock -/var/lib/osborn-brain -/run/osborn-brain-egress -/run/osborn-brain-pa-egress
 StandardOutput=null
 StandardError=journal

@@ -41,7 +41,7 @@ class JevTests(unittest.TestCase):
             with self.assertRaises(ValueError): self.validate(obj)
         with self.assertRaises(ValueError): egress.validate_request(b'{"model":"jev-1.13.0","model":"other"}')
     def test_fixed_question_and_index(self):
-        for field, value in [('type','text'), ('criteria',{}), ('instructions',{'task':TASK,'claimIndex':False}), ('instructions',{'task':'arbitrary instructions','claimIndex':0})]:
+        for field, value in [('type','text'), ('criteria',{}), ('instructions',{'task':TASK,'claimIndex':1}), ('instructions',{'task':TASK,'claimIndex':False}), ('instructions',{'task':'arbitrary instructions','claimIndex':0})]:
             obj = copy.deepcopy(payload()); obj['questions']['q0'][field] = value
             with self.assertRaises(ValueError): self.validate(obj)
     def test_limits(self):
@@ -53,19 +53,42 @@ class JevTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ):
             directory=os.path.realpath(directory); os.environ['CREDENTIALS_DIRECTORY']=directory
             file=pathlib.Path(directory)/'typesafe.json'
-            file.write_text(json.dumps({'provider':'typesafe','api_key':'synthetic-key'})); file.chmod(0o600)
-            self.assertEqual(egress.read_key(file),'synthetic-key')
-            for bad in [{'provider':'deepseek','api_key':'synthetic-key'}, {'provider':'typesafe','api_key':'bad\nkey'}, {'provider':'typesafe','api_key':'x'*513}]:
+            file.write_text(json.dumps({'provider':'typesafe','api_key':'synthetic-key-1234567890'})); file.chmod(0o600)
+            self.assertEqual(egress.read_key(file),'synthetic-key-1234567890')
+            for bad in [{'provider':'typesafe','api_key':'synthetic-key-1234567890','extra':True}, {'provider':'deepseek','api_key':'synthetic-key-1234567890'}, {'provider':'typesafe','api_key':'bad\nkey'}, {'provider':'typesafe','api_key':'x'*513}]:
                 file.write_text(json.dumps(bad))
                 with self.assertRaises(ValueError): egress.read_key(file)
     def test_units_do_not_enable_or_expand_worker(self):
         root=pathlib.Path(__file__).parent
         service=(root/'osborn-brain-jev-egress.service').read_text()
+        socket_unit=(root/'osborn-brain-jev-egress.socket').read_text()
+        self.assertIn('SocketUser=root',socket_unit)
+        self.assertIn('SocketMode=0660',socket_unit)
+        self.assertIn('ListenStream='+egress.SOCKET,socket_unit)
+        client=(root.parent.parent/'src/shadow-review/egress.ts').read_text()
+        self.assertIn(egress.SOCKET,client)
         self.assertIn('--purpose jev-shadow',service)
         self.assertIn('User=osborn-brain-jev-egress',service)
         self.assertIn('LoadCredential=typesafe.json:',service)
         self.assertIn('MemoryMax=96M',service)
         self.assertIn('CPUQuota=5%',service)
         self.assertIn('InaccessiblePaths=-/var/lib/docker -/run/docker.sock -/var/lib/osborn-brain',service)
+
+    def test_parse_failure_drains_activated_connection(self):
+        with patch.object(egress, 'main', side_effect=SystemExit(2)), patch.object(egress, 'reject_pending_activation') as drain:
+            with self.assertRaises(SystemExit): egress.entrypoint()
+            drain.assert_called_once()
+
+    def test_relay_stage_is_not_upstream_controlled(self):
+        class Fake:
+            headers_out=[]
+            wfile=type('Sink', (), {'write':lambda self, body:None})()
+            def send_response_only(self, status): pass
+            def send_header(self, key, value): self.headers_out.append((key,value))
+            def end_headers(self): pass
+        for stage in ('rejected','dispatched','unknown'):
+            obj=Fake(); obj.headers_out=[]
+            egress.Handler.reply(obj, 400, b'{}', stage)
+            self.assertIn(('X-Osborn-Egress-Stage',stage),obj.headers_out)
 
 if __name__ == '__main__': unittest.main()
