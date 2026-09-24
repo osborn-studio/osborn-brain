@@ -129,6 +129,8 @@ export class ArticlePipeline {
     const versions = new Set(existing.map((job) => job.prompt_version));
     if (versions.size > 1) throw new Error("invalid_pipeline_input");
     const promptVersion = existing[0]?.prompt_version ?? PIPELINE_PROMPT_VERSION;
+    if (!["t04b-v6-score-source-refs", PIPELINE_PROMPT_VERSION].includes(promptVersion))
+      throw new Error("processing_revision_conflict");
     return {
       version_id: request.version_id,
       input: { ...request, policy: { ...request.policy } },
