@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { BrainArtifact } from "../../src/local-console/artifacts.ts";
@@ -186,21 +186,26 @@ test("failed provider is terminal and never breaks main artifact or retries", as
   expect(q.view().counts).toEqual([{ state: "failed", count: 1 }]);
 });
 
-test("dispatch fence rechecks grant after reservation and before fetch", async () => {
+test("dispatch fence denial refunds and writes no provider receipt", async () => {
   const f = setup();
+  let checks = 0;
   const q = new ShadowQueue({
     ...f.opts,
-    apiKey: () => {
-      f.revoke();
-      return "test";
-    },
+    grant: () => ({
+      provider: "typesafe",
+      purpose: "evidence_shadow",
+      enabled: ++checks < 4,
+      expires_at: "2099-01-01T00:00:00Z",
+      allowed_raw_sha256: ["a".repeat(64)],
+    }),
   });
   queues.push(q);
   q.enqueue(article());
   await q.runNext();
   expect(f.calls()).toBe(0);
-  expect(q.view().reservations).toBe(1);
-  expect(q.view().counts).toEqual([{ state: "failed", count: 1 }]);
+  expect(q.view().reservations).toBe(0);
+  expect(q.view().counts).toEqual([{ state: "blocked", count: 1 }]);
+  expect(readdirSync(path.join(f.root, "receipts"))).toEqual([]);
 });
 test("live two-worker contention allows only one in-flight request", async () => {
   const f = setup();
@@ -230,4 +235,44 @@ test("live two-worker contention allows only one in-flight request", async () =>
   expect(calls).toBe(1);
   release();
   await first;
+});
+
+test("credential failure leaves pending jobs and consumes no reservation", async () => {
+  const f = setup();
+  const q = new ShadowQueue({
+    ...f.opts,
+    apiKey: () => {
+      throw new Error("private");
+    },
+  });
+  queues.push(q);
+  q.enqueue(article("a"));
+  q.enqueue(article("b"));
+  await q.runNext();
+  await q.runNext();
+  expect(f.calls()).toBe(0);
+  expect(q.view().reservations).toBe(0);
+  expect(q.view().counts).toEqual([{ state: "pending", count: 2 }]);
+});
+test("revocation clears pending text even after budget exhaustion; new work is not stored", async () => {
+  const f = setup(1);
+  f.q.enqueue(article("a", 9));
+  await f.q.runNext();
+  f.q.enqueue(article("new"));
+  expect(f.q.view().counts).toEqual([
+    { state: "complete", count: 1 },
+    { state: "pending", count: 1 },
+  ]);
+  f.revoke();
+  await f.q.runNext();
+  expect(f.q.view().counts).toEqual([
+    { state: "blocked", count: 1 },
+    { state: "complete", count: 1 },
+  ]);
+  const db = new Database(path.join(f.root, "queue.sqlite"), { readonly: true });
+  expect(
+    (db.query("SELECT count(*) AS n FROM shadow_jobs WHERE payload != ''").get() as { n: number })
+      .n,
+  ).toBe(0);
+  db.close();
 });

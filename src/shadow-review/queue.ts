@@ -5,7 +5,7 @@ import path from "node:path";
 import type { BrainArtifact } from "../local-console/artifacts.ts";
 import { privateDirectory, safeRuntimePath } from "../local-console/instance-lock.ts";
 import type { ContentPolicy } from "../security/provider-policy.ts";
-import { type ReviewInput, reviewShadow, validateInput } from "./jev.ts";
+import { type ReviewInput, reviewShadow, ShadowNotDispatchedError, validateInput } from "./jev.ts";
 
 export interface ShadowGrant {
   provider: "typesafe";
@@ -76,24 +76,54 @@ export class ShadowQueue implements ShadowSink {
       "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=1000; CREATE TABLE IF NOT EXISTS shadow_jobs (id TEXT PRIMARY KEY, raw_hash TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL, reserved INTEGER NOT NULL DEFAULT 0, receipt TEXT, error TEXT)",
     );
   }
-  #allowed(raw: string): boolean {
+  #grantedHashes(): Set<string> {
     try {
       const g = this.#options.grant() as ShadowGrant;
-      return (
-        !!g &&
-        g.enabled === true &&
+      if (
+        g?.enabled === true &&
         g.provider === "typesafe" &&
         g.purpose === "evidence_shadow" &&
         typeof g.expires_at === "string" &&
         Date.parse(g.expires_at) > Date.now() &&
         Array.isArray(g.allowed_raw_sha256) &&
         g.allowed_raw_sha256.length <= 2000 &&
-        g.allowed_raw_sha256.every((h) => typeof h === "string" && /^[0-9a-f]{64}$/.test(h)) &&
-        g.allowed_raw_sha256.includes(raw)
-      );
+        g.allowed_raw_sha256.every((h) => typeof h === "string" && /^[0-9a-f]{64}$/.test(h))
+      )
+        return new Set(g.allowed_raw_sha256);
     } catch {
-      return false;
+      /* Unreadable grants deny. */
     }
+    return new Set();
+  }
+  #allowed(raw: string) {
+    return this.#grantedHashes().has(raw);
+  }
+  #preflight(): string {
+    const key = this.#options.apiKey();
+    if (typeof key !== "string" || !/^[\x21-\x7e]{1,512}$/.test(key))
+      throw new Error("invalid_shadow_credential");
+    const receipts = path.join(this.#options.root, "receipts");
+    safeRuntimePath(receipts, true);
+    mkdirSync(receipts, { mode: 0o700, recursive: true });
+    privateDirectory(receipts);
+    return key;
+  }
+  #sweepRevoked() {
+    const hashes = this.#grantedHashes();
+    this.#db
+      .transaction(() => {
+        const rows = this.#db
+          .query("SELECT DISTINCT raw_hash FROM shadow_jobs WHERE state='pending'")
+          .all() as { raw_hash: string }[];
+        for (const row of rows)
+          if (!hashes.has(row.raw_hash))
+            this.#db
+              .query(
+                "UPDATE shadow_jobs SET state='blocked',payload='',error='grant_denied' WHERE state='pending' AND raw_hash=?",
+              )
+              .run(row.raw_hash);
+      })
+      .immediate();
   }
   enqueue(article: ShadowArticle) {
     try {
@@ -112,8 +142,10 @@ export class ShadowQueue implements ShadowSink {
     if (
       policy?.provider_policy !== "cloud_allowed" ||
       !["public", "internal"].includes(policy.sensitivity)
-    )
+    ) {
+      this.#skipped++;
       return;
+    }
     const claims = artifact.curator_result.claims.filter(
       (c) => c.epistemic_type === "source_claim",
     );
@@ -136,6 +168,13 @@ export class ShadowQueue implements ShadowSink {
     }
     this.#db
       .transaction(() => {
+        const spent = this.#db
+          .query("SELECT coalesce(sum(reserved),0) AS n FROM shadow_jobs")
+          .get() as { n: number };
+        if (spent.n >= this.#options.maxCalls) {
+          this.#skipped++;
+          return;
+        }
         const count = this.#db.query("SELECT count(*) AS n FROM shadow_jobs").get() as {
           n: number;
         };
@@ -176,7 +215,9 @@ export class ShadowQueue implements ShadowSink {
     return this.#active;
   }
   async #run() {
+    this.#sweepRevoked();
     if (this.#options.canDispatch && !this.#options.canDispatch()) return;
+    const key = this.#preflight();
     const row = this.#db
       .transaction(() => {
         const active = this.#db
@@ -210,7 +251,7 @@ export class ShadowQueue implements ShadowSink {
       validateInput(input);
       const result = await reviewShadow(input, {
         enabled: true,
-        apiKey: this.#options.apiKey(),
+        apiKey: key,
         receiptsDirectory: path.join(this.#options.root, "receipts"),
         ...(this.#options.fetch ? { fetch: this.#options.fetch } : {}),
         onDispatch: () => {
@@ -232,17 +273,26 @@ export class ShadowQueue implements ShadowSink {
           result.status === "failed" ? result.error : null,
           row.id,
         );
-    } catch {
+    } catch (error) {
+      if (error instanceof ShadowNotDispatchedError) {
+        this.#db
+          .query(
+            "UPDATE shadow_jobs SET state='blocked',reserved=0,payload='',error='not_dispatched' WHERE id=? AND state='running'",
+          )
+          .run(row.id);
+        return;
+      }
       // Reservation is never refunded or automatically re-leased after an uncertain call.
       this.#db
         .query(
-          "UPDATE shadow_jobs SET state='failed',payload='',error='shadow_attempt_failed' WHERE id=? AND state='running'",
+          "UPDATE shadow_jobs SET error='manual_review_required' WHERE id=? AND state='running'",
         )
         .run(row.id);
     }
   }
   start() {
     if (this.#timer || this.#stopped) return;
+    this.#preflight();
     this.#timer = setInterval(() => {
       void this.runNext();
     }, 1000);

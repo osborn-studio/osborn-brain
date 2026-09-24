@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 export const MODEL = "jev-1.13.0";
@@ -38,6 +38,7 @@ export interface Receipt extends ProviderReceipt {
   }[];
 }
 export class ShadowReviewError extends Error {}
+export class ShadowNotDispatchedError extends ShadowReviewError {}
 export function validateInput(value: unknown): asserts value is ReviewInput {
   const v = value as ReviewInput;
   if (
@@ -215,8 +216,10 @@ export async function reviewShadow(
     }, timeoutMs);
     const start = Date.now();
     let stage: Failure = "network";
+    let dispatchAttempted = false;
     try {
       options.onDispatch?.();
+      dispatchAttempted = true;
       const response = await Promise.race([
         (options.fetch ?? fetch)(endpoint, {
           method: "POST",
@@ -282,6 +285,16 @@ export async function reviewShadow(
       provider.model = data.model;
       provider.status = "complete";
     } catch {
+      if (!dispatchAttempted) {
+        try {
+          await unlink(`${resultPath}.pending`);
+        } catch {
+          throw new ShadowReviewError(
+            "Undispatched reservation cleanup failed; manual inspection required",
+          );
+        }
+        throw new ShadowNotDispatchedError("Shadow dispatch denied before provider call");
+      }
       provider.verdicts = null;
       provider.error = abort.signal.aborted ? "timeout" : stage;
     } finally {

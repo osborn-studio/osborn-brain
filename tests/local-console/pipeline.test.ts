@@ -1004,3 +1004,24 @@ test("shadow sink observes committed result on replay and cannot roll back expor
   await pipeline.run(f.input, { manual: true });
   expect(observed).toBe(2);
 });
+
+test("changed policy cannot reuse a committed revision to enter shadow review", async () => {
+  const f = await fixture();
+  await f.pipeline.run(f.input, { manual: true });
+  let queued = 0;
+  const p = new ArticlePipeline({
+    ...f.dependencies,
+    shadowQueue: {
+      enqueue() {
+        queued++;
+      },
+    },
+  });
+  await expect(
+    p.run(
+      { ...f.input, policy: { sensitivity: "internal", provider_policy: "local_only" } },
+      { manual: true },
+    ),
+  ).rejects.toThrow();
+  expect(queued).toBe(0);
+});
