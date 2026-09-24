@@ -1,0 +1,76 @@
+import { expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { JEV_EGRESS_CREDENTIAL, jevEgressFetch } from "../../src/shadow-review/egress.ts";
+import { reviewShadow } from "../../src/shadow-review/jev.ts";
+
+test("Jev egress refuses arbitrary URLs and methods", () => {
+  for (const url of [
+    "http://169.254.169.254/",
+    "https://api.typesafe.ai/v1/systemone?url=x",
+    "https://api.deepseek.com/chat/completions",
+  ])
+    expect(() => jevEgressFetch(url, { method: "POST" })).toThrow("dependency_unavailable");
+  expect(() => jevEgressFetch("https://api.typesafe.ai/v1/systemone", { method: "GET" })).toThrow();
+});
+
+test("real Jev wire request crosses Unix relay with no worker credential and validates its receipt", async () => {
+  const root = mkdtempSync("/tmp/brain-jev-egress-");
+  const child = Bun.spawn(
+    [
+      "python3",
+      "-B",
+      "ops/cloud/test_deepseek_egress.py",
+      "--serve-synthetic",
+      `${root}/test.sock`,
+      "jev-shadow",
+    ],
+    {
+      cwd: new URL("../../", import.meta.url).pathname,
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  const reader = child.stdout.getReader();
+  const original = globalThis.fetch;
+  let mock: ReturnType<typeof spyOn> | undefined;
+  try {
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain("READY");
+    mock = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(
+        (...args: Parameters<typeof original>) => {
+          const [url, init] = args;
+          expect(String(url)).toBe("http://localhost/v1/systemone");
+          expect(new Headers(init?.headers).has("Authorization")).toBe(false);
+          expect(init?.redirect).toBe("error");
+          return original(url, { ...init, unix: `${root}/test.sock` });
+        },
+        { preconnect: original.preconnect },
+      ),
+    );
+    const result = await reviewShadow(
+      {
+        document: "Synthetic material.",
+        primaryModel: "unknown",
+        claims: [{ id: "c0", text: "The source proves a purchase.", primaryVerdict: null }],
+      },
+      {
+        enabled: true,
+        apiKey: JEV_EGRESS_CREDENTIAL,
+        receiptsDirectory: `${root}/receipts`,
+        fetch: jevEgressFetch as typeof fetch,
+      },
+    );
+    expect(result.status).toBe("complete");
+    if (result.status === "complete") {
+      expect(result.decisions?.[0]?.verdict).toBe("insufficient");
+      expect(result.decisions?.[0]?.disagrees).toBeNull();
+    }
+    expect(await child.exited).toBe(0);
+  } finally {
+    mock?.mockRestore();
+    child.kill();
+    await child.exited;
+    await reader.cancel();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 15000);

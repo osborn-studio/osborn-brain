@@ -228,7 +228,9 @@ class PaEgressTests(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 3 and sys.argv[1] == '--serve-synthetic':
+    if len(sys.argv) in (3, 4) and sys.argv[1] == '--serve-synthetic':
+        if len(sys.argv) == 4:
+            egress.configure_purpose(sys.argv[3])
         class SyntheticServer(egress.Server):
             def verify_request(self, *_):
                 return True
@@ -240,6 +242,8 @@ if __name__ == '__main__':
                 super().do_POST()
         def synthetic_upstream(raw, key):
             obj = egress.validate_request(raw)
+            if egress.PURPOSE == 'jev-shadow':
+                return 200, json.dumps({'model': obj['model'], 'answers': {key: {'type': 'choice', 'choice': 'insufficient', 'confidence': 1, 'probabilities': {'supported': 0, 'contradicted': 0, 'insufficient': 1}} for key in obj['questions']}}).encode()
             return 200, json.dumps({'model': obj['model'], 'choices': [{'finish_reason': 'stop', 'message': {'content': '{"answer":"ok"}'}}], 'usage': {'prompt_tokens': 1, 'completion_tokens': 1}}).encode()
         egress.upstream = synthetic_upstream
         with SyntheticServer(sys.argv[2], SyntheticHandler) as server:

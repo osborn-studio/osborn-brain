@@ -37,7 +37,7 @@
 已经发出的请求无法追溯取消授权。检查模式只检查配置，不建旁路数据库或发网络请求。
 
 **cloud_machine 或 unix-egress 配置与 shadow_review 同时出现时直接拒绝启动。**
-云端必须先扩展独立的 TypeSafe 出网代理、凭证隔离与 PA grant fence；禁止用直连 fetch 绕过现有沙箱。
+[独立代理层源码](JEV-EGRESS.md) 已有合成验收；云端仍必须接入凭证隔离与 PA grant fence；禁止用直连 fetch 绕过现有沙箱。
 此次不是云端部署授权，也未启用千篇队列。
 
 ## 队列与结果
