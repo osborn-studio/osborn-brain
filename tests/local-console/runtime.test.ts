@@ -950,3 +950,56 @@ test("an offline IMA root does not block processing a previously frozen source s
   ).toBe(true);
   expect(existsSync(ima.root)).toBe(false);
 });
+
+test("Jev queue is explicit local-only configuration and runtime check never starts it", async () => {
+  const f = fixture();
+  for (const [name, data] of Object.entries({
+    "typesafe.json": { provider: "typesafe", api_key: "synthetic-test-key" },
+    "jev-grants.json": {
+      provider: "typesafe",
+      purpose: "evidence_shadow",
+      enabled: false,
+      expires_at: "2099-01-01T00:00:00Z",
+      allowed_raw_sha256: [],
+    },
+  }))
+    writeFileSync(path.join(f.runtime, "config", name), JSON.stringify(data), { mode: 0o600 });
+  f.save({ ...f.config, shadow_review: { max_calls: 1 } });
+  expect((await readRuntimeConfig(f.file)).shadow_review?.max_calls).toBe(1);
+  await checkRuntime(f.file);
+  expect(existsSync(path.join(f.runtime, "receipts", "jev-shadow"))).toBe(false);
+  let external = 0;
+  const runtime = await serveRuntime(f.file, {
+    probe,
+    listen,
+    shadowFetch: (async () => {
+      external++;
+      throw new Error("must not dispatch");
+    }) as unknown as typeof fetch,
+  });
+  cleanups.push(() => runtime.shutdown());
+  expect(runtime.shadow?.view().reservations).toBe(0);
+  await runtime.shutdown();
+  expect(external).toBe(0);
+  f.save({
+    ...f.config,
+    shadow_review: { max_calls: 1 },
+    provider: { kind: "deepseek-api", model: "deepseek-flash", transport: "unix-egress" },
+  });
+  await expect(readRuntimeConfig(f.file)).rejects.toThrow("invalid_config");
+});
+
+for (const invalid of [
+  true,
+  {},
+  { max_calls: 0 },
+  { max_calls: 1001 },
+  { max_calls: 1.5 },
+  { max_calls: "1" },
+]) {
+  test(`Jev check rejects malformed shadow settings: ${JSON.stringify(invalid)}`, async () => {
+    const f = fixture();
+    f.save({ ...f.config, shadow_review: invalid });
+    await expect(readRuntimeConfig(f.file)).rejects.toThrow("invalid_config");
+  });
+}

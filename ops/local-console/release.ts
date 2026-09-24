@@ -61,6 +61,8 @@ export const PRODUCT_FILES = [
     "store",
   ].map((n) => `src/local-console/${n}.ts`),
   "src/capture/local-source.ts",
+  "src/shadow-review/jev.ts",
+  "src/shadow-review/queue.ts",
   ...["transport", "projection", "worker", "processor", "runner"].map(
     (n) => `src/cloud-machine/${n}.ts`,
   ),
@@ -152,6 +154,9 @@ function validateInventory(root: string, id: string, installedDependency: boolea
     PRODUCT_FILES.filter((f) => f.startsWith("src/cloud-machine/")).every(
       (f) => !Object.hasOwn(m.files, f),
     );
+  const shadowFiles = ["src/shadow-review/jev.ts", "src/shadow-review/queue.ts"];
+  const precedingShadow =
+    installedDependency && shadowFiles.every((f) => !Object.hasOwn(m.files, f));
   const directories: string[] = [];
   if (
     inventory(root, false, directories).join() !==
@@ -164,6 +169,7 @@ function validateInventory(root: string, id: string, installedDependency: boolea
   for (const key of [
     ...PRODUCT_FILES.filter(
       (file) =>
+        (!precedingShadow || !shadowFiles.includes(file)) &&
         (!precedingClosure || !inboxFiles.includes(file)) &&
         (!precedingQuotes || file !== "src/local-console/quote-references.ts") &&
         (!precedingSourceQuality || file !== "src/local-console/source-quality.ts") &&

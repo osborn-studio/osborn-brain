@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 export const MODEL = "jev-1.13.0";
@@ -9,7 +9,7 @@ const verdicts = ["supported", "contradicted", "insufficient"] as const;
 export type Verdict = (typeof verdicts)[number];
 export interface ReviewInput {
   document: string;
-  claims: { id: string; text: string; primaryVerdict: Verdict }[];
+  claims: { id: string; text: string; primaryVerdict: Verdict | null }[];
   primaryModel: string;
 }
 type Failure = "network" | "timeout" | "http" | "size" | "schema";
@@ -30,9 +30,15 @@ export interface Receipt extends ProviderReceipt {
   inputHash: string;
   primaryModel: string;
   replayed: boolean;
-  decisions?: { claimId: string; verdict: Verdict; primaryVerdict: Verdict; disagrees: boolean }[];
+  decisions?: {
+    claimId: string;
+    verdict: Verdict;
+    primaryVerdict: Verdict | null;
+    disagrees: boolean | null;
+  }[];
 }
 export class ShadowReviewError extends Error {}
+export class ShadowNotDispatchedError extends ShadowReviewError {}
 export function validateInput(value: unknown): asserts value is ReviewInput {
   const v = value as ReviewInput;
   if (
@@ -54,7 +60,7 @@ export function validateInput(value: unknown): asserts value is ReviewInput {
         typeof c.text !== "string" ||
         !c.text.trim() ||
         Buffer.byteLength(c.text) > 2000 ||
-        !verdicts.includes(c.primaryVerdict),
+        (c.primaryVerdict !== null && !verdicts.includes(c.primaryVerdict)),
     )
   )
     throw new ShadowReviewError("Invalid shadow review input");
@@ -117,6 +123,7 @@ export async function reviewShadow(
     receiptsDirectory: string;
     fetch?: typeof fetch;
     timeoutMs?: number;
+    onDispatch?: () => void;
   },
 ): Promise<Receipt | { status: "disabled" }> {
   if (!options.enabled) return { status: "disabled" };
@@ -209,7 +216,10 @@ export async function reviewShadow(
     }, timeoutMs);
     const start = Date.now();
     let stage: Failure = "network";
+    let dispatchAttempted = false;
     try {
+      options.onDispatch?.();
+      dispatchAttempted = true;
       const response = await Promise.race([
         (options.fetch ?? fetch)(endpoint, {
           method: "POST",
@@ -275,6 +285,16 @@ export async function reviewShadow(
       provider.model = data.model;
       provider.status = "complete";
     } catch {
+      if (!dispatchAttempted) {
+        try {
+          await unlink(`${resultPath}.pending`);
+        } catch {
+          throw new ShadowReviewError(
+            "Undispatched reservation cleanup failed; manual inspection required",
+          );
+        }
+        throw new ShadowNotDispatchedError("Shadow dispatch denied before provider call");
+      }
       provider.verdicts = null;
       provider.error = abort.signal.aborted ? "timeout" : stage;
     } finally {
@@ -304,7 +324,7 @@ export async function reviewShadow(
       claimId: c.id,
       verdict: provider.verdicts?.[i] as Verdict,
       primaryVerdict: c.primaryVerdict,
-      disagrees: provider.verdicts?.[i] !== c.primaryVerdict,
+      disagrees: c.primaryVerdict === null ? null : provider.verdicts?.[i] !== c.primaryVerdict,
     }));
   // Comparisons are local and rebuildable; the provider receipt is the billing barrier.
   try {

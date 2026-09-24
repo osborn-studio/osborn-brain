@@ -22,6 +22,7 @@ import { machineProcessor } from "../cloud-machine/processor.ts";
 import { startMachineRunner } from "../cloud-machine/runner.ts";
 import { checkPaEgress } from "../cloud-machine/transport.ts";
 import { MachineWorker } from "../cloud-machine/worker.ts";
+import { ShadowQueue } from "../shadow-review/queue.ts";
 import { ArtifactStore } from "./artifacts.ts";
 import { FixedBackupControl } from "./backup-control.ts";
 import { ConsoleControl } from "./control.ts";
@@ -68,6 +69,7 @@ export interface RuntimeConfig {
   source_roots: string[];
   independent_backup_root?: string;
   ima_inbox?: ImaInboxConfig;
+  shadow_review?: { max_calls: number };
   cloud_machine?: { owner: string; producer_commit: string; max_jobs: number };
   provider?: {
     kind: "deepseek-api";
@@ -186,6 +188,16 @@ export async function readRuntimeConfig(file: string): Promise<RuntimeConfig> {
       config.source_roots.length !== 1)
   )
     throw new Error("invalid_config");
+  // The cloud/unix-egress sandbox has no TypeSafe route; never bypass it with direct fetch.
+  if (
+    config.shadow_review &&
+    (config.cloud_machine || config.provider?.transport === "unix-egress")
+  )
+    throw new Error("invalid_config");
+  if (config.shadow_review) {
+    regular(path.join(config.runtime_root, "config", "jev-grants.json"), true);
+    regular(path.join(config.runtime_root, "config", "typesafe.json"), true);
+  }
   if (config.service.uid !== process.getuid?.() || process.geteuid?.() !== config.service.uid)
     throw new Error("wrong_user");
   privateDirectory(config.runtime_root);
@@ -348,6 +360,7 @@ export interface RuntimeOptions {
   listen?: typeof startConsole;
   probe?: ProcessProbe;
   providerSpawn?: SpawnProvider;
+  shadowFetch?: typeof fetch;
   curatorSpawn?: SpawnCurator;
   gracefulWindowMs?: number;
   inboxFactory?: (
@@ -360,6 +373,7 @@ function components(
   store: LocalConsoleStore,
   databasePath: string,
   options: RuntimeOptions,
+  shadow?: ShadowQueue,
 ) {
   const root = config.runtime_root;
   // Providers may return a timeout/error before the killed child is reaped. The process
@@ -495,7 +509,13 @@ function components(
         (config.provider?.model ?? PROVIDER_DEFAULTS.model)
       )
         throw new Error("invalid_input");
-      return new ArticlePipeline({ store, provider, curator, artifacts });
+      return new ArticlePipeline({
+        store,
+        provider,
+        curator,
+        artifacts,
+        ...(shadow ? { shadowQueue: shadow } : {}),
+      });
     },
   });
   return { control, backup, inbox, machine, drainChildren: () => Promise.all(children) };
@@ -544,6 +564,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
   let server: ReturnType<typeof startConsole> | undefined;
   let scanner: Pick<ImaInbox, "start" | "scan" | "view" | "source" | "stop"> | undefined;
   let machineRunner: ReturnType<typeof startMachineRunner> | undefined;
+  let shadow: ShadowQueue | undefined;
   try {
     const database = path.join(config.runtime_root, "brain.sqlite");
     store = new LocalConsoleStore({
@@ -558,11 +579,33 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
       return false;
     });
     store.recoverSnapshots();
+    if (config.shadow_review) {
+      const sourceStore = store;
+      const readPrivate = (name: string) => {
+        const file = path.join(config.runtime_root, "config", name);
+        regular(file, true);
+        return JSON.parse(read(file, 262144).toString("utf8"));
+      };
+      shadow = new ShadowQueue({
+        root: path.join(config.runtime_root, "receipts", "jev-shadow"),
+        maxCalls: config.shadow_review.max_calls,
+        grant: () => readPrivate("jev-grants.json"),
+        apiKey: () => {
+          const credential = readPrivate("typesafe.json");
+          if (credential.provider !== "typesafe" || typeof credential.api_key !== "string")
+            throw new Error("invalid_shadow_credential");
+          return credential.api_key;
+        },
+        canDispatch: () => !sourceStore.isPaused(),
+        ...(options.shadowFetch ? { fetch: options.shadowFetch } : {}),
+      });
+    }
     const { control, backup, inbox, machine, drainChildren } = components(
       config,
       store,
       database,
       options,
+      shadow,
     );
     scanner = inbox;
     server = (options.listen ?? startConsole)({
@@ -574,6 +617,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
       backupControl: backup,
     });
     inbox?.start();
+    shadow?.start();
     backup.rediscover();
     if (!store.isPaused()) control.resume();
     if (machine) machineRunner = startMachineRunner(machine, store, config.runtime_root);
@@ -585,12 +629,14 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
       control,
       backup,
       inbox,
+      shadow,
       server,
       shutdown() {
         closing ??= (async () => {
           // Clear the collector timer synchronously before waiting on accepted HTTP work.
           const inboxStopped = inbox?.stop();
           const machineStopped = machineRunner?.stop();
+          const shadowStopped = shadow?.stop();
           void inboxStopped?.catch(() => {});
           control.beginDrain();
           let timer: ReturnType<typeof setTimeout> | undefined;
@@ -600,6 +646,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
             await liveServer.stop(false);
             if (inboxStopped) await inboxStopped;
             if (machineStopped) await machineStopped;
+            if (shadowStopped) await shadowStopped;
             await Promise.all([control.idle(), backup.idle()]);
             await drainChildren();
             return true;
@@ -617,6 +664,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
             backup.abort();
             return { timed_out: true, lock_released: false };
           }
+          shadow?.close();
           liveStore.close(true);
           return { timed_out: false, lock_released: lock.release() };
         })();
@@ -627,6 +675,8 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
     await server?.stop(true);
     await scanner?.stop();
     await machineRunner?.stop();
+    await shadow?.stop();
+    shadow?.close();
     store?.close();
     lock.release();
     throw error;

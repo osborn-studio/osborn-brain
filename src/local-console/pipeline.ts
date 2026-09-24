@@ -1,6 +1,7 @@
 import semanticSchema from "../../config/local-semantic-score.schema.json" with { type: "json" };
 import { hashBytes } from "../capture/local-source.ts";
 import { type ContentPolicy, validateContentPolicy } from "../security/provider-policy.ts";
+import type { ShadowSink } from "../shadow-review/queue.ts";
 import { type ArtifactStore, type BrainArtifact, buildArtifact } from "./artifacts.ts";
 import {
   CURATOR_PACKAGE,
@@ -58,6 +59,7 @@ export interface PipelineOptions {
   curator: CuratorRuntime;
   artifacts: ArtifactStore;
   exporter?: ArticleExporter;
+  shadowQueue?: ShadowSink;
 }
 /** Decimal round trip, never silently round a fractional micro-USD or overflow a batch sum. */
 export function reportedBudgetCost(envelope: ProviderEnvelope): BudgetCost {
@@ -300,6 +302,21 @@ export class ArticlePipeline {
           clearInterval(heartbeat);
         }
         if (jobs().find((j) => j.job_id === job.job_id)?.state !== "succeeded") break;
+      }
+      // The main result is already committed; shadow failure cannot roll it back or hold export.
+      const committed = jobs().find((j) => j.stage === "commit_result" && j.state === "succeeded");
+      if (committed && this.#options.shadowQueue) {
+        try {
+          const id = store.readResult(committed.job_id);
+          if (id)
+            this.#options.shadowQueue.enqueue({
+              artifact: this.#options.artifacts.read(id),
+              document: articleBody(text),
+              policy: request.policy,
+            });
+        } catch {
+          /* Shadow is non-authoritative; the sink owns its operational diagnostics. */
+        }
       }
       return jobs();
     } finally {
