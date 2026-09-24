@@ -43,3 +43,7 @@ osstack neat check --all
 ```
 
 Neat 的机械检查通过不等于模型语义审计、生产部署或真人验收通过。整理范围及本轮检查见[文档整理记录](maintenance/2026-09-24-neat.md)。
+
+## Jev 旁路复核
+
+- [显式运行、回执与验收边界](deployment/JEV-SHADOW.md)：开发预览；未接入现用 worker 或发布状态。
