@@ -237,7 +237,8 @@ export async function reviewShadow(
         } finally {
           clearTimeout(hookTimer);
         }
-        if (performance.now() - monotonicStart > timeoutMs / 2) throw new Error("dispatch_budget_exhausted");
+        if (performance.now() - monotonicStart > timeoutMs / 2)
+          throw new Error("dispatch_budget_exhausted");
       }
       remoteFence?.();
       options.onDispatch?.();
