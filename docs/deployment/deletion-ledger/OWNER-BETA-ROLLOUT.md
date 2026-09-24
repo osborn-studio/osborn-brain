@@ -3,7 +3,7 @@
 2026-09-24. User priority: (1) colocate the ledger and complete recovery/PA rollout;
 (2) three genuine reading loops; (3) subscriptions, old-article retrieval and engineering
 handoff; (4) learning and complex investment integration only after real feedback.
-This document is an execution plan, not an executed deployment receipt.
+Resource provisioning has started after explicit owner approval; recovery and PA rollout remain unaccepted.
 
 ## Verified starting point
 
@@ -14,17 +14,17 @@ This document is an execution plan, not an executed deployment receipt.
 - Singapore-to-Shanghai requests failed the latency gate. The last instrumented
   probe returned 2/11 successes, with one deadline exhausted during connection startup.
 - Production ledger remains empty/legacy; no personal reading enablement by this work.
-- No Singapore PostgreSQL instance exists in the current account inventory. Prior
+- Singapore PostgreSQL `postgres-nujo9j7v` was created after the owner approved the one-month CNY 362 proposal. Prior
   Shanghai Lighthouse/CVM inventory found no reusable service host.
 
-## Concrete proposed resource
+## Approved resource and provisioning receipt
 
-Prefer one independent managed ledger database in **Singapore**, keeping Brain
-compute on Daoplatform. API inquiry on 2026-09-24 returned:
+The owner approved one independent managed ledger database in **Singapore**, keeping Brain
+compute on Daoplatform. A fresh API inquiry before the single create call returned:
 
-| Field | Proposed value |
+| Field | Approved value |
 |---|---|
-| Region / primary zone | ap-singapore / ap-singapore-2 |
+| Region / primary zone at creation | ap-singapore / ap-singapore-2 |
 | Specification | pg.it.small2, 1 CPU / 2 GiB |
 | Storage | 10 GB PHYSICAL_LOCAL_SSD |
 | Type | primary, one primary plus one standby |
@@ -32,11 +32,14 @@ compute on Daoplatform. API inquiry on 2026-09-24 returned:
 | Quoted instance/storage price | CNY 362.00 (36200 fen) |
 | Intended use | independent deletion ledger only, not all Brain/PA data |
 
-Quote request ID: `55399c80-3e92-42c4-b02b-2d8038e45d57`. This is a live Tencent
-API quote, not a reservation or purchase. Requote and check sale capacity before
-ordering. Optional paid features and backup overage are not included or authorized.
-A Singapore VPC/subnet exists in zone 2; its presence does not establish routing
-from Lighthouse. Verify the actual isolated ledger namespace path before activation.
+Fresh quote request ID: `2e7535f6-3c31-4677-9e95-ee7e1973b799`. The single
+CreateInstances request returned order `20260925677178776044661`, bill `4215783677`,
+and request ID `37d4f47c-4192-41e2-9304-e917ba775e95`. DescribeOrders subsequently
+mapped it to `postgres-nujo9j7v`. Billing independently returned `RealTotalCost=36200`, `Currency=CNY`, matching
+the approved **CNY 362.00**. Optional paid
+features and backup overage are not authorized.
+Singapore VPC/subnet and Lighthouse are now connected through a same-region CCN.
+SQL observed client IP 10.3.4.7 and verified TLS 1.3 to private 10.60.2.10.
 Prefer private connectivity; any temporary public path must use verified TLS and
 explicit source /32 controls, never open database access to the internet at large.
 
@@ -45,8 +48,13 @@ Alternative: a Shanghai ledger endpoint alongside the existing database. A liste
 HTTPS/network and maintenance boundaries; availability, endpoint suitability and
 full deployment cost are not certified by that listing. No alternative was bought.
 
-The earlier authorization covered reusing the retired finance database. New paid
-capacity needs a concrete resource/budget choice. Neither resource has been created.
+The owner explicitly approved this new one-month resource. The API confirms
+PREPAID, AutoRenew=0, 1 CPU / 2 GiB / 10 GB, PostgreSQL 18.6, primary zone 2 and
+standby zone 4 at creation; after the rehearsal these roles are reversed. Provider expiry is `2026-10-25 03:33:00` (provider timestamp, UTC+8);
+continuity decision is due October 18 (UTC+8). Created at 2026-09-24 19:31:26 UTC
+(2026-09-25 03:31:26 UTC+8). Deletion protection is enabled. The instance reached running status; this alone is not an acceptance result. Dedicated security group permits only Daoplatform private
+10.3.4.7/32 TCP 5432; no shared security group was modified. The initially prepared contingency public /32
+rule was removed after private routing worked; no public database endpoint was opened.
 The old Shanghai instance is retained until a separate retirement decision.
 
 ## Actual paths, boundaries and renewal gate
@@ -54,7 +62,7 @@ The old Shanghai instance is retained until a separate retirement decision.
 | Caller/component | Placement and path |
 |---|---|
 | Brain and new ledger Bun process | Existing **Singapore Daoplatform** host; separate service identity and resource limits |
-| Ledger SQL connection | New Singapore managed DB; actual private routing must be tested, not assumed from VPC inventory |
+| Ledger SQL connection | New Singapore managed DB via CCN private route; verified TLS 1.3 and source IP confirmed |
 | PA reading/clear/control client | Vercel; actual function region(s) recorded from deployment before gate testing; HTTPS to Singapore ledger, never direct SQL |
 | Mac IMA connector | Collection only; no ledger administrator credential or direct deletion write |
 
@@ -181,5 +189,78 @@ contracts/evaluation; neither is a prerequisite to these first three reading loo
 Claude CLI `claude-opus-5-5` performed a read-only challenge. Adopted caller/host
 placement, synthetic-versus-personal namespace separation, backup preflight, fixed
 latency sample design, expiry/continuity ownership, pseudonymous-field disclosure
-and an explicit distinction between quote, purchase and deployment proof. No purchase
-or deployment acceptance is claimed. Documents passed the OSStack documentation loop.
+and an explicit distinction between quote, purchase and deployment proof. That review preceded purchase; it does not certify provisioning or deployment acceptance. Documents passed the OSStack documentation loop.
+
+## Provisioning verification — 2026-09-24 UTC
+
+- Resource and payment created exactly once; independent billing confirms CNY 362.
+- CCN same-region private connection uses one ordinary VPC attachment plus Lighthouse.
+  Inventory contained no earlier CCN. Current two-attachment free quota lasts until
+  2027-04-01; Lighthouse is excluded from attachment charges. No cross-region bandwidth
+  was purchased. Recheck account-wide quota and pricing at renewal; this is not a
+  perpetual-free promise. [Provider billing](https://cloud.tencent.cn/document/product/877/18676).
+- DB public endpoint remained unopened. SSL certificate is bound to the private IP;
+  admin operations use a temporary forwarding-only SSH key and local verified-TLS psql.
+  Administrator password was never transferred to Daoplatform. Only the synthetic
+  restricted runtime credential was encrypted for temporary host testing.
+- HA API reports Semi-sync and null MaxSyncStandbyLatency/MaxSyncStandbyLag.
+  Provider documentation defines null for Semi-sync as non-downgradable; it is not
+  inferred from the mode name. SQL observed one streaming synchronous sender.
+  [HA API definition](https://intl.cloud.tencent.com/zh/document/product/409/57240).
+- First direct managedStore probe: 11/11 success, 28–39 ms, fresh connections,
+  verified TLS, same-operation receipt equality, final epoch 2. Synthetic only;
+  not the 200-request PA HTTPS gate, cloud disaster proof, or production readiness.
+- Claude Opus 5.5 challenged the provisioning plan. Adopted actual egress-IP and
+  TLS checks, private-route resolution, local-only administrator secret, early-beta
+  cutoff (October 11 UTC+8 to retain 14 days), and explicit control-plane failover checks.
+  The model's uncertainty about null thresholds is resolved by the
+  official HA API definition above. Its payment concern was resolved by billing.
+- Remaining gates include old-primary independent fencing evidence and failover
+  under unavailable/lagging-standby conditions, PA restore, HTTPS caller regions/latency, secret
+  recovery escrow and expiry notifications. Deletion protection does not guarantee
+  preservation after expiry. Owner beta remains off.
+
+### Executed provider switchover and recovery (synthetic)
+
+Tencent `SwitchDBInstancePrimary` was called once with `Force=false`, immediate
+switch, task 142180. This was a graceful, drained switch with no in-flight writes;
+the one-receipt sample does not establish behaviour under concurrent loss. Control-plane placement changed primary zone 2 → 4 and
+standby zone 4 → 2. PostgreSQL backend address and synchronous sender changed.
+The entire pre-switch tombstone set (one acknowledged advance; duplicate returned
+the same receipt) matched after switching. The old pinned sender made storage_ready
+false. Owner recovery updated the pin and generation 1 → 2; verify-only returned
+2 again and all tombstones remained unchanged.
+
+Epoch 2 is the subject deletion floor; generation 2 is the independent recovery
+fence. Their equal numeric values are incidental.
+
+From Daoplatform after recovery, an old-generation request was rejected; 100 fresh
+sequential reads plus 25 groups of four concurrent reads all succeeded (200/200,
+p95 60 ms, maximum 66 ms). This is a direct provider read baseline, not the PA
+acceptance run; that run must include advance/clear operations. No deadline increase or durability downgrade was used.
+The remote temporary process exited and removed its credential directory.
+This is a clean provider switchover rehearsal, not arbitrary-loss disaster recovery.
+The provider does not expose an independently reachable old backend for a direct
+old-primary write-fencing probe in the recorded API response; that evidence is
+still open. No claim of injected unavailable-standby cloud acceptance is made.
+
+A separate synthetic database inside the newly purchased instance is retained separately for the PA restore rehearsal;
+no personal namespace or HTTPS ledger service has been enrolled or enabled.
+The temporary forwarding-only SSH credential was removed from host authorized_keys
+and the local private-key file. TAT cleanup returned key_removed=true, both probe
+directories absent, and existing Brain service active. Meanwhile,
+all database admin credentials remain local outside source control. Existing Brain
+service was not restarted. Raw receipts and credentials remain in the private
+operator evidence directory, not this repository.
+
+### Follow-up review and next checks
+
+A second actual Claude CLI Opus 5.5 text review supports preparing synthetic HTTPS
+and PA restore, not personal activation. Incorporated creation-versus-current zones,
+UTC/UTC+8 timestamps, separate epoch/generation meanings, precise one-row/drained
+switchover scope, and cleanup evidence. Review is not test certification. Before final
+rollout repeat provider switching with concurrent synthetic writes and compare all
+acknowledged receipts; retain the unavailable/lagging-standby and fencing gates.
+Track native backup usage against the included allowance; no overage monitoring or
+expiry notification is yet claimed configured. Vercel clients require bearer identity,
+not an assumed fixed outbound IP. Record deployed SHA/regions before HTTPS tests.
