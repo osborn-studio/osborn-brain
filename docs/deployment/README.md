@@ -1,5 +1,7 @@
 # PA / Brain 分布式部署：D0 清单检查器
 
+推荐阅读的独立清除与恢复边界见 [独立清除账本](deletion-ledger/README.md)（源码预览，生产未启用）。
+
 当前决策见 [部署边界](TOPOLOGY.md)：PA 与 Alpha＋OSanalyst 在 Vercel，Brain 在腾讯云，
 Mac mini 负责采集。当前使用 `/2` 清单：
 
