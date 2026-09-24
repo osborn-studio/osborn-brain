@@ -988,3 +988,18 @@ test("Jev queue is explicit local-only configuration and runtime check never sta
   });
   await expect(readRuntimeConfig(f.file)).rejects.toThrow("invalid_config");
 });
+
+for (const invalid of [
+  true,
+  {},
+  { max_calls: 0 },
+  { max_calls: 1001 },
+  { max_calls: 1.5 },
+  { max_calls: "1" },
+]) {
+  test(`Jev check rejects malformed shadow settings: ${JSON.stringify(invalid)}`, async () => {
+    const f = fixture();
+    f.save({ ...f.config, shadow_review: invalid });
+    await expect(readRuntimeConfig(f.file)).rejects.toThrow("invalid_config");
+  });
+}
