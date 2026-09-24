@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { SQL } from "bun";
+import { ManagedLedgerDiagnostics } from "../src/deletion-ledger/diagnostics.ts";
 import { managedState, managedStore } from "../src/deletion-ledger/managed.ts";
 import { postgresStore, verifyStorageConfig } from "../src/deletion-ledger/provider.ts";
 
@@ -100,7 +101,8 @@ try {
     await db`SELECT count(*)::int AS n FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='deletion_private' AND has_function_privilege('brain_deletion_runtime',p.oid,'EXECUTE')`;
   assert.equal(grants.n, 3, "runtime gets only the three enrolled API functions");
   const connect = () => new SQL({ ...opts, username: "brain_deletion_runtime", database: name });
-  const store = managedStore(connect, 4000);
+  const diagnostics = new ManagedLedgerDiagnostics();
+  const store = managedStore(connect, 4000, diagnostics);
   const base = {
     protocol: "brain-deletion-ledger/1",
     subject: "a".repeat(64),
@@ -156,12 +158,12 @@ try {
   let receiverPid = await pauseReceiver();
   const uncertain = { ...advance, epoch: 4, expected_prev_epoch: 3, operation_id: randomUUID() };
   try {
-    await assert.rejects(managedStore(connect, 300)(uncertain));
+    await assert.rejects(managedStore(connect, 300, diagnostics)(uncertain));
     const [persisted] =
       await db`SELECT count(*)::int AS n FROM deletion_private.tombstone WHERE operation_id=${uncertain.operation_id}::uuid`;
     // The timeout may happen before or after local COMMIT; neither implies rollback.
     assert.ok(persisted.n === 0 || persisted.n === 1);
-    await assert.rejects(managedStore(connect, 300)({ ...base, action: "latest" }));
+    await assert.rejects(managedStore(connect, 300, diagnostics)({ ...base, action: "latest" }));
   } finally {
     resumeReceiver(receiverPid);
   }
@@ -172,7 +174,7 @@ try {
   receiverPid = await pauseReceiver();
   try {
     const pending = assert.rejects(
-      managedStore(connect, 1200)(cancelled),
+      managedStore(connect, 1200, diagnostics)(cancelled),
       /unavailable or outcome unknown/,
     );
     let cancelledWait = false;
@@ -201,7 +203,7 @@ try {
   receiverPid = await pauseReceiver();
   try {
     const pending = assert.rejects(
-      managedStore(connect, 1500)(drifted),
+      managedStore(connect, 1500, diagnostics)(drifted),
       /unavailable or outcome unknown/,
     );
     let waiting = false;
@@ -250,6 +252,23 @@ try {
   await admin`SELECT pg_reload_conf()`;
   await Bun.sleep(100);
   assert.deepEqual(await store(uncertain), replayed);
+  const timingSamples = diagnostics.drain();
+  assert.ok(
+    timingSamples.some(
+      (s) =>
+        s.outcome === "success" &&
+        s.phase_ms.connect !== undefined &&
+        s.phase_ms.commit !== undefined &&
+        s.phase_ms.proof !== undefined,
+    ),
+  );
+  assert.ok(timingSamples.some((s) => s.outcome === "deadline"));
+  const serializedTimings = JSON.stringify(timingSamples);
+  for (const sensitive of [n.namespace_id, base.subject, uncertain.operation_id])
+    assert.ok(
+      !serializedTimings.includes(String(sensitive)),
+      "diagnostics exclude fixture identities",
+    );
   const [history] =
     await db`SELECT jsonb_agg(to_jsonb(t) ORDER BY subject,epoch)::text AS body FROM deletion_private.tombstone t`;
   writeFileSync(

@@ -104,3 +104,12 @@ place the ledger service near its database or choose an appropriately located le
 database. Do not bypass durability proof, share uncertain connections, or merely
 increase timeouts to label the gate passed. Tencent failover and PA backup restoration
 remain separate acceptance requirements.
+
+## Phase diagnosis follow-up
+
+[Opt-in phase diagnostics and executed results](PHASE-DIAGNOSTICS.md) separate
+startup, role checking, transaction stages and proof. A later instrumented sample
+returned two successes in eleven calls; connection startup alone exhausted one
+deadline and completed COMMIT intervals were 101–267 ms. This narrows the next
+experiment toward connection/round-trip placement without proving a single root
+cause or changing the deployment gate.
