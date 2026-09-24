@@ -121,3 +121,62 @@ test("source grant cannot authorize a different outgoing document", async () => 
   );
   expect(calls).toBe(0);
 });
+
+test("PA grant preparation composes with actual shadow dispatch and denial cleanup", async () => {
+  const { mkdtemp, rm, readdir } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const path = await import("node:path");
+  const { reviewShadow, MODEL } = await import("../../src/shadow-review/jev.ts");
+  const root = await mkdtemp(path.join(tmpdir(), "jev-pa-grant-"));
+  let revoked = false,
+    calls = 0;
+  const beforeDispatch = preparePaJevGrant({
+    source,
+    owner,
+    grantId: id,
+    assertLive: () => {},
+    request: async () => {
+      if (revoked) throw new Error("BRAIN_SOURCE_OR_GRANT_HELD");
+      return { ok: true, grant: grant() };
+    },
+  });
+  const fetcher = (async () => {
+    calls++;
+    return Response.json({
+      model: MODEL,
+      answers: {
+        q0: {
+          type: "choice",
+          choice: "insufficient",
+          confidence: 1,
+          probabilities: { supported: 0, contradicted: 0, insufficient: 1 },
+        },
+      },
+    });
+  }) as unknown as typeof fetch;
+  try {
+    const result = await reviewShadow(reviewInput, {
+      enabled: true,
+      apiKey: "synthetic-key",
+      receiptsDirectory: path.join(root, "allowed"),
+      beforeDispatch,
+      fetch: fetcher,
+    });
+    expect(result.status).toBe("complete");
+    expect(calls).toBe(1);
+    revoked = true;
+    await expect(
+      reviewShadow(reviewInput, {
+        enabled: true,
+        apiKey: "synthetic-key",
+        receiptsDirectory: path.join(root, "denied"),
+        beforeDispatch,
+        fetch: fetcher,
+      }),
+    ).rejects.toThrow("Shadow dispatch denied");
+    expect(calls).toBe(1);
+    expect(await readdir(path.join(root, "denied"))).toEqual([]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
