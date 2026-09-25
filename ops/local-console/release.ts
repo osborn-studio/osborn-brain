@@ -34,6 +34,7 @@ export const PRODUCT_FILES = [
   ].map((n) => `ops/local-console/${n}`),
   ...[
     "api",
+    "article-search",
     "artifacts",
     "backup-control",
     "backup",

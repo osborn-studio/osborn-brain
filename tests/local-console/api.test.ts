@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { SessionManager } from "../../src/local-console/api.ts";
+import { parseArticleQuery, searchArticles } from "../../src/local-console/article-search.ts";
 import type { ConsoleControl } from "../../src/local-console/control.ts";
 import { handleConsoleRequest } from "../../src/local-console/server.ts";
 
@@ -24,6 +25,13 @@ async function fixture() {
     },
     jobs() {
       return [];
+    },
+    searchArticles(params: Record<string, string | undefined>) {
+      return searchArticles(
+        [],
+        { source_access_blocked: 0, invalid_source: 0 },
+        parseArticleQuery(params),
+      );
     },
     artifact() {
       throw new Error("/Users/private/snapshot credential=secret");
@@ -495,4 +503,39 @@ test("inbox routes authenticate reads and fixed scan writes, reject paths, and r
     (await f.call("/api/inbox/scan", { method: "POST", headers: f.headers, body: "{}" })).status,
   ).toBe(401);
   expect(scans).toBe(1);
+});
+
+test("article search is read-only over a JSON body: session required, params validated, no GET", async () => {
+  const f = await fixture();
+  const post = (body: string, headers: Record<string, string> = f.headers) =>
+    f.call("/api/articles/search", { method: "POST", headers, body });
+  expect(
+    (
+      await post(JSON.stringify({ q: "ai" }), {
+        Origin: origin,
+        "Content-Type": "application/json",
+      })
+    ).status,
+  ).toBe(401);
+  const ok = await post(JSON.stringify({ q: "ai", limit: "5" }));
+  expect(ok.status).toBe(200);
+  expect(ok.headers.get("cache-control")).toBe("no-store");
+  expect(await ok.json()).toMatchObject({
+    schema_version: "brain-article-search/1.0",
+    query: { terms: ["ai"], limit: 5 },
+    hits: [],
+  });
+  for (const [body, code] of [
+    [{ q: "" }, "invalid_query"],
+    [{ q: "ai", from: "bad" }, "invalid_range"],
+    [{ q: "ai", limit: "99" }, "invalid_limit"],
+    [{ q: "ai", limit: 5 }, "invalid_query"],
+    [{ q: "ai", extra: true }, "invalid_input"],
+  ] as const) {
+    const bad = await post(JSON.stringify(body));
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toEqual({ error: { code } });
+  }
+  expect((await f.call("/api/articles/search", { headers: f.headers })).status).toBe(405);
+  expect(f.mutations()).toBe(0);
 });

@@ -643,7 +643,9 @@ export class LocalConsoleStore {
   }
 
   /** Successful semantic evidence only; the planner separately verifies the frozen source once. */
-  readingSemantic(versionId: string): { job: Job; input: JsonObject; output: unknown } | null {
+  readingSemantic(
+    versionId: string,
+  ): { job: Job; input: JsonObject; output: unknown; output_hash: string } | null {
     checkReadId(versionId, "version");
     const job = this.#budgetRows<Job>(
       "SELECT * FROM jobs WHERE version_id=? AND stage='semantic_score' AND state='succeeded' ORDER BY rowid DESC LIMIT 1",
@@ -661,6 +663,7 @@ export class LocalConsoleStore {
       job,
       input: this.processingInput(job.job_id),
       output: JSON.parse(result.output) as unknown,
+      output_hash: result.output_hash,
     };
   }
 

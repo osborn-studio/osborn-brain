@@ -32,3 +32,7 @@
 `codex/brain-local-console`。Studio 从该分支的 `ec2a11a` 导出经数据清理的源码快照，
 另立私有源码仓库；原工作区、历史 Git、研究文件与现用服务不变。后续源码开发以
 Studio 仓库为准，源码推送与现场安装分别验收。
+
+## 旧文检索（只读）
+
+`POST /api/articles/search`（JSON 正文 `{q, from, to, limit}`，控制台禁止 URL 查询串）与 `bun run scripts/search-articles.ts --runtime-root <dir> --q "<关键词>"` 返回同一 JSON：按关键词 AND 子串匹配已成功 semantic_score 且来源访问授权有效的版本的标题与正文，片段不超过 200 字，不返回全文，不联网，不调模型。设计见 [规格](../superpowers/specs/2026-09-25-article-search-design.md)。
