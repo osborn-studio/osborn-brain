@@ -76,7 +76,7 @@
 | `LocalConsoleStore.listSearchableArticles()` | 只读遍历 `versions()`，套用语料三条件，读快照并解析，产出 `{canonical_id, version_id, title, text, locators, acquired_at, processed}` 数组与 `omitted` 计数。 | `readingSemantic`、`sourceAccessAllowed`、`snapshot`、`sourceEvidence`、attempts |
 | `ConsoleControl.searchArticles(params)` | 组合上面两者。 | store |
 | `GET /api/articles/search` | 加入 `routes` 表；沿用现有会话门控；非 POST 所以不需要 CSRF/Origin；参数错误映射为 400 与稳定 `error.code`。 | api.ts |
-| `scripts/search-articles.ts` | `bun run scripts/search-articles.ts "<q>" [--from D] [--to D] [--limit N]`，用与 runtime 相同的 `runtime_root` 打开只读 store，打印同一 JSON。 | runtime 配置解析、`LocalConsoleStore` |
+| `scripts/search-articles.ts` | `bun run scripts/search-articles.ts --runtime-root <dir> --q "<q>" [--from D] [--to D] [--limit N]`，用与 runtime 相同的 `runtime_root` 打开只读 store，打印同一 JSON。 | runtime 配置解析、`LocalConsoleStore` |
 
 `listSearchableArticles` 每次查询都重新读快照。当前语料几百篇，单次查询在秒级以内；这是刻意的简单实现，规模增长后再考虑 FTS5（方案 B）。
 
