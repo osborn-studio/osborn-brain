@@ -1147,8 +1147,20 @@ test("Jev release closure is complete and old dependencies remain non-activatabl
   const { PRODUCT_FILES, validateInstalledDependencyRelease } = await import(
     "../../ops/local-console/release.ts"
   );
-  const files = ["src/shadow-review/jev.ts", "src/shadow-review/queue.ts"];
+  const files = [
+    "src/shadow-review/jev.ts",
+    "src/shadow-review/queue.ts",
+    "src/shadow-review/pa-grant.ts",
+    "src/shadow-review/pa-queue-binding.ts",
+  ];
   for (const file of files) expect(PRODUCT_FILES).toContain(file);
+  const prePa = await precedingRelease(f, release, files.slice(2));
+  expect(validateInstalledDependencyRelease(prePa.root, prePa.id).id).toBe(prePa.id);
+  expect(() => validateRelease(prePa.root, prePa.id)).toThrow("release_inventory_mismatch");
+  const partialPa = await precedingRelease(f, release, [files[2] as string]);
+  expect(() => validateInstalledDependencyRelease(partialPa.root, partialPa.id)).toThrow(
+    "release_inventory_mismatch",
+  );
   const old = await precedingRelease(f, release, files);
   expect(validateInstalledDependencyRelease(old.root, old.id).id).toBe(old.id);
   expect(() => validateRelease(old.root, old.id)).toThrow("release_inventory_mismatch");
