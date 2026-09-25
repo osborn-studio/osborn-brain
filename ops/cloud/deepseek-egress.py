@@ -159,8 +159,13 @@ def read_key(file):
     return key
 
 
-def upstream(raw, key):
+class BeforeDispatchRejected(Exception):
+    pass
+
+
+def upstream(raw, key, not_after=None):
     """No redirects, proxy environment, caller-selected host, retries or upstream headers."""
+    latest = None if not_after is None else time.monotonic() + max(0, (not_after / 1000) - time.time())
     conn = http.client.HTTPSConnection(HOST, timeout=DEADLINE, context=ssl.create_default_context())
     def expire():
         if conn.sock:
@@ -173,6 +178,19 @@ def upstream(raw, key):
     timer.daemon = True
     timer.start()
     try:
+        if not_after is not None:
+            if time.time() * 1000 >= not_after or time.monotonic() >= latest:
+                raise BeforeDispatchRejected('expired_before_connect')
+            conn.timeout = max(0.001, min(DEADLINE, latest - time.monotonic(), not_after / 1000 - time.time()))
+            try:
+                conn.connect()
+            except Exception:
+                raise BeforeDispatchRejected('connect_failed_before_send') from None
+            conn.auto_open = False
+            if time.time() * 1000 >= not_after or time.monotonic() >= latest:
+                raise BeforeDispatchRejected('expired_before_send')
+            if conn.sock:
+                conn.sock.settimeout(DEADLINE)
         conn.request('POST', ENDPOINT, body=raw, headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
         response = conn.getresponse()
         body = response.read(RESPONSE_LIMIT + 1)
@@ -222,8 +240,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(400, b'{"error":"invalid_request"}', 'rejected')
             return
         try:
-            status, body = upstream(raw, self.server.key)
+            status, body = upstream(raw, self.server.key, int(expires[0])) if PURPOSE == 'jev-shadow' else upstream(raw, self.server.key)
             self.reply(status, body, 'dispatched')
+        except BeforeDispatchRejected:
+            self.reply(400, b'{"error":"expired_before_send"}', 'rejected')
         except Exception:
             self.reply(502, b'{"error":"upstream_outcome_unknown"}', 'unknown')
 

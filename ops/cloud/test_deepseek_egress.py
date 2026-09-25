@@ -243,7 +243,7 @@ if __name__ == '__main__':
                     self.reply(400, b'{}')
                     return
                 super().do_POST()
-        def synthetic_upstream(raw, key):
+        def synthetic_upstream(raw, key, not_after=None):
             obj = egress.validate_request(raw)
             if egress.PURPOSE == 'jev-shadow':
                 return 200, json.dumps({'model': obj['model'], 'answers': {key: {'type': 'choice', 'choice': 'insufficient', 'confidence': 1, 'probabilities': {'supported': 0, 'contradicted': 0, 'insufficient': 1}} for key in obj['questions']}}).encode()

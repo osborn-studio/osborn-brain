@@ -2,7 +2,7 @@ import { machineDigest, type PaSource, validatePaSource } from "../cloud-machine
 import { paMachineRequest, UUID } from "../cloud-machine/transport.ts";
 import { articleBody } from "../local-console/source-quality.ts";
 import { exactKeys } from "../local-console/store.ts";
-import { type ReviewInput, validateInput } from "./jev.ts";
+import { type DispatchFence, type ReviewInput, validateInput } from "./jev.ts";
 
 /** Live authorization metadata; never treated as a cached, signed, or perpetual capability. */
 export function preparePaJevGrant(options: {
@@ -11,7 +11,7 @@ export function preparePaJevGrant(options: {
   grantId: string;
   assertLive: () => void;
   request?: typeof paMachineRequest;
-}): (input: ReviewInput) => Promise<() => void> {
+}): (input: ReviewInput) => Promise<DispatchFence> {
   const owner = options.owner;
   const source = validatePaSource(structuredClone(options.source), owner);
   const grantId = options.grantId;
@@ -75,7 +75,15 @@ export function preparePaJevGrant(options: {
           throw new Error("shadow_grant_stale");
       };
       fence();
-      return fence;
+      return Object.assign(fence, {
+        notAfterMs: Math.floor(
+          Math.min(
+            expires,
+            checked + 5000,
+            Date.now() + Math.max(0, 5000 - (performance.now() - started)),
+          ),
+        ),
+      });
     } catch {
       throw new Error("invalid_shadow_grant");
     }

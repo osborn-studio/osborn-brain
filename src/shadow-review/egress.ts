@@ -1,4 +1,5 @@
 import { lstatSync } from "node:fs";
+import { type ShadowTransport, ShadowTransportNotDispatchedError } from "./jev.ts";
 
 export const JEV_EGRESS_SOCKET = "/run/osborn-brain-jev-egress/jev.sock";
 // A placeholder, never forwarded upstream. Only the relay can read the API key.
@@ -22,21 +23,28 @@ export function checkJevEgress() {
     throw new Error("dependency_unavailable");
   }
 }
-export function jevEgressFetch(url: string, init: RequestInit): Promise<Response> {
+export function jevEgressFetch(
+  url: string,
+  init: RequestInit,
+  notAfterMs: number,
+): Promise<Response> {
   if (
+    !Number.isSafeInteger(notAfterMs) ||
+    notAfterMs <= Date.now() ||
+    notAfterMs > Date.now() + 5000 ||
     url !== "https://api.typesafe.ai/v1/systemone" ||
     init?.method !== "POST" ||
     typeof init.body !== "string" ||
     Buffer.byteLength(init.body) > 750000
   )
-    throw new Error("dependency_unavailable");
+    throw new ShadowTransportNotDispatchedError("dependency_unavailable");
   return fetch("http://localhost/v1/systemone", {
     method: "POST",
     ...(init.body !== undefined ? { body: init.body } : {}),
     ...(init.signal !== undefined ? { signal: init.signal } : {}),
     headers: {
       "Content-Type": "application/json",
-      "X-Osborn-Not-After": String(Date.now() + 5000),
+      "X-Osborn-Not-After": String(notAfterMs),
     },
     redirect: "error",
     unix: JEV_EGRESS_SOCKET,
@@ -48,3 +56,16 @@ export function jevEgressStage(response: Response): "rejected" | "dispatched" | 
   const stage = response.headers.get("X-Osborn-Egress-Stage");
   return stage === "rejected" || stage === "dispatched" ? stage : "unknown";
 }
+
+/** Stage metadata is trusted only from this fixed local relay, never direct provider HTTP. */
+export const jevRelayTransport: ShadowTransport = {
+  async dispatch(url, init, notAfterMs) {
+    try {
+      checkJevEgress();
+    } catch {
+      throw new ShadowTransportNotDispatchedError("dependency_unavailable");
+    }
+    const response = await jevEgressFetch(url, init, notAfterMs);
+    return { response, stage: jevEgressStage(response) };
+  },
+};

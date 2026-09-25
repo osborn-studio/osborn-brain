@@ -7,7 +7,13 @@ import { UUID } from "../cloud-machine/transport.ts";
 import type { BrainArtifact } from "../local-console/artifacts.ts";
 import { privateDirectory, safeRuntimePath } from "../local-console/instance-lock.ts";
 import type { ContentPolicy } from "../security/provider-policy.ts";
-import { type ReviewInput, reviewShadow, ShadowNotDispatchedError, validateInput } from "./jev.ts";
+import {
+  type ReviewInput,
+  reviewShadow,
+  ShadowNotDispatchedError,
+  type ShadowTransport,
+  validateInput,
+} from "./jev.ts";
 import { preparePaJevGrant } from "./pa-grant.ts";
 import {
   boundEvidence,
@@ -48,6 +54,7 @@ export interface QueueOptions {
   apiKey: () => string;
   canDispatch?: () => boolean;
   fetch?: typeof fetch;
+  transport?: ShadowTransport;
   pa?: PaQueueOptions;
 }
 const digest = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
@@ -80,6 +87,8 @@ export class ShadowQueue implements ShadowSink {
         typeof options.pa.assertRecoveryReady !== "function")
     )
       throw new Error("invalid_shadow_pa_config");
+    if (options.transport && (!options.pa || options.fetch))
+      throw new Error("invalid_shadow_relay_config");
     this.#options = { ...options, ...(options.pa ? { pa: { ...options.pa } } : {}) };
     // Inspect existing ancestors before creation; do not adopt symlink paths.
     safeRuntimePath(options.root, true);
@@ -360,6 +369,7 @@ export class ShadowQueue implements ShadowSink {
         enabled: true,
         apiKey: key,
         receiptsDirectory,
+        ...(this.#options.transport ? { transport: this.#options.transport } : {}),
         ...(this.#options.fetch ? { fetch: this.#options.fetch } : {}),
         ...(this.#options.pa
           ? {
