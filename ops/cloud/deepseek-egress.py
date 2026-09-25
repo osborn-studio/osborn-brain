@@ -113,6 +113,8 @@ def validate_pa_request(obj):
         'start': {'job_id', 'execution_id'}, 'claim': {'request_id'}, 'job': {'job_id'},
         'publish': {'job_id', 'analysis', 'digest'},
         'report': {'job_id', 'error_code'},
+        'feedback_pending': set(),
+        'feedback_replay': {'after_event_id'},
         'feedback_outbox': {'job_id'},
         'feedback_ack': {'job_id', 'event_id', 'receipt_id'},
     }
@@ -123,6 +125,8 @@ def validate_pa_request(obj):
     for field in ('request_id', 'job_id', 'event_id', 'receipt_id', 'execution_id', 'grant_id'):
         if field in obj and (not isinstance(obj[field], str) or not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', obj[field])):
             raise ValueError('invalid_request')
+    if obj['action'] == 'feedback_replay' and obj['after_event_id'] is not None and (not isinstance(obj['after_event_id'], str) or not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', obj['after_event_id'])):
+        raise ValueError('invalid_request')
     if obj['action'] == 'publish' and (not isinstance(obj['analysis'], dict) or not isinstance(obj['digest'], str) or not re.fullmatch(r'[a-f0-9]{64}', obj['digest'])):
         raise ValueError('invalid_request')
     if obj['action'] == 'report' and obj['error_code'] not in ('invalid_source', 'provider_auth', 'quota', 'outcome_unknown', 'validation', 'dependency_unavailable'):

@@ -192,7 +192,7 @@ footer { border-top: 1px solid var(--line); color: var(--muted); font-size: .875
 <h1>知识工作台</h1>
 <div class="status-line"><span id="service-status">服务：正在加载</span><span id="pause-status">暂停状态：待检查</span><span id="work-status">当前工作：待检查</span></div>
 <p id="checked-status" class="meta">首版开发中 · 仅显示已接入的任务状态</p>
-<div class="actions"><button id="refresh" type="button">刷新状态</button><button id="pause" type="button" disabled>暂停自动处理</button><button id="resume" type="button" disabled>恢复自动处理</button></div>
+<div class="actions"><button id="refresh" type="button">刷新状态</button><button id="pause" type="button" disabled>暂停自动处理</button><button id="resume" type="button" disabled>恢复自动处理</button><button id="machine-emergency-pause" type="button" hidden disabled>紧急暂停云端加工</button></div>
 <p id="poll-status" role="status" aria-live="polite">正在加载任务与服务状态…</p>
 <p id="action-status" role="status" aria-live="polite" aria-atomic="true">填写材料或打开已有成果后开始工作。</p>
 <p id="session-status" role="alert" hidden>会话已过期。请先复制未保存文字，再重新打开控制台。</p>

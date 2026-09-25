@@ -64,6 +64,8 @@ export function mountConsole(
   const backupOperations = ["create", "verify", "restore-candidate"] as const;
   let timer: number | undefined;
   let polling = false;
+  let cloudMachine = false;
+  let hardPaused = false;
   let stopped = false;
   let failures = 0;
   let articleSequence = 0;
@@ -122,6 +124,9 @@ export function mountConsole(
     target_not_empty: "固定恢复候选目录非空，已拒绝覆盖；请由运维核对候选。",
     io_error: "备份读写失败，请核对磁盘挂载、空间与权限。",
     control_busy: "后台正在工作，请稍后再试。",
+    budget_reconciliation_required: "预算恢复需先由运维登记对账记录，普通恢复按钮不能解除。",
+    budget_reconciliation_conflict: "对账状态已改变，请刷新并重新核对。",
+    budget_invalid_reconciliation: "对账记录不完整或金额不合法。",
     invalid_input: "请检查必填文字、ID 格式与所选来源。",
     invalid_read_id: "ID 格式无效，请复制完整的已登记 ID。",
     invalid_pipeline_input: "处理输入无效，请核对版本、问题与处理修订。",
@@ -1518,6 +1523,7 @@ export function mountConsole(
       const results = await Promise.allSettled([
         api<{
           paused: boolean;
+          machine?: { claims_stopped: boolean; active: boolean };
           active: boolean;
           background_error: string | null;
           backup?: BackupStatus;
@@ -1549,7 +1555,11 @@ export function mountConsole(
       )
         throw new Error("invalid_response");
       ready = true;
-      active = status.active;
+      hardPaused = status.paused;
+      cloudMachine = status.machine !== undefined;
+      get("machine-emergency-pause").hidden = !cloudMachine;
+      (get("machine-emergency-pause") as HTMLButtonElement).disabled = false;
+      active = status.active || status.machine?.active === true;
       failures = 0;
       put(
         "service-status",
@@ -1557,8 +1567,15 @@ export function mountConsole(
           ? `服务：${explanation(new Error(status.background_error))}`
           : "服务：已连接",
       );
-      put("pause-status", status.paused ? "自动处理：已暂停" : "自动处理：已恢复");
-      put("work-status", status.active ? "当前工作：后台处理中" : "当前工作：空闲");
+      put(
+        "pause-status",
+        status.paused
+          ? "自动处理：已暂停"
+          : status.machine?.claims_stopped
+            ? "新任务：停止领取；反馈同步继续"
+            : "自动处理：已恢复",
+      );
+      put("work-status", active ? "当前工作：后台处理中" : "当前工作：空闲");
       put(
         "checked-status",
         `最近检查：${new Date().toLocaleString("zh-CN")} · 证据：控制状态与任务 API`,
@@ -1803,11 +1820,28 @@ export function mountConsole(
       });
     }
   get("pause").addEventListener("click", () => {
-    if (ready) void mutate("/api/control/pause", {}, "暂停意图已保存；当前调用仍可完成。");
+    if (ready)
+      void mutate(
+        cloudMachine ? "/api/control/machine-admission" : "/api/control/pause",
+        cloudMachine ? { stopped: true } : {},
+        "停止领取意图已保存；当前调用仍可完成。",
+      );
+  });
+  get("machine-emergency-pause").addEventListener("click", () => {
+    if (
+      ready &&
+      cloudMachine &&
+      browser.confirm("紧急暂停可能使当前外部调用结果未知；已发生的费用不会撤销。确认暂停？")
+    )
+      void mutate("/api/control/pause", {}, "紧急暂停已保存；请核对在途调用回执。");
   });
   get("resume").addEventListener("click", () => {
     if (ready)
-      void mutate("/api/control/resume", {}, "恢复意图已保存；未知或冲突任务不会自动重试。");
+      void mutate(
+        cloudMachine && !hardPaused ? "/api/control/machine-admission" : "/api/control/resume",
+        cloudMachine && !hardPaused ? { stopped: false } : {},
+        "恢复意图已保存；未知或冲突任务不会自动重试。",
+      );
   });
   get("refresh").addEventListener("click", () => {
     failures = 0;

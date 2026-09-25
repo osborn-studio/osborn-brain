@@ -85,6 +85,9 @@ export function apiFailure(error: unknown): Response {
     return apiJson({ error: { code: error.code } }, 409);
   const code = error instanceof Error ? error.message : "";
   const known: Record<string, number> = {
+    budget_reconciliation_required: 409,
+    budget_reconciliation_conflict: 409,
+    budget_invalid_reconciliation: 400,
     source_access_blocked: 403,
     bridge_acceptance_required: 403,
     external_processing_denied: 403,
@@ -153,6 +156,8 @@ const routes = [
   ["POST", new RegExp(`^/api/jobs/(${jobId})/retry$`)],
   ["POST", /^\/api\/control\/(pause|resume)$/],
   ["POST", /^\/api\/control\/machine-abandon$/],
+  ["POST", /^\/api\/control\/machine-admission$/],
+  ["POST", /^\/api\/control\/machine-budget-reconcile$/],
   ["POST", /^\/api\/judgments$/],
   ["POST", /^\/api\/wiki-revisions$/],
 ] as const;
@@ -245,6 +250,10 @@ export async function handleControlApi(
         control.saveWikiRevision(body as Parameters<ConsoleControl["saveWikiRevision"]>[0]),
         201,
       );
+    if (url.pathname === "/api/control/machine-budget-reconcile")
+      return apiJson(control.reconcileMachineBudget(body));
+    if (url.pathname === "/api/control/machine-admission")
+      return apiJson(control.machineAdmission(body));
     if (url.pathname === "/api/control/machine-abandon")
       return apiJson(control.abandonMachine(body));
     exactKeys(body, []);

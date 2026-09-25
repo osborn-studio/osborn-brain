@@ -24,7 +24,17 @@ export interface BatchInput {
 export interface ControlOptions {
   /** Trusted runtime mode; HTTP callers cannot enable this capability. */
   cloudMachineMode?: boolean;
-  machineControl?: { status(): object; abandon(id: string): object };
+  machineControl?: {
+    status(): object;
+    abandon(id: string): object;
+    setClaimsStopped?(stopped: boolean): void;
+    reconcileBudget?(
+      startup: string,
+      expected: number,
+      accounted: number,
+      evidence: string,
+    ): object;
+  };
   defaultModel?: string;
   store: LocalConsoleStore;
   pipeline: ArticlePipeline | ((input: PipelineInput) => ArticlePipeline);
@@ -233,6 +243,32 @@ export class ConsoleControl {
       background_error: this.#lastError,
       ...(this.#options.machineControl ? { machine: this.#options.machineControl.status() } : {}),
     };
+  }
+  reconcileMachineBudget(input: unknown) {
+    exactKeys(input, ["startup", "expected", "accounted", "evidence"]);
+    const value = input as {
+      startup: string;
+      expected: number;
+      accounted: number;
+      evidence: string;
+    };
+    if (this.#draining || !this.#options.machineControl?.reconcileBudget)
+      throw new Error("control_busy");
+    return this.#options.machineControl.reconcileBudget(
+      value.startup,
+      value.expected,
+      value.accounted,
+      value.evidence,
+    );
+  }
+  machineAdmission(input: unknown) {
+    exactKeys(input, ["stopped"]);
+    const stopped = (input as { stopped: unknown }).stopped;
+    if (typeof stopped !== "boolean") throw new Error("invalid_input");
+    if (this.#draining || !this.#options.machineControl?.setClaimsStopped)
+      throw new Error("control_busy");
+    this.#options.machineControl.setClaimsStopped(stopped);
+    return this.status();
   }
   abandonMachine(input: unknown) {
     exactKeys(input, ["state_id"]);

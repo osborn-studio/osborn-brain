@@ -66,7 +66,7 @@ export const PRODUCT_FILES = [
   "src/shadow-review/egress.ts",
   "src/shadow-review/pa-grant.ts",
   "src/shadow-review/pa-queue-binding.ts",
-  ...["transport", "projection", "worker", "processor", "runner"].map(
+  ...["transport", "projection", "worker", "processor", "runner", "budget"].map(
     (n) => `src/cloud-machine/${n}.ts`,
   ),
   "src/domain/canonical-identity.ts",
@@ -157,6 +157,8 @@ function validateInventory(root: string, id: string, installedDependency: boolea
     PRODUCT_FILES.filter((f) => f.startsWith("src/cloud-machine/")).every(
       (f) => !Object.hasOwn(m.files, f),
     );
+  const precedingBudget =
+    installedDependency && !Object.hasOwn(m.files, "src/cloud-machine/budget.ts");
   const precedingJevEgress =
     installedDependency && !Object.hasOwn(m.files, "src/shadow-review/egress.ts");
   const paShadowFiles = ["src/shadow-review/pa-grant.ts", "src/shadow-review/pa-queue-binding.ts"];
@@ -186,6 +188,7 @@ function validateInventory(root: string, id: string, installedDependency: boolea
         (!precedingReading || !readingFiles.includes(file)) &&
         (!precedingProvider || !providerFiles.includes(file)) &&
         (!precedingMachine || !file.startsWith("src/cloud-machine/")) &&
+        (!precedingBudget || file !== "src/cloud-machine/budget.ts") &&
         (!precedingEgress || file !== "src/local-console/deepseek-egress.ts"),
     ),
     ...Object.keys(dependencyPins),

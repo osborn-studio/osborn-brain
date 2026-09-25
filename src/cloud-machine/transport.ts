@@ -37,6 +37,8 @@ const keys: Record<string, string[]> = {
   job: ["job_id"],
   publish: ["job_id", "analysis", "digest"],
   report: ["job_id", "error_code"],
+  feedback_pending: [],
+  feedback_replay: ["after_event_id"],
   feedback_outbox: ["job_id"],
   feedback_ack: ["job_id", "event_id", "receipt_id"],
 };
@@ -52,6 +54,12 @@ export async function paMachineRequest(input: Record<string, unknown>, fetcher =
   for (const key of ["request_id", "job_id", "event_id", "receipt_id", "execution_id", "grant_id"])
     if (key in input && (typeof input[key] !== "string" || !UUID.test(input[key])))
       throw new PaTransportError("invalid_request");
+  if (
+    action === "feedback_replay" &&
+    input.after_event_id !== null &&
+    (typeof input.after_event_id !== "string" || !UUID.test(input.after_event_id))
+  )
+    throw new PaTransportError("invalid_request");
   const body = JSON.stringify(input);
   if (Buffer.byteLength(body) > 1100000) throw new PaTransportError("input_limit");
   const signal = AbortSignal.timeout(35000);

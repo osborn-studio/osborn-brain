@@ -14,8 +14,71 @@
           "type": "string",
           "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
         },
-        "producer_commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
-        "max_jobs": { "type": "integer", "minimum": 1, "maximum": 2000 }
+        "producer_commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "max_jobs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2000
+        },
+        "pending_feedback": {
+          "type": "boolean"
+        },
+        "budget": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "model",
+            "limit_micro_cny",
+            "input_micro_cny_per_million",
+            "output_micro_cny_per_million",
+            "input_token_ceiling",
+            "tariff_version",
+            "tariff_source"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+            },
+            "model": {
+              "enum": ["deepseek-flash", "deepseek-v4-pro"]
+            },
+            "limit_micro_cny": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "input_micro_cny_per_million": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "output_micro_cny_per_million": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "input_token_ceiling": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "tariff_version": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "tariff_source": {
+              "type": "string",
+              "pattern": "^https://",
+              "maxLength": 2048
+            }
+          }
+        }
       }
     },
     "provider": {
@@ -23,9 +86,15 @@
       "additionalProperties": false,
       "required": ["kind", "model"],
       "properties": {
-        "kind": { "const": "deepseek-api" },
-        "model": { "enum": ["deepseek-flash", "deepseek-v4-pro"] },
-        "transport": { "const": "unix-egress" }
+        "kind": {
+          "const": "deepseek-api"
+        },
+        "model": {
+          "enum": ["deepseek-flash", "deepseek-v4-pro"]
+        },
+        "transport": {
+          "const": "unix-egress"
+        }
       }
     },
     "schema_version": {
