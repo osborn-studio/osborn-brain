@@ -7,6 +7,7 @@ import { ArticlePipeline } from "../local-console/pipeline.ts";
 import type { PipelineProvider, ProviderEnvelope } from "../local-console/provider.ts";
 import type { ArticleReader } from "../local-console/reader.ts";
 import type { LocalConsoleStore } from "../local-console/store.ts";
+import type { MachineBudget } from "./budget.ts";
 import { type PaSource, projectMachineAnalysis } from "./projection.ts";
 import type { MachineProcessorContext } from "./worker.ts";
 
@@ -19,6 +20,7 @@ export function machineProcessor(options: {
   intakeRoot: string;
   producerCommit: string;
   model: string;
+  budget?: MachineBudget;
 }) {
   return async (source: PaSource, context: MachineProcessorContext) => {
     if (source.model !== options.model) throw new Error("model_not_configured");
@@ -80,9 +82,25 @@ export function machineProcessor(options: {
                   boundaryFailure = error;
                   throw error;
                 }
-                hooks.onDispatch();
+                try {
+                  options.store.bridgeTransaction(() => {
+                    options.budget?.reserve(request);
+                    hooks.onDispatch();
+                  });
+                } catch (error) {
+                  boundaryFailure = error;
+                  throw error;
+                }
               },
             });
+            try {
+              options.budget?.settle(request, result);
+            } catch {
+              // The pre-dispatch reserve remains durable. Stop subsequent work;
+              // never turn a failed accounting write into a free automatic retry.
+              boundaryFailure = new Error("budget_ledger_unavailable");
+              throw boundaryFailure;
+            }
             await gate();
             return result;
           },

@@ -74,6 +74,11 @@ export interface MachineWorkerOptions {
   owner: string;
   model?: "deepseek-flash" | "deepseek-v4-pro";
   maxJobs?: number;
+  /** Enable only after PA pending-feedback migration and egress rollout. */
+  pendingFeedback?: boolean;
+  budgetStatus?: () => object;
+  budgetCanStart?: () => boolean;
+  budgetReconcile?: (expected: number, accounted: number, evidence: string) => void;
   store: LocalConsoleStore;
   request?: Request;
   process: (source: PaSource, context: MachineProcessorContext) => Promise<void>;
@@ -86,6 +91,8 @@ export class MachineWorker {
   #busy = false;
   #stopping = false;
   #feedbackOffset = 0;
+  #reconciliation: string | null = null;
+  #replayTick = 0;
   constructor(readonly options: MachineWorkerOptions) {
     if (!UUID.test(options.owner)) throw new Error("invalid_owner");
     if (
@@ -96,6 +103,32 @@ export class MachineWorker {
     this.journal = new MachineJournal(options.store);
     this.#request = options.request ?? paMachineRequest;
   }
+  /** Persistent admission control: current execution completes, feedback keeps flowing. */
+  claimsStopped() {
+    return (
+      this.options.store.latestBridgeRecord("cloud_machine_control", "admission")?.stopped === true
+    );
+  }
+  requireBudgetReconciliation() {
+    this.#reconciliation = randomUUID();
+    this.setClaimsStopped(true);
+  }
+  reconcileBudget(startup: string, expected: number, accounted: number, evidence: string) {
+    if (this.#busy || startup !== this.#reconciliation || !this.options.budgetReconcile)
+      throw new Error("budget_reconciliation_conflict");
+    this.options.budgetReconcile(expected, accounted, evidence);
+    this.#reconciliation = null;
+    // Reconciliation does not itself start paid work. Resume is a separate action.
+    return this.status();
+  }
+  setClaimsStopped(stopped: boolean) {
+    if (!stopped && this.#reconciliation) throw new Error("budget_reconciliation_required");
+    if (typeof stopped !== "boolean") throw new Error("invalid_control");
+    this.options.store.bridgeTransaction(() => {
+      if (this.claimsStopped() !== stopped)
+        this.options.store.appendBridgeRecord("cloud_machine_control", "admission", { stopped });
+    });
+  }
   beginDrain() {
     this.#stopping = true;
   }
@@ -103,6 +136,9 @@ export class MachineWorker {
     const states = this.journal.states();
     return {
       active: this.#busy,
+      claims_stopped: this.claimsStopped(),
+      budget_reconciliation: this.#reconciliation,
+      ...(this.options.budgetStatus ? { budget: this.options.budgetStatus() } : {}),
       states: [
         ...states.filter((s) => active.has(s.phase)),
         ...states.filter((s) => s.phase === "held").slice(-49),
@@ -122,7 +158,7 @@ export class MachineWorker {
   async #hold(
     state: State,
     reason: string,
-    report?: "invalid_source" | "validation" | "outcome_unknown",
+    report?: "invalid_source" | "validation" | "outcome_unknown" | "quota",
     recoveredJobId?: string,
     pause = false,
   ) {
@@ -165,47 +201,100 @@ export class MachineWorker {
       receipt_id: receipt.receipt_id,
     });
   }
-  async #feedback(job: string) {
-    const reply = await this.#request({ action: "feedback_outbox", job_id: job });
+  async #feedback(job?: string, replay = false) {
+    const cursor =
+      this.options.store.latestBridgeRecord("cloud_feedback_replay", this.options.owner)
+        ?.after_event_id ?? null;
+    const reply = await this.#request(
+      replay
+        ? { action: "feedback_replay", after_event_id: cursor }
+        : job
+          ? { action: "feedback_outbox", job_id: job }
+          : { action: "feedback_pending" },
+    );
     if (!Array.isArray(reply.events) || reply.events.length > 20)
       throw new Error("feedback_invalid");
+    let failed = false;
+    let last = cursor;
     for (const event of reply.events) {
-      if (this.#stopping) break;
-      if (
-        !event ||
-        event.job_id !== job ||
-        event.user_id !== this.options.owner ||
-        !UUID.test(event.event_id) ||
-        !Number.isSafeInteger(event.revision) ||
-        event.revision < 1 ||
-        !["useful", "not_useful", "needs_correction"].includes(event.value)
-      )
-        throw new Error("feedback_invalid");
-      const decision = {
-        event_id: event.event_id,
-        job_id: job,
-        user_id: event.user_id,
-        revision: event.revision,
-        value: event.value,
-      };
-      this.journal.put("feedback", event.event_id, decision);
-      const prior = this.journal.get("feedback_receipt", event.event_id);
-      const local =
-        prior ??
-        this.journal.put("feedback_receipt", event.event_id, {
+      if (this.#stopping) {
+        failed = true;
+        break;
+      }
+      try {
+        if (
+          !event ||
+          !UUID.test(event.job_id) ||
+          (job !== undefined && event.job_id !== job) ||
+          event.user_id !== this.options.owner ||
+          !UUID.test(event.event_id) ||
+          !Number.isSafeInteger(event.revision) ||
+          event.revision < 1 ||
+          !["useful", "not_useful", "needs_correction"].includes(event.value)
+        )
+          throw new Error("feedback_invalid");
+        const decision = {
           event_id: event.event_id,
-          receipt_id: feedbackReceipt(decision),
-          job_id: job,
+          job_id: event.job_id,
+          user_id: event.user_id,
+          revision: event.revision,
+          value: event.value,
+        };
+        if (
+          replay &&
+          (!UUID.test(event.receipt_id) || (last !== null && event.event_id <= String(last)))
+        )
+          throw new Error("feedback_invalid");
+        this.journal.put("feedback", event.event_id, decision);
+        if (replay) {
+          this.journal.put("feedback_receipt", event.event_id, {
+            event_id: event.event_id,
+            receipt_id: event.receipt_id,
+            job_id: event.job_id,
+          });
+          last = event.event_id;
+          continue;
+        }
+        const prior = this.journal.get("feedback_receipt", event.event_id);
+        const local =
+          prior ??
+          this.journal.put("feedback_receipt", event.event_id, {
+            event_id: event.event_id,
+            receipt_id: feedbackReceipt(decision),
+            job_id: event.job_id,
+          });
+        const receipt = await this.#request({
+          action: "feedback_ack",
+          job_id: event.job_id,
+          event_id: event.event_id,
+          receipt_id: local.receipt_id,
         });
-      const receipt = await this.#request({
-        action: "feedback_ack",
-        job_id: job,
-        event_id: event.event_id,
-        receipt_id: local.receipt_id,
-      });
-      if (receipt.event_id !== event.event_id || receipt.receipt_id !== local.receipt_id)
-        throw new Error("receipt_invalid");
+        if (receipt.event_id !== event.event_id || receipt.receipt_id !== local.receipt_id)
+          throw new Error("receipt_invalid");
+      } catch {
+        if (
+          replay &&
+          event &&
+          UUID.test(event.event_id) &&
+          (last === null || event.event_id > String(last))
+        ) {
+          this.journal.put("feedback_replay_error", event.event_id, {
+            event_id: event.event_id,
+            reason: "requires_review",
+          });
+          last = event.event_id;
+        } else if (replay) failed = true;
+        // Keep the failed event pending while delivering the rest of this page.
+        console.error(
+          JSON.stringify({ component: "pa-machine-feedback", state: "event_delivery_pending" }),
+        );
+      }
     }
+    const nextCursor = reply.events.length ? last : null;
+    if (replay && !failed && nextCursor !== cursor)
+      this.options.store.appendBridgeRecord("cloud_feedback_replay", this.options.owner, {
+        after_event_id: nextCursor,
+      });
   }
   async tick(): Promise<"paused" | "empty" | "published" | "held" | "limit"> {
     if (this.#busy) throw new Error("worker_instance_active");
@@ -216,9 +305,11 @@ export class MachineWorker {
       const states = this.journal.states();
       const published = states.filter((s) => s.phase === "published" && s.job_id);
       const feedbackJob = published[this.#feedbackOffset++ % Math.max(1, published.length)]?.job_id;
-      if (feedbackJob) {
+      if (this.options.pendingFeedback || feedbackJob) {
         try {
-          await this.#feedback(feedbackJob);
+          await this.#feedback(
+            this.options.pendingFeedback ? undefined : (feedbackJob ?? undefined),
+          );
         } catch {
           console.error(
             JSON.stringify({ component: "pa-machine-feedback", state: "delivery_pending" }),
@@ -226,12 +317,38 @@ export class MachineWorker {
         }
       }
       if (this.#stopping || this.options.store.isPaused()) return "paused";
+      if (this.options.pendingFeedback && this.#replayTick++ % 5 === 0) {
+        try {
+          await this.#feedback(undefined, true);
+        } catch {
+          console.error(
+            JSON.stringify({ component: "pa-machine-feedback", state: "replay_pending" }),
+          );
+        }
+      }
       let state = states.find((s) => active.has(s.phase));
+      // Never allocate a new remote job while stopped; durable publication recovery may finish;
+      // claimed-but-not-started work must await explicit resumption. An unbound claim stays frozen.
+      if (
+        this.claimsStopped() &&
+        (!state ||
+          state.phase === "claiming" ||
+          (state.phase === "claimed" && !this.journal.get("publication", state.job_id ?? "")))
+      )
+        return "paused";
       if (
         !state &&
         states.filter((s) => s.phase !== "claiming").length >= (this.options.maxJobs ?? 1)
       )
         return "limit";
+      if (
+        (!state || state.phase === "claiming") &&
+        this.options.budgetCanStart &&
+        !this.options.budgetCanStart()
+      ) {
+        this.setClaimsStopped(true);
+        return "paused";
+      }
       if (!state)
         state = this.journal.transition(null, {
           id: randomUUID(),
@@ -358,6 +475,21 @@ export class MachineWorker {
       this.journal.transition(state, { ...state, phase: "published" });
       return "published";
     } catch (error) {
+      if (error instanceof Error && error.message.startsWith("budget_")) {
+        this.setClaimsStopped(true);
+        const state = this.journal
+          .states()
+          .find((s) => s.id === processingStateId && active.has(s.phase));
+        if (state)
+          return await this.#hold(
+            state,
+            "budget_held",
+            error.message === "budget_ledger_unavailable" ||
+              error.message === "budget_dispatch_replay"
+              ? "outcome_unknown"
+              : "quota",
+          );
+      }
       if (
         error instanceof Error &&
         !(error instanceof PaTransportError) &&

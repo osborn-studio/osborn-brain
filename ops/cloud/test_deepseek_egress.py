@@ -24,6 +24,15 @@ def request(**updates):
 
 
 class EgressTests(unittest.TestCase):
+    def test_feedback_capabilities_are_bounded_and_exact(self):
+        self.assertEqual(egress.validate_pa_request({'action': 'feedback_pending'}), {'action': 'feedback_pending'})
+        self.assertEqual(egress.validate_pa_request({'action': 'feedback_replay', 'after_event_id': None})['after_event_id'], None)
+        for value in [12, 'invalid', {}, True]:
+            with self.assertRaises(ValueError):
+                egress.validate_pa_request({'action': 'feedback_replay', 'after_event_id': value})
+        with self.assertRaises(ValueError):
+            egress.validate_pa_request({'action': 'feedback_pending', 'owner': 'caller'})
+
     def test_valid_fixed_request(self):
         for model in egress.MODELS:
             self.assertEqual(egress.validate_request(request(model=model))['model'], model)

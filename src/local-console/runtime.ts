@@ -18,6 +18,7 @@ import Ajv from "ajv";
 import runtimeSchema from "../../config/local-runtime.schema.json" with { type: "json" };
 import semanticSchema from "../../config/local-semantic-score.schema.json" with { type: "json" };
 import { hashBytes } from "../capture/local-source.ts";
+import { MachineBudget, type MachineBudgetConfig } from "../cloud-machine/budget.ts";
 import { machineProcessor } from "../cloud-machine/processor.ts";
 import { startMachineRunner } from "../cloud-machine/runner.ts";
 import { checkPaEgress } from "../cloud-machine/transport.ts";
@@ -70,7 +71,13 @@ export interface RuntimeConfig {
   independent_backup_root?: string;
   ima_inbox?: ImaInboxConfig;
   shadow_review?: { max_calls: number };
-  cloud_machine?: { owner: string; producer_commit: string; max_jobs: number };
+  cloud_machine?: {
+    owner: string;
+    producer_commit: string;
+    max_jobs: number;
+    pending_feedback?: boolean;
+    budget?: MachineBudgetConfig;
+  };
   provider?: {
     kind: "deepseek-api";
     model: "deepseek-flash" | "deepseek-v4-pro";
@@ -187,6 +194,8 @@ export async function readRuntimeConfig(file: string): Promise<RuntimeConfig> {
       config.ima_inbox ||
       config.source_roots.length !== 1)
   )
+    throw new Error("invalid_config");
+  if (config.cloud_machine?.budget && config.cloud_machine.budget.model !== config.provider?.model)
     throw new Error("invalid_config");
   // The cloud/unix-egress sandbox has no TypeSafe route; never bypass it with direct fetch.
   if (
@@ -460,9 +469,21 @@ function components(
         const intakeRoot = config.source_roots[0];
         if (!intakeRoot || !config.provider) throw new Error("invalid_config");
         privateDirectory(intakeRoot);
-        return new MachineWorker({
+        const budget = config.cloud_machine.budget
+          ? new MachineBudget(store, config.cloud_machine.budget)
+          : undefined;
+        const machineWorker = new MachineWorker({
           owner: config.cloud_machine.owner,
           maxJobs: config.cloud_machine.max_jobs,
+          pendingFeedback: config.cloud_machine.pending_feedback ?? false,
+          ...(budget
+            ? {
+                budgetStatus: () => budget.status(),
+                budgetCanStart: () => budget.canStart(),
+                budgetReconcile: (expected: number, accounted: number, evidence: string) =>
+                  budget.reconcile(expected, accounted, evidence),
+              }
+            : {}),
           model: config.provider.model,
           store,
           process: machineProcessor({
@@ -472,10 +493,15 @@ function components(
             artifacts,
             reader,
             intakeRoot,
+            ...(budget ? { budget } : {}),
             producerCommit: config.cloud_machine.producer_commit,
             model: config.provider.model,
           }),
         });
+        // A restart may be an old-backup restore. Budgeted runtime never resumes
+        // paid work automatically; operator reconciliation precedes resumption.
+        if (budget) machineWorker.requireBudgetReconciliation();
+        return machineWorker;
       })()
     : undefined;
   const backup = new FixedBackupControl({

@@ -1,3 +1,5 @@
+> 2026-09-25：最新扩量状态见[千篇候选池与放行条件](../../deployment/SCALE-READINESS.md)。下方旧时点的“待开发／未部署”保留为历史记录，不能覆盖该入口。
+
 # Brain reading policy W0/W1 — PA handoff
 
 Source delivery only. No PA database/UI, model, cloud worker, or production flag is changed by this package. Brain owns policy; PA will own the single profile/presentation store and execute the pinned package.

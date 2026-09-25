@@ -1,3 +1,5 @@
+> 2026-09-25：最新扩量状态见[千篇候选池与放行条件](deployment/SCALE-READINESS.md)。下方旧时点的“待开发／未部署”保留为历史记录，不能覆盖该入口。
+
 # 文档总导航 / Documentation map
 
 [中文首页](../README.md) · [English overview](../README.en.md)

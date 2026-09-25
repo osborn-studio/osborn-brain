@@ -81,7 +81,9 @@ function fixture() {
     }
     if (input.action === "report")
       return { ok: true, job_id: job, state: "failed", error_code: input.error_code };
-    if (input.action === "feedback_outbox") return { ok: true, events };
+    if (["feedback_outbox", "feedback_pending"].includes(String(input.action)))
+      return { ok: true, events };
+    if (input.action === "feedback_replay") return { ok: true, events: [] };
     if (input.action === "feedback_ack") {
       if (lostAck) {
         lostAck = false;
@@ -373,4 +375,185 @@ test("journal participates in the same SQLite recovery image, preserving dispatc
   expect(journal.get("publication", job)).toEqual(before);
   expect(journal.states()[0]?.phase).toBe("running");
   expect(() => journal.put("publication", job, { changed: true })).toThrow("journal_conflict");
+});
+
+test("pending feedback works without local article journal and survives lost ACK across restart", async () => {
+  const f = fixture();
+  f.feedback();
+  f.loseAck();
+  const worker = new MachineWorker({ ...f.options, pendingFeedback: true });
+  worker.setClaimsStopped(true);
+  expect(await worker.tick()).toBe("paused");
+  expect(f.calls.map((c) => c.action)).toEqual([
+    "feedback_pending",
+    "feedback_ack",
+    "feedback_replay",
+  ]);
+  const restarted = new MachineWorker({ ...f.options, pendingFeedback: true });
+  expect(restarted.claimsStopped()).toBe(true);
+  await restarted.tick();
+  const acks = f.calls.filter((c) => c.action === "feedback_ack");
+  expect(acks[0]).toEqual(acks[1]);
+  expect(f.processes()).toBe(0);
+});
+test("admission stop during execution finishes publication and retains feedback", async () => {
+  const f = fixture();
+  const worker = new MachineWorker({
+    ...f.options,
+    process: async (s, c) => {
+      worker.setClaimsStopped(true);
+      await f.options.process(s, c);
+    },
+  });
+  expect(await worker.tick()).toBe("published");
+  f.feedback();
+  expect(await worker.tick()).toBe("paused");
+  expect(f.calls.some((c) => c.action === "feedback_ack")).toBe(true);
+  expect(f.processes()).toBe(1);
+});
+test("pending feedback rejects foreign owners before persisting or acknowledging", async () => {
+  const f = fixture();
+  const worker = new MachineWorker({
+    ...f.options,
+    pendingFeedback: true,
+    request: async (input) => {
+      if (input.action === "feedback_pending")
+        return {
+          ok: true,
+          events: [{ event_id: owner, job_id: job, user_id: job, revision: 1, value: "useful" }],
+        };
+      return f.options.request(input);
+    },
+  });
+  worker.setClaimsStopped(true);
+  await worker.tick();
+  expect(worker.journal.get("feedback", owner)).toBeNull();
+  expect(f.calls.filter((c) => c.action !== "feedback_replay")).toHaveLength(0);
+});
+
+test("budget refusal holds the current job and durably stops claims without pausing feedback", async () => {
+  const f = fixture();
+  const worker = new MachineWorker({
+    ...f.options,
+    process: async () => {
+      throw new Error("budget_exhausted");
+    },
+  });
+  expect(await worker.tick()).toBe("held");
+  expect(worker.claimsStopped()).toBe(true);
+  expect(f.store.isPaused()).toBe(false);
+  expect(f.calls.find((c) => c.action === "report")?.error_code).toBe("quota");
+  expect(await new MachineWorker(f.options).tick()).toBe("paused");
+});
+
+test("admission stop still recovers a durable publication after restart without another model call", async () => {
+  const f = fixture();
+  f.losePublish();
+  await expect(f.worker.tick()).rejects.toThrow();
+  f.worker.setClaimsStopped(true);
+  expect(await new MachineWorker(f.options).tick()).toBe("published");
+  expect(f.processes()).toBe(1);
+});
+test("a failed feedback ACK does not block another event in the same page", async () => {
+  const f = fixture();
+  const second = "33333333-3333-4333-8333-333333333333";
+  const worker = new MachineWorker({
+    ...f.options,
+    pendingFeedback: true,
+    request: async (input) => {
+      if (input.action === "feedback_pending")
+        return {
+          ok: true,
+          events: [owner, second].map((event_id) => ({
+            event_id,
+            job_id: job,
+            user_id: owner,
+            revision: event_id === owner ? 1 : 2,
+            value: "useful",
+          })),
+        };
+      if (input.action === "feedback_ack" && input.event_id === owner) throw new Error("offline");
+      return f.options.request(input);
+    },
+  });
+  worker.setClaimsStopped(true);
+  await worker.tick();
+  expect(f.calls.some((c) => c.action === "feedback_ack" && c.event_id === second)).toBe(true);
+});
+test("replay restores already acknowledged feedback into an empty recovered journal", async () => {
+  const f = fixture();
+  const worker = new MachineWorker({
+    ...f.options,
+    pendingFeedback: true,
+    request: async (input) => {
+      if (input.action === "feedback_replay")
+        return {
+          ok: true,
+          events: [
+            {
+              event_id: owner,
+              job_id: job,
+              user_id: owner,
+              revision: 1,
+              value: "useful",
+              receipt_id: job,
+            },
+          ],
+        };
+      return f.options.request(input);
+    },
+  });
+  worker.setClaimsStopped(true);
+  await worker.tick();
+  expect(worker.journal.get("feedback", owner)?.value).toBe("useful");
+  expect(worker.journal.get("feedback_receipt", owner)?.receipt_id).toBe(job);
+  expect(f.calls.some((c) => c.action === "feedback_ack")).toBe(false);
+});
+
+test("startup reconciliation cannot be cleared by ordinary resume or a stale startup token", () => {
+  const f = fixture();
+  let calls = 0;
+  const w = new MachineWorker({
+    ...f.options,
+    budgetReconcile: () => {
+      calls++;
+    },
+  });
+  w.requireBudgetReconciliation();
+  expect(() => w.setClaimsStopped(false)).toThrow("budget_reconciliation_required");
+  expect(() => w.reconcileBudget("old", 0, 0, "proof")).toThrow("budget_reconciliation_conflict");
+  w.reconcileBudget(w.status().budget_reconciliation!, 0, 0, "proof");
+  expect(calls).toBe(1);
+  expect(w.claimsStopped()).toBe(true);
+  w.setClaimsStopped(false);
+  expect(w.claimsStopped()).toBe(false);
+});
+test("replay quarantines a bad receipt and advances past it without saving its decision", async () => {
+  const f = fixture();
+  const worker = new MachineWorker({
+    ...f.options,
+    pendingFeedback: true,
+    request: async (input) => {
+      if (input.action === "feedback_replay")
+        return {
+          ok: true,
+          events: [
+            {
+              event_id: owner,
+              job_id: job,
+              user_id: owner,
+              revision: 1,
+              value: "useful",
+              receipt_id: "bad",
+            },
+          ],
+        };
+      return f.options.request(input);
+    },
+  });
+  worker.setClaimsStopped(true);
+  await worker.tick();
+  expect(worker.journal.get("feedback", owner)).toBeNull();
+  expect(worker.journal.get("feedback_replay_error", owner)?.reason).toBe("requires_review");
+  expect(f.store.latestBridgeRecord("cloud_feedback_replay", owner)?.after_event_id).toBe(owner);
 });

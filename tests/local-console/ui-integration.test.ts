@@ -984,3 +984,24 @@ test("all backup errors have Chinese explanations and malicious backup IDs/error
   expect(text).toContain("internal_error");
   expect(f.get("backup-internal-status").querySelectorAll("img")).toHaveLength(0);
 });
+
+test("cloud pause uses durable admission without emergency interruption", async () => {
+  const f = harness(async (url) =>
+    apiJson(
+      url === "/api/control/status"
+        ? {
+            paused: false,
+            active: false,
+            background_error: null,
+            machine: { active: true, claims_stopped: false },
+          }
+        : [],
+    ),
+  );
+  await settle();
+  f.get("pause").emit("click");
+  await settle();
+  const post = f.calls.find((c) => c.init?.method === "POST");
+  expect(post?.url).toBe("/api/control/machine-admission");
+  expect(post?.init?.body).toBe('{"stopped":true}');
+});

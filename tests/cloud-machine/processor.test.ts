@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { hashBytes } from "../../src/capture/local-source.ts";
+import { MachineBudget } from "../../src/cloud-machine/budget.ts";
 import { machineProcessor } from "../../src/cloud-machine/processor.ts";
 import type { PaSource } from "../../src/cloud-machine/projection.ts";
 import { MachineJournal } from "../../src/cloud-machine/worker.ts";
@@ -333,4 +334,29 @@ test("successive distinct cloud articles publish without reopening a previous so
       .every((j) => j.state === "succeeded"),
   ).toBe(true);
   expect(() => f.options.reader.read(`art_${"f".repeat(64)}`)).toThrow("artifact_unavailable");
+});
+
+test("real pipeline budget refusal reaches the worker boundary with zero provider dispatches", async () => {
+  const f = setup();
+  const budget = new MachineBudget(f.store, {
+    id: "synthetic",
+    model: "deepseek-flash",
+    limit_micro_cny: 1,
+    input_micro_cny_per_million: 1000000,
+    output_micro_cny_per_million: 1000000,
+    input_token_ceiling: 1000,
+    tariff_version: "synthetic",
+    tariff_source: "https://synthetic.test",
+  });
+  await expect(
+    machineProcessor({ ...f.options, budget })(f.source, {
+      assertLive() {},
+      async checkGrant() {},
+      async publish() {
+        throw new Error("unexpected");
+      },
+    }),
+  ).rejects.toThrow("budget_exhausted");
+  expect(f.dispatches()).toBe(0);
+  expect(budget.status().committed_micro_cny).toBe(0);
 });
