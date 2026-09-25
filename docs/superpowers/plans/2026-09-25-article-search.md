@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Read-only keyword search over Brain's locally processed articles, exposed as `GET /api/articles/search` on the local console and as a CLI, returning the same JSON.
+**Goal:** Read-only keyword search over Brain's locally processed articles, exposed as `POST /api/articles/search` on the local console and as a CLI, returning the same JSON.
 
 **Architecture:** A pure matching module (`article-search.ts`) works on plain rows; a corpus collector builds those rows from public `LocalConsoleStore` methods (versions, semantic result, source-access gate, snapshot bytes) and never touches private store internals; the console control, the API route and the CLI are thin adapters over the same two functions. No schema change, no index, no network.
 
@@ -711,7 +711,7 @@ git commit -m "feat: add article search CLI sharing the console query path"
 ```markdown
 ## 旧文检索（只读）
 
-`GET /api/articles/search?q=&from=&to=&limit=` 与 `bun run scripts/search-articles.ts --runtime-root <dir> --q "<关键词>"` 返回同一 JSON：按关键词 AND 子串匹配已成功 semantic_score 且来源访问授权有效的版本的标题与正文，片段不超过 200 字，不返回全文，不联网，不调模型。设计见 [规格](../superpowers/specs/2026-09-25-article-search-design.md)。
+`POST /api/articles/search?q=&from=&to=&limit=` 与 `bun run scripts/search-articles.ts --runtime-root <dir> --q "<关键词>"` 返回同一 JSON：按关键词 AND 子串匹配已成功 semantic_score 且来源访问授权有效的版本的标题与正文，片段不超过 200 字，不返回全文，不联网，不调模型。设计见 [规格](../superpowers/specs/2026-09-25-article-search-design.md)。
 ```
 
 - [ ] **Step 2: Mutation checks** (each must make at least one test fail; restore the file after each)

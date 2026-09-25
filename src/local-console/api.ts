@@ -1,3 +1,4 @@
+import { ArticleSearchError } from "./article-search.ts";
 import { BackupError } from "./backup.ts";
 import {
   BACKUP_ERROR_CODES,
@@ -153,6 +154,7 @@ const routes = [
   ["GET", /^\/api\/wiki-revisions$/],
   ["GET", new RegExp(`^/api/wiki-revisions/(wiki_${uuid})$`)],
   ["POST", /^\/api\/batches$/],
+  ["POST", /^\/api\/articles\/search$/],
   ["POST", new RegExp(`^/api/jobs/(${jobId})/retry$`)],
   ["POST", /^\/api\/control\/(pause|resume)$/],
   ["POST", /^\/api\/control\/machine-abandon$/],
@@ -224,6 +226,23 @@ export async function handleControlApi(
       return apiJson(control.revision(id));
     }
     const body = await readBody(request);
+    // The console rejects query strings, so this read-only search takes a JSON body.
+    if (url.pathname === "/api/articles/search") {
+      exactKeys(body, [], ["q", "from", "to", "limit"]);
+      const params: Record<string, string | undefined> = {};
+      for (const key of ["q", "from", "to", "limit"] as const) {
+        const value = body[key];
+        if (value !== undefined && typeof value !== "string")
+          throw new ApiError(400, "invalid_query");
+        params[key] = value;
+      }
+      try {
+        return apiJson(control.searchArticles(params));
+      } catch (error) {
+        if (error instanceof ArticleSearchError) throw new ApiError(400, error.code);
+        throw error;
+      }
+    }
     if (url.pathname === "/api/reading-plans")
       return apiJson(
         control.createReadingPlan(body as Parameters<ConsoleControl["createReadingPlan"]>[0]),

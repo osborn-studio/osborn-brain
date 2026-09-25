@@ -75,7 +75,7 @@
 | `src/local-console/article-search.ts` | 纯函数：`parseArticleQuery(params)` 校验与归一；`searchArticles(rows, query)` 匹配、片段、排序、截断。不碰数据库。 | `query-planner` 的分词规则（抽出共享的 `tokenizeKeywords`） |
 | `LocalConsoleStore.listSearchableArticles()` | 只读遍历 `versions()`，套用语料三条件，读快照并解析，产出 `{canonical_id, version_id, title, text, locators, acquired_at, processed}` 数组与 `omitted` 计数。 | `readingSemantic`、`sourceAccessAllowed`、`snapshot`、`sourceEvidence`、attempts |
 | `ConsoleControl.searchArticles(params)` | 组合上面两者。 | store |
-| `GET /api/articles/search` | 加入 `routes` 表；沿用现有会话门控；非 POST 所以不需要 CSRF/Origin；参数错误映射为 400 与稳定 `error.code`。 | api.ts |
+| `POST /api/articles/search` | 加入 `routes` 表；沿用现有会话门控；与其他 POST 一样经过 Origin/CSRF 校验，但不改任何状态；参数错误映射为 400 与稳定 `error.code`。 | api.ts |
 | `scripts/search-articles.ts` | `bun run scripts/search-articles.ts --runtime-root <dir> --q "<q>" [--from D] [--to D] [--limit N]`，用与 runtime 相同的 `runtime_root` 打开只读 store，打印同一 JSON。 | runtime 配置解析、`LocalConsoleStore` |
 
 `listSearchableArticles` 每次查询都重新读快照。当前语料几百篇，单次查询在秒级以内；这是刻意的简单实现，规模增长后再考虑 FTS5（方案 B）。
@@ -91,7 +91,7 @@
 
 - `tests/local-console/article-search.test.ts`：纯函数。中文与英文词项、AND 语义、大小写与 NFKC、日期闭区间、limit 边界、排序确定性、片段 ≤200 且只在正文命中时给出、返回键集合精确、16 词项上限。
 - `tests/local-console/store.test.ts` 增量：合成 store 中登记 3 个版本（一个无 semantic_score、一个 PA 来源且授权过期、一个可检索），断言语料筛选与 `omitted` 计数；受限来源不出现标题。
-- `tests/local-console/api.test.ts` 增量：未授权 401；`GET /api/articles/search?q=` 400；正常返回 200 且 `Cache-Control: no-store`；POST 405。
+- `tests/local-console/api.test.ts` 增量：未授权 401；空 `q` 400；正常返回 200 且 `Cache-Control: no-store`；GET 405。
 - `scripts` 测试：用临时 runtime_root 跑 CLI，比较 JSON 与 HTTP 返回一致；参数错误退出码 2。
 - 突变检查：去掉授权过滤、去掉片段截断、去掉 AND 之一，均应有测试失败。
 

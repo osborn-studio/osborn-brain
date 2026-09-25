@@ -1,4 +1,5 @@
 import { hashBytes } from "../capture/local-source.ts";
+import { collectSearchableArticles, parseArticleQuery, searchArticles } from "./article-search.ts";
 import type { FixedBackupControl } from "./backup-control.ts";
 import type { ImaInbox } from "./ima-inbox.ts";
 import type { InboxView } from "./inbox-types.ts";
@@ -160,6 +161,11 @@ export class ConsoleControl {
   }
   jobs(limit = 50, offset = 0) {
     return this.#options.store.listJobs(limit, offset);
+  }
+  searchArticles(params: Record<string, string | undefined>) {
+    const query = parseArticleQuery(params);
+    const { rows, omitted } = collectSearchableArticles(this.#options.store);
+    return searchArticles(rows, omitted, query);
   }
   job(id: string) {
     return this.#options.store.readJob(id);
