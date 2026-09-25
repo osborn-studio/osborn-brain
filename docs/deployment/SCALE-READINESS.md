@@ -23,6 +23,7 @@
    单条失败保留并继续同批其他事件；连续20条坏pending事件仍需运维核查，不自动丢弃。
    replay事件损坏会写入feedback_replay_error并继续后续页；不能将隔离事件宣称恢复成功。
    每5次tick另分页重放已经ACK的历史反馈，恢复旧备份后可重建本地缺失记录；一轮结束重置游标。
+   `tests/cloud-machine/feedback-contract.test.ts` 用镜像PA SQL语义（未ACK即pending、每页20条、ACK唯一回执且不同回执冲突、replay按事件ID游标分页）的本地假PA验证：45条分页排空且只ACK一次、ACK回复丢失前后收敛到同一回执、恢复旧备份后replay重建全部记录且不再ACK并在一轮后重置游标、陈旧本地回执冲突时隔离单条并继续本页。这是本地契约测试，不是生产联调证据。
    每个owner只部署一个消费方，多副本不是本次支持的拓扑。
 3. 控制台停止按钮在云端改用 `POST /api/control/machine-admission`，正文 `{stopped:true}`。
    停止后当前tick完成，后续tick继续同步反馈但不加工。状态持久化，重启仍停止。
