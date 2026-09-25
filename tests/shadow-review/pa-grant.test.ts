@@ -194,3 +194,17 @@ test("PostgreSQL microsecond timestamps and parent-expiry equality are accepted"
   });
   expect(typeof (await prepare(reviewInput))).toBe("function");
 });
+
+test("PA fence carries the absolute grant expiry instead of resetting a relay window", async () => {
+  const g = grant();
+  g.expires_at = new Date(Date.now() + 1000).toISOString();
+  const prepare = preparePaJevGrant({
+    source,
+    owner,
+    grantId: id,
+    assertLive: () => {},
+    request: async () => ({ ok: true, grant: g }),
+  });
+  const fence = await prepare(reviewInput);
+  expect(fence.notAfterMs).toBe(Date.parse(g.expires_at));
+});

@@ -33,3 +33,22 @@
 5. Linux 主机上验证父 slice、socket 激活、期限、停止、回滚及其他服务基线。通过后再提高批量上限。
 
 本次仅提交源码；不通过移除原有配置拒绝来冒充完整云端闭环。
+
+## 2026-09-24 派发期限与预算接线（源码，未启用）
+
+PA 授权 fence 携带绝对 `notAfterMs`，取授权到期、checked_at 新鲜期和本机单调计时
+剩余窗口的最小值。新的 relay transport 要求此期限；不能在客户端重新给过期授权续五秒。
+固定 Unix 客户端逐次检查 socket 身份，剥离调用方凭证和 headers，再把原期限交给代理。
+代理读取/校验后检查期限，TLS 建连前后、发送 HTTP 正文前检查 wall clock 和 monotonic 期限；
+到期或 DNS/TCP/TLS 建连失败直接返回 rejected。开始发送之后仍存在不可消除的调度/撤销窗口，不声称跨主机原子撤销。
+
+只有固定 relay transport 的阶段元数据参与预算判断；普通 HTTPS fetch 的同名 header 不构成证明。
+- 客户端明确发送前校验失败、或 rejected 且 HTTP 非成功：删除本次 pending 标记，队列转 blocked，释放本次预留；不自动重试。
+- unknown、断线、缺失/异常阶段，或 rejected 与成功状态矛盾：保留 pending 和 running 预留，
+  队列要求人工核对且不派发下一项；不伪造“供应商已失败”的回执。
+- dispatched：验证成功或明确 HTTP 错误都保留预留；成功状态但响应无效、读取失败等仍视为结果未知。
+  同一有效回执只本地重放，不产生新调用。
+
+该批次提供队列 transport 接口、客户端安装闭包和合成拒绝/过期/重启验收。现用 runtime 的
+cloud_machine/unix-egress 与 shadow_review 组合仍被拒绝；尚未完成 PA 成果/陈述授权、
+外部恢复账本、云端配置和父 slice 合计资源验收，因此不启用云端 Jev。DeepSeek 主队列不依赖本功能。

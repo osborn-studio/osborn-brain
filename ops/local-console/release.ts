@@ -63,6 +63,7 @@ export const PRODUCT_FILES = [
   "src/capture/local-source.ts",
   "src/shadow-review/jev.ts",
   "src/shadow-review/queue.ts",
+  "src/shadow-review/egress.ts",
   "src/shadow-review/pa-grant.ts",
   "src/shadow-review/pa-queue-binding.ts",
   ...["transport", "projection", "worker", "processor", "runner"].map(
@@ -156,6 +157,8 @@ function validateInventory(root: string, id: string, installedDependency: boolea
     PRODUCT_FILES.filter((f) => f.startsWith("src/cloud-machine/")).every(
       (f) => !Object.hasOwn(m.files, f),
     );
+  const precedingJevEgress =
+    installedDependency && !Object.hasOwn(m.files, "src/shadow-review/egress.ts");
   const paShadowFiles = ["src/shadow-review/pa-grant.ts", "src/shadow-review/pa-queue-binding.ts"];
   const precedingPaShadow =
     installedDependency && paShadowFiles.every((f) => !Object.hasOwn(m.files, f));
@@ -175,6 +178,7 @@ function validateInventory(root: string, id: string, installedDependency: boolea
     ...PRODUCT_FILES.filter(
       (file) =>
         (!precedingShadow || !shadowFiles.includes(file)) &&
+        (!precedingJevEgress || file !== "src/shadow-review/egress.ts") &&
         (!precedingPaShadow || !paShadowFiles.includes(file)) &&
         (!precedingClosure || !inboxFiles.includes(file)) &&
         (!precedingQuotes || file !== "src/local-console/quote-references.ts") &&

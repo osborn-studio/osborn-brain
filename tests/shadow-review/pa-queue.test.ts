@@ -409,3 +409,34 @@ test("corrupt binding hash cannot become a receipt path", async () => {
   expect(f.q.view().reservations).toBe(0);
   expect(readdirSync(path.join(f.opts.root, "receipts"))).toEqual([]);
 });
+
+for (const stage of ["rejected", "unknown", "dispatched"] as const) {
+  test(`PA relay ${stage} keeps durable budget semantics after reopen`, async () => {
+    const f = await setup();
+    const { fetch: _fetch, ...base } = f.opts;
+    let calls = 0;
+    const opts = {
+      ...base,
+      transport: {
+        dispatch: async (_url: string, _init: RequestInit, notAfter: number) => {
+          calls++;
+          expect(notAfter).toBeGreaterThan(Date.now());
+          expect(notAfter).toBeLessThanOrEqual(Date.now() + 5000);
+          return { response: new Response(null, { status: 502 }), stage };
+        },
+      },
+    };
+    const q = f.open(opts);
+    f.enqueue(q);
+    await q.runNext();
+    await f.open(opts).runNext();
+    expect(calls).toBe(1);
+    expect(q.view().reservations).toBe(stage === "rejected" ? 0 : 1);
+    expect(q.view().counts).toEqual([
+      {
+        state: stage === "rejected" ? "blocked" : stage === "unknown" ? "running" : "failed",
+        count: 1,
+      },
+    ]);
+  });
+}

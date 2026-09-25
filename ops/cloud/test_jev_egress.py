@@ -91,4 +91,63 @@ class JevTests(unittest.TestCase):
             egress.Handler.reply(obj, 400, b'{}', stage)
             self.assertIn(('X-Osborn-Egress-Stage',stage),obj.headers_out)
 
+class DispatchDeadlineTests(unittest.TestCase):
+    def setUp(self): egress.configure_purpose('jev-shadow')
+    def tearDown(self): egress.configure_purpose('deepseek')
+    def test_expiry_after_tls_sends_no_http_request(self):
+        from unittest.mock import MagicMock
+        conn=MagicMock(); clock={'wall':100.0,'mono':10.0}
+        conn.connect.side_effect=lambda:clock.update(wall=102.0,mono=12.0)
+        with patch.object(egress.http.client,'HTTPSConnection',return_value=conn), patch.object(egress.time,'time',side_effect=lambda:clock['wall']), patch.object(egress.time,'monotonic',side_effect=lambda:clock['mono']):
+            with self.assertRaises(egress.BeforeDispatchRejected):
+                egress.upstream(b'{}','synthetic-key',101000)
+        conn.connect.assert_called_once()
+        self.assertLessEqual(conn.timeout,1.0)
+        self.assertGreater(conn.timeout,0)
+        conn.request.assert_not_called()
+        self.assertFalse(conn.auto_open)
+        conn.close.assert_called_once()
+    def test_wall_clock_rollback_does_not_extend_deadline(self):
+        from unittest.mock import MagicMock
+        conn=MagicMock(); clock={'wall':100.0,'mono':10.0}
+        conn.connect.side_effect=lambda:clock.update(wall=99.0,mono=12.0)
+        with patch.object(egress.http.client,'HTTPSConnection',return_value=conn), patch.object(egress.time,'time',side_effect=lambda:clock['wall']), patch.object(egress.time,'monotonic',side_effect=lambda:clock['mono']):
+            with self.assertRaises(egress.BeforeDispatchRejected):
+                egress.upstream(b'{}','synthetic-key',101000)
+        conn.request.assert_not_called()
+
+    def test_expired_before_connect_has_no_network(self):
+        from unittest.mock import MagicMock
+        conn=MagicMock()
+        with patch.object(egress.http.client,'HTTPSConnection',return_value=conn), patch.object(egress.time,'time',return_value=100.0):
+            with self.assertRaises(egress.BeforeDispatchRejected):
+                egress.upstream(b'{}','synthetic-key',99000)
+        conn.connect.assert_not_called()
+        conn.request.assert_not_called()
+    def test_connect_failure_is_known_not_dispatched(self):
+        from unittest.mock import MagicMock
+        conn=MagicMock(); conn.connect.side_effect=OSError('synthetic TLS failure')
+        with patch.object(egress.http.client,'HTTPSConnection',return_value=conn), patch.object(egress.time,'time',return_value=100.0):
+            with self.assertRaises(egress.BeforeDispatchRejected):
+                egress.upstream(b'{}','synthetic-key',101000)
+        conn.request.assert_not_called()
+        conn.close.assert_called_once()
+
+    def test_handler_only_refunds_proven_pre_send_rejections(self):
+        import io
+        import email.message
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        for error, status, stage in [(egress.BeforeDispatchRejected('pre-send'),400,'rejected'), (OSError('after-send'),502,'unknown')]:
+            handler=egress.Handler.__new__(egress.Handler)
+            raw=json.dumps(payload()).encode()
+            handler.path=egress.ENDPOINT; handler.rfile=io.BytesIO(raw)
+            handler.headers=email.message.Message()
+            for key,value in {'Content-Length':str(len(raw)),'Content-Type':'application/json','X-Osborn-Not-After':str(int(egress.time.time()*1000)+1000)}.items():
+                handler.headers[key]=value
+            handler.server=SimpleNamespace(key='synthetic-key');handler.reply=MagicMock()
+            with patch.object(egress,'upstream',side_effect=error):handler.do_POST()
+            self.assertEqual(handler.reply.call_args.args[0],status)
+            self.assertEqual(handler.reply.call_args.args[2],stage)
+
 if __name__ == '__main__': unittest.main()

@@ -37,7 +37,20 @@ export interface Receipt extends ProviderReceipt {
     disagrees: boolean | null;
   }[];
 }
+export type DispatchFence = (() => void) & { notAfterMs?: number };
+export interface ShadowTransport {
+  dispatch(
+    url: string,
+    init: RequestInit,
+    notAfterMs: number,
+  ): Promise<{
+    response: Response;
+    stage: "rejected" | "dispatched" | "unknown";
+  }>;
+}
 export class ShadowReviewError extends Error {}
+export class ShadowDispatchUnknownError extends ShadowReviewError {}
+export class ShadowTransportNotDispatchedError extends ShadowReviewError {}
 export class ShadowNotDispatchedError extends ShadowReviewError {}
 export function validateInput(value: unknown): asserts value is ReviewInput {
   const v = value as ReviewInput;
@@ -122,14 +135,17 @@ export async function reviewShadow(
     apiKey?: string;
     receiptsDirectory: string;
     fetch?: typeof fetch;
+    transport?: ShadowTransport;
     timeoutMs?: number;
     onDispatch?: () => void;
     /** Prepare a fresh remote grant; returned fence must run synchronously before fetch. */
-    beforeDispatch?: (input: ReviewInput) => Promise<() => void>;
+    beforeDispatch?: (input: ReviewInput) => Promise<DispatchFence>;
   },
 ): Promise<Receipt | { status: "disabled" }> {
   if (!options.enabled) return { status: "disabled" };
   validateInput(input);
+  if (options.transport && (options.fetch || !options.beforeDispatch))
+    throw new ShadowReviewError("Invalid relay configuration");
   const timeoutMs = options.timeoutMs ?? 30_000;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000)
     throw new ShadowReviewError("Invalid timeout");
@@ -220,8 +236,9 @@ export async function reviewShadow(
     const monotonicStart = performance.now();
     let stage: Failure = "network";
     let dispatchAttempted = false;
+    let relayStage: "rejected" | "dispatched" | "unknown" = "unknown";
     try {
-      let remoteFence: (() => void) | undefined;
+      let remoteFence: DispatchFence | undefined;
       if (options.beforeDispatch) {
         let hookTimer: ReturnType<typeof setTimeout> | undefined;
         try {
@@ -241,21 +258,40 @@ export async function reviewShadow(
           throw new Error("dispatch_budget_exhausted");
       }
       remoteFence?.();
+      const notAfter = remoteFence?.notAfterMs;
+      if (
+        options.transport &&
+        (!Number.isSafeInteger(notAfter) ||
+          (notAfter ?? 0) <= Date.now() ||
+          (notAfter ?? Infinity) > Date.now() + 5000)
+      )
+        throw new Error("invalid_dispatch_deadline");
       options.onDispatch?.();
       dispatchAttempted = true;
-      const response = await Promise.race([
-        (options.fetch ?? fetch)(endpoint, {
-          method: "POST",
-          redirect: "error",
-          signal: abort.signal,
-          headers: {
-            Authorization: `Bearer ${options.apiKey}`,
-            "Content-Type": "application/json",
-          },
-          body,
-        }),
-        deadline,
-      ]);
+      const init: RequestInit = {
+        method: "POST",
+        redirect: "error",
+        signal: abort.signal,
+        headers: {
+          Authorization: `Bearer ${options.apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body,
+      };
+      let response: Response;
+      if (options.transport) {
+        const result = await Promise.race([
+          options.transport.dispatch(endpoint, init, notAfter as number),
+          deadline,
+        ]);
+        response = result.response;
+        relayStage = result.stage;
+        if (relayStage !== "dispatched") {
+          void response.body?.cancel().catch(() => {});
+          if (relayStage === "rejected" && !response.ok) dispatchAttempted = false;
+          throw new Error("relay_dispatch_not_confirmed");
+        }
+      } else response = await Promise.race([(options.fetch ?? fetch)(endpoint, init), deadline]);
       provider.httpStatus = response.status;
       stage = "http";
       if (!response.ok) throw new Error("http");
@@ -307,7 +343,9 @@ export async function reviewShadow(
       });
       provider.model = data.model;
       provider.status = "complete";
-    } catch {
+    } catch (error) {
+      if (options.transport && error instanceof ShadowTransportNotDispatchedError)
+        dispatchAttempted = false;
       if (!dispatchAttempted) {
         try {
           await unlink(`${resultPath}.pending`);
@@ -318,6 +356,13 @@ export async function reviewShadow(
         }
         throw new ShadowNotDispatchedError("Shadow dispatch denied before provider call");
       }
+      if (
+        options.transport &&
+        (relayStage !== "dispatched" || stage !== "http" || abort.signal.aborted)
+      )
+        throw new ShadowDispatchUnknownError(
+          "Relay outcome unknown; preserve reservation and do not retry",
+        );
       provider.verdicts = null;
       provider.error = abort.signal.aborted ? "timeout" : stage;
     } finally {
