@@ -105,19 +105,29 @@ export function renderLintReport(input: {
 
 const MARK = /^- \[([ xX])\] (接受|误报) `([0-9a-f]{12})`/gm;
 
-/** Owner review state per suggestion key in one report. */
+/** Owner review state per suggestion version in one report. Each `接受` line opens an entry;
+ * the following `误报` line with the same key closes it, so an archived reviewed version and a
+ * current unreviewed version of the same suggestion are counted separately. */
 export function parseReviewMarks(markdown: string): ReviewMarks {
-  const state = new Map<string, { accept: boolean; reject: boolean }>();
+  const entries: { accept: boolean; reject: boolean }[] = [];
+  const open = new Map<string, { accept: boolean; reject: boolean }>();
   for (const match of markdown.matchAll(MARK)) {
     const checked = match[1] !== " ";
     const id = match[3] ?? "";
-    const entry = state.get(id) ?? { accept: false, reject: false };
-    if (match[2] === "接受") entry.accept ||= checked;
-    else entry.reject ||= checked;
-    state.set(id, entry);
+    if (match[2] === "接受") {
+      const entry = { accept: checked, reject: false };
+      entries.push(entry);
+      open.set(id, entry);
+    } else {
+      const entry = open.get(id);
+      if (entry) {
+        entry.reject = checked;
+        open.delete(id);
+      } else entries.push({ accept: false, reject: checked });
+    }
   }
   const marks: ReviewMarks = { accepted: 0, false_positive: 0, pending: 0, conflicting: 0 };
-  for (const { accept, reject } of state.values()) {
+  for (const { accept, reject } of entries) {
     if (accept && reject) marks.conflicting += 1;
     else if (accept) marks.accepted += 1;
     else if (reject) marks.false_positive += 1;

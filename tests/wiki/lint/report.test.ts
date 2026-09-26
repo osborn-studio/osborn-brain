@@ -115,3 +115,31 @@ test("parses owner review marks and aggregates acceptance across previous report
     false_positive_rate: null,
   });
 });
+
+test("review marks are counted per suggestion version, not per key", () => {
+  const report = [
+    "## 修订建议",
+    "### 1. wiki/entities/a.md",
+    "新版本（被取代）。",
+    "- [ ] 接受 `aaaaaaaaaaaa`",
+    "- [x] 误报 `aaaaaaaaaaaa`",
+    "### 既往已复核（本期未再出现）",
+    "### 已复核 · wiki/entities/a.md",
+    "旧版本（相矛盾）。",
+    "- [x] 接受 `aaaaaaaaaaaa`",
+    "- [ ] 误报 `aaaaaaaaaaaa`",
+  ].join("\n");
+  expect(parseReviewMarks(report)).toEqual({
+    accepted: 1,
+    false_positive: 1,
+    pending: 0,
+    conflicting: 0,
+  });
+  const unreviewed = report.replace("- [x] 误报 `aaaaaaaaaaaa`", "- [ ] 误报 `aaaaaaaaaaaa`");
+  expect(parseReviewMarks(unreviewed)).toEqual({
+    accepted: 1,
+    false_positive: 0,
+    pending: 1,
+    conflicting: 0,
+  });
+});
