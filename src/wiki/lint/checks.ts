@@ -1,7 +1,7 @@
 /** Deterministic wiki lint checks. Pure: vault model + source pack in, findings out. */
 import path from "node:path";
 import { type Citation, formatCitation, resolveCitation } from "../citations.ts";
-import { instantOf, type LoadedSourcePack } from "../source-pack.ts";
+import { instantOf, type LoadedSourcePack, type PackSource } from "../source-pack.ts";
 import type { LoadedVault, WikiPage } from "./vault.ts";
 
 export type LintCode =
@@ -67,8 +67,10 @@ function linkTargets(vault: LoadedVault): { paths: Set<string>; basenames: Set<s
  * referring page's directory (wiki-root-relative), as Obsidian does for relative links. */
 function normalizeLink(link: string, fromRel: string | null): string {
   const stripped = link.replace(/^wiki\//, "").replace(/\.md$/, "");
-  if (fromRel !== null && (stripped.startsWith("./") || stripped.startsWith("../"))) {
-    const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(fromRel), stripped));
+  if (stripped.startsWith("./") || stripped.startsWith("../")) {
+    // Root files (index.md) live at the wiki root, so their relative links resolve from "".
+    const base = fromRel === null ? "" : path.posix.dirname(fromRel);
+    const resolved = path.posix.normalize(path.posix.join(base, stripped));
     return resolved.startsWith("../") ? stripped : resolved;
   }
   return stripped;
@@ -165,12 +167,18 @@ export function lintChecks(
         push("orphan_page", page.path, null, "entity_id not in the source pack companies");
       if (fm.ok && page.id !== null && typeof fm.frontmatter.generated_at === "string") {
         const generatedAt = instantOf(fm.frontmatter.generated_at);
-        const newer = pack
-          .sourcesFor(page.id)
-          .filter(
-            (s) =>
-              instantOf(s.available_at) > generatedAt && !cited.has(`${s.id}@${s.source_version}`),
-          );
+        // Newest version per source id first: an older version of a cited newest one is not
+        // new material (same rule as the WL candidate selection).
+        const latest = new Map<string, PackSource>();
+        for (const s of pack.sourcesFor(page.id)) {
+          const current = latest.get(s.id);
+          if (!current || Number(s.source_version) > Number(current.source_version))
+            latest.set(s.id, s);
+        }
+        const newer = [...latest.values()].filter(
+          (s) =>
+            instantOf(s.available_at) > generatedAt && !cited.has(`${s.id}@${s.source_version}`),
+        );
         if (newer.length > 0)
           push("stale_page", page.path, null, `${newer.length} newer source(s) since generated_at`);
       }

@@ -225,3 +225,42 @@ test("relative wikilinks resolve against the referring page for both link and or
   expect(findings.filter((f) => f.code === "broken_link")).toEqual([]);
   expect(findings.filter((f) => f.code === "orphan_page").map((f) => f.page)).toEqual([]);
 });
+
+test("relative links from index.md resolve against the wiki root", async () => {
+  const root = vault();
+  const { pack } = await generatedVault(root, 1);
+  const { writeFileSync, readFileSync } = await import("node:fs");
+  const fm = `---\npage_id: "foo"\nsources: []\nconfidence: "low"\ngenerated_by: "owner"\ngenerated_at: "2026-09-25T00:00:00.000Z"\nlast_lint_at: null\n---\n\n# Foo\n`;
+  writeFileSync(path.join(root, "wiki/themes/foo.md"), fm);
+  const index = path.join(root, "wiki/index.md");
+  writeFileSync(index, `${readFileSync(index, "utf8")}\n- [[./themes/foo]]\n`);
+  expect(lintChecks(loadVault(root), pack).filter((f) => f.code === "orphan_page")).toEqual([]);
+});
+
+test("stale_page ignores older versions when the page already cites the newest one", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1, [
+    {
+      n: 11,
+      company: 1,
+      text: "Version one.",
+      version: "1",
+      available_at: "2026-09-21T00:00:00.000Z",
+    },
+    {
+      n: 11,
+      company: 1,
+      text: "Version two.",
+      version: "2",
+      available_at: "2026-09-22T00:00:00.000Z",
+    },
+  ]);
+  edit(
+    root,
+    ENTITY,
+    (s) =>
+      `${s.replace(/^sources:\n( {2}- .*\n)+/m, (m) => `${m}  - "${sourceId(11)}@2"\n`)}\n新版本。^[source:${sourceId(11)}@2#0-7]\n`,
+  );
+  expect(codes(lintChecks(loadVault(root), pack))).toEqual([]);
+});
