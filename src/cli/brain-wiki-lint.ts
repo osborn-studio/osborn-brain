@@ -57,6 +57,11 @@ function parseArgs(args: readonly string[], todayDefault: string): Parsed | null
   const wlAnswers = optionalPath("--wl-answers");
   const queueOut = optionalPath("--queue-out");
   if (pairsOut === null || wlAnswers === null || queueOut === null) return null;
+  // Inputs and outputs must be distinct files, compared on their normalized paths.
+  const distinct = [pack, pairsOut, queueOut, wlAnswers]
+    .filter((f): f is string => f !== undefined)
+    .map((f) => path.resolve(f));
+  if (new Set(distinct).size !== distinct.length) return null;
   const today = values.get("--today") ?? todayDefault;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(today) || Number.isNaN(Date.parse(`${today}T00:00:00Z`)))
     return null;

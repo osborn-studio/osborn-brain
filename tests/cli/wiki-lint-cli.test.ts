@@ -102,3 +102,41 @@ test("dry run reports without writing; a real run writes the report and pairs", 
   expect(JSON.parse(readFileSync(pairsOut, "utf8")).pairs).toHaveLength(3);
   expect(real.output).not.toContain("Later filing");
 });
+
+test("input and output paths may not overlap", async () => {
+  const { vault, packFile } = await fixture();
+  const out = dir("wiki-lint-cli-out-");
+  const invalidArgs = { exitCode: 2, output: '{"error":{"code":"invalid_arguments"}}' };
+  expect(
+    await runWikiLintCli(["--vault-root", vault, "--pack", packFile, "--pairs-out", packFile]),
+  ).toEqual(invalidArgs);
+  const answers = path.join(out, "answers.json");
+  writeFileSync(answers, "{}");
+  expect(
+    await runWikiLintCli([
+      "--vault-root",
+      vault,
+      "--pack",
+      packFile,
+      "--wl-answers",
+      answers,
+      "--queue-out",
+      answers,
+    ]),
+  ).toEqual(invalidArgs);
+  expect(
+    await runWikiLintCli([
+      "--vault-root",
+      vault,
+      "--pack",
+      packFile,
+      "--pairs-out",
+      path.join(out, "x.json"),
+      "--queue-out",
+      path.join(out, "sub", "..", "x.json"),
+      "--wl-answers",
+      answers,
+    ]),
+  ).toEqual(invalidArgs);
+  expect(readFileSync(packFile, "utf8")).toContain("alpha-wiki-source-pack");
+});

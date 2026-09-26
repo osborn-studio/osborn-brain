@@ -176,6 +176,22 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
   const full = loadVault(options.vaultRoot);
   if (options.pairsOut !== undefined) validateOutputPath(options.pairsOut, full.vaultRoot);
   if (options.queueOut !== undefined) validateOutputPath(options.queueOut, full.vaultRoot);
+  // Two outputs, or an output and the answers input, must never be the same file.
+  const canonical = (file: string) => {
+    try {
+      return realpathSync(file);
+    } catch {
+      return path.resolve(file);
+    }
+  };
+  const outputs = [options.pairsOut, options.queueOut].filter((f): f is string => f !== undefined);
+  const seen = new Set<string>();
+  for (const file of outputs) {
+    const key = canonical(file);
+    if (seen.has(key) || (options.wlAnswers !== undefined && key === canonical(options.wlAnswers)))
+      throw new WikiGeneratorError("invalid_output_path", file);
+    seen.add(key);
+  }
   const reports = full.pages.filter(isLintReport);
   const vault: LoadedVault = { ...full, pages: full.pages.filter((p) => !isLintReport(p)) };
   const findings: LintFinding[] = lintChecks(vault, options.pack, { linkTargetsFrom: full });

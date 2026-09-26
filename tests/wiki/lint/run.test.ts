@@ -761,3 +761,46 @@ test("archived reviewed suggestions keep their source provenance when answers ch
   const fm = validateWikiFrontmatter("queries", report);
   expect(fm.ok && fm.frontmatter.sources).toEqual(fmFirst.ok && fmFirst.frontmatter.sources);
 });
+
+test("the runner refuses the same file for two outputs or for an output and the answers input", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1);
+  const out = outDir();
+  const same = path.join(out, "same.json");
+  writeFileSync(
+    same,
+    JSON.stringify({
+      schema_name: "alpha-wiki-wl-answers",
+      schema_version: "1.0",
+      generated_at: NOW,
+      pairs_hash: "a".repeat(64),
+      question_version: "wl/1.0",
+      answers: [],
+    }),
+  );
+  await expect(
+    runWikiLint({
+      vaultRoot: root,
+      pack,
+      now: () => NOW,
+      today: "2026-09-26",
+      pairsOut: same,
+      queueOut: same,
+      wlAnswers: same,
+      maxNewSources: 5,
+    }),
+  ).rejects.toThrow(/invalid_output_path/);
+  await expect(
+    runWikiLint({
+      vaultRoot: root,
+      pack,
+      now: () => NOW,
+      today: "2026-09-26",
+      queueOut: same,
+      wlAnswers: same,
+      maxNewSources: 5,
+    }),
+  ).rejects.toThrow(/invalid_output_path/);
+  expect(readFileSync(same, "utf8")).toContain("alpha-wiki-wl-answers");
+});
