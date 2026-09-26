@@ -13,7 +13,8 @@ export type WikiGeneratorErrorCode =
   | "invalid_vault_root"
   | "wiki_root_conflict"
   | "wiki_write_conflict"
-  | "wiki_missing";
+  | "wiki_missing"
+  | "answers_schema";
 
 export class WikiGeneratorError extends Error {
   constructor(
