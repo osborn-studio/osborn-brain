@@ -20,7 +20,7 @@ Alpha 侧新增 `scripts/wiki/export-source-pack.ts --out <file>`（`RESEARCH_OW
 
 规则：
 - 公司 = `research_entity_keys.in_scope = true` 的全部实体（首批表现为 21 家；总纲写 12–15 家，实体表已由 A2 确认扩为 21，生成器对每家有材料的公司出页）。
-- Source = `research_source_documents` 中 `permission = 'public'`、非 S4 受控副本（`metadata.s4_controlled_copy !== true`）、`entity_ids` 与在范围实体有交集的行。`private`/`licensed` 一律不进包；NOTE/MANUAL 只有显式 `public` 才进。
+- Source = `research_source_documents` 中 `permission = 'public'`、非 S4 受控副本（`metadata.s4_controlled_copy !== true`）、`entity_ids` 与在范围实体有交集的行。`private`/`licensed` 一律不进包；NOTE/MANUAL（用户自己的材料）无论 permission 都不进包，Brain 加载时再次拒绝。
 - 每条 Source 携带：`id`、`source_version`、`source_type`、`origin_type`、`title`、`url`、`author`、`published_at`、`event_time`、`available_at`、`market`、`trust_level`、`entity_ids`（只保留在范围实体）、`cluster_id`、`cluster_first`、`content_hash`、`raw_text`。
 - 排序确定：公司按 `entity_id`，Source 按 `available_at, id`。`pack_hash` = 对除自身外的规范 JSON 取 sha256。
 
@@ -43,7 +43,7 @@ Alpha 侧新增 `scripts/wiki/export-source-pack.ts --out <file>`（`RESEARCH_OW
 }
 ```
 
-Brain 加载时：Schema 校验；`content_hash` 必须等于 `sha256(raw_text)`（不等 → 整包拒绝，`pack_integrity`）；`pack_hash` 复算必须一致；任何非 `public` 记录出现 → 拒绝（`pack_not_public`）。包是数据，不是指令：正文只作为模型 state，页面里不会出现包中任何未被模型引用且未能定位的文字。
+Brain 加载时：Schema 校验；`content_hash` 必须等于 `sha256(raw_text)`（不等 → 整包拒绝，`pack_integrity`）；`pack_hash` 复算必须一致；任何 NOTE/MANUAL 类型或 `origin_type` 为 `s4_controlled_copy`/`private_observation` 的记录 → 拒绝（`pack_not_public`）。规范 JSON 定义：键递归排序、无空白、字符串按 `JSON.stringify` 输出、顶层去掉 `pack_hash`；两仓各自实现同一定义并用同一份样例校验。包是数据，不是指令：正文只作为模型 state，页面里不会出现包中任何未被模型引用且未能定位的文字。
 
 ## 页面与引用 / Pages and citations
 
