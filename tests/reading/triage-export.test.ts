@@ -74,6 +74,7 @@ const source = (over: Partial<TriageSource> = {}): TriageSource => ({
   source_key: "ima:inbox/a.html",
   access_allowed: true,
   external_processing: "allowlisted",
+  policy: { sensitivity: "public", provider_policy: "cloud_allowed" },
   ...over,
 });
 
@@ -88,6 +89,16 @@ test("exportAllowed follows the store's cloud-processing rules", () => {
     "rights_external_processing_denied",
   );
   expect(exportAllowed(source({ external_processing: null }))).toBe(true);
+  // No explicit content policy means no authorization: unknown sources never leave.
+  expect(exportAllowed(source({ policy: null }))).toBe("policy_unknown");
+  expect(
+    exportAllowed(
+      source({ policy: { sensitivity: "internal", provider_policy: "cloud_allowed" } }),
+    ),
+  ).toBe("policy_not_cloud_allowed");
+  expect(
+    exportAllowed(source({ policy: { sensitivity: "public", provider_policy: "local_only" } })),
+  ).toBe("policy_not_cloud_allowed");
 });
 
 test("buildTriageItems exports allowed items with truncated text and lists the rest as excluded without titles", () => {

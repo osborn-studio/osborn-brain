@@ -208,6 +208,8 @@ export interface StoreOptions {
   readonly snapshots: string;
   readonly now?: () => number;
   readonly startupIdentity?: string;
+  /** Open an existing database read-only: no creation, no permission changes, no migrations. */
+  readonly readonly?: boolean;
 }
 const defaultProcessing: ProcessingSpec = {
   revision: "initial",
@@ -257,6 +259,17 @@ export class LocalConsoleStore {
       (!lstatSync(options.path).isFile() || lstatSync(options.path).isSymbolicLink())
     )
       throw new Error("invalid_store_path");
+    if (options.readonly) {
+      if (!existsSync(options.path)) throw new Error("runtime_unavailable");
+      this.#db = new Database(options.path, { readonly: true, strict: true });
+      try {
+        this.#db.run("PRAGMA busy_timeout = 5000");
+      } catch (error) {
+        this.#db.close();
+        throw error;
+      }
+      return;
+    }
     this.#db = new Database(options.path, { create: true, readwrite: true, strict: true });
     try {
       chmodSync(options.path, 0o600);
@@ -602,6 +615,16 @@ export class LocalConsoleStore {
         PARTITION BY json_extract(event_json,'$.payload.record.version_id'),json_extract(event_json,'$.payload.record.stage') ORDER BY offset DESC) AS n
         FROM events WHERE json_extract(event_json,'$.aggregate_type')='local_reading' AND json_extract(event_json,'$.aggregate_id')=?
         AND json_extract(event_json,'$.payload.decision')='reading_feedback_saved') WHERE n=1 ORDER BY offset LIMIT 200`,
+      [planId],
+    ).map((row) => JSON.parse(row.event_json).payload.record as ReadingFeedback);
+  }
+
+  /** Every saved label of a plan in order, including ones later superseded (for event views). */
+  readingFeedbackHistory(planId: string): ReadingFeedback[] {
+    if (!/^rplan_[a-f0-9]{64}$/.test(planId)) throw new Error("invalid_read_id");
+    return this.#budgetRows<{ event_json: string }>(
+      `SELECT event_json FROM events WHERE json_extract(event_json,'$.aggregate_type')='local_reading' AND json_extract(event_json,'$.aggregate_id')=?
+        AND json_extract(event_json,'$.payload.decision')='reading_feedback_saved' ORDER BY offset LIMIT 1000`,
       [planId],
     ).map((row) => JSON.parse(row.event_json).payload.record as ReadingFeedback);
   }

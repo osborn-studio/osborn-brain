@@ -105,12 +105,23 @@ test("reading-triage export writes the policy-gated items file and compare joins
   const outDir = temporaryDirectory("brain-triage-out-");
   cleanup.push(() => rmSync(outDir, { recursive: true, force: true }));
   const itemsOut = path.join(outDir, "items.json");
+  const policyPath = path.join(outDir, "policy.json");
+  writeFileSync(
+    policyPath,
+    JSON.stringify({
+      rules: [
+        { source_key_prefix: "ima:", sensitivity: "public", provider_policy: "cloud_allowed" },
+      ],
+    }),
+  );
   const exported = await runReadingTriageCli([
     "export",
     "--runtime-root",
     root,
     "--plan",
     "latest",
+    "--policy",
+    policyPath,
     "--out",
     itemsOut,
   ]);
@@ -129,6 +140,8 @@ test("reading-triage export writes the policy-gated items file and compare joins
     root,
     "--plan",
     planId,
+    "--policy",
+    policyPath,
     "--out",
     itemsOut,
   ]);
@@ -198,12 +211,23 @@ test("compare verifies the answers' items_hash and never overwrites a foreign co
   const outDir = temporaryDirectory("brain-triage-out-");
   cleanup.push(() => rmSync(outDir, { recursive: true, force: true }));
   const itemsOut = path.join(outDir, "items.json");
+  const policyPath = path.join(outDir, "policy.json");
+  writeFileSync(
+    policyPath,
+    JSON.stringify({
+      rules: [
+        { source_key_prefix: "ima:", sensitivity: "public", provider_policy: "cloud_allowed" },
+      ],
+    }),
+  );
   await runReadingTriageCli([
     "export",
     "--runtime-root",
     root,
     "--plan",
     planId,
+    "--policy",
+    policyPath,
     "--out",
     itemsOut,
   ]);
@@ -301,4 +325,166 @@ test("compare verifies the answers' items_hash and never overwrites a foreign co
     ).exitCode,
   ).toBe(0);
   expect(readFileSync(path.join(outDir, "report.md"), "utf8")).toContain("brain-reading-triage");
+});
+
+test("export needs an explicit policy file, marks unknown sources, and never overwrites foreign or symlinked destinations", async () => {
+  const { root, planId } = await fixture();
+  const outDir = temporaryDirectory("brain-triage-out-");
+  cleanup.push(() => rmSync(outDir, { recursive: true, force: true }));
+  const itemsOut = path.join(outDir, "items.json");
+  // Without --policy nothing is authorized: every item is excluded as policy_unknown.
+  const bare = await runReadingTriageCli([
+    "export",
+    "--runtime-root",
+    root,
+    "--plan",
+    planId,
+    "--out",
+    itemsOut,
+  ]);
+  expect(bare.exitCode).toBe(0);
+  const bareDoc = JSON.parse(readFileSync(itemsOut, "utf8"));
+  expect(bareDoc.items).toEqual([]);
+  expect(bareDoc.excluded.map((e: { reason: string }) => e.reason)).toEqual([
+    "policy_unknown",
+    "policy_unknown",
+  ]);
+  const policyPath = path.join(outDir, "policy.json");
+  writeFileSync(
+    policyPath,
+    JSON.stringify({
+      rules: [
+        { source_key_prefix: "ima:", sensitivity: "public", provider_policy: "cloud_allowed" },
+      ],
+    }),
+  );
+  const allowed = await runReadingTriageCli([
+    "export",
+    "--runtime-root",
+    root,
+    "--plan",
+    planId,
+    "--policy",
+    policyPath,
+    "--out",
+    itemsOut,
+  ]);
+  expect(allowed.exitCode).toBe(0);
+  expect(JSON.parse(readFileSync(itemsOut, "utf8")).items).toHaveLength(2);
+  const badPolicy = path.join(outDir, "bad.json");
+  writeFileSync(
+    badPolicy,
+    JSON.stringify({
+      rules: [
+        { source_key_prefix: "ima:", sensitivity: "restricted", provider_policy: "cloud_allowed" },
+      ],
+    }),
+  );
+  expect(
+    await runReadingTriageCli([
+      "export",
+      "--runtime-root",
+      root,
+      "--plan",
+      planId,
+      "--policy",
+      badPolicy,
+      "--out",
+      itemsOut,
+    ]),
+  ).toEqual({ exitCode: 1, output: '{"error":{"code":"policy_invalid"}}' });
+  // A foreign JSON file at the destination is never truncated.
+  const foreign = path.join(outDir, "notes.json");
+  writeFileSync(foreign, '{"mine":true}');
+  expect(
+    await runReadingTriageCli([
+      "export",
+      "--runtime-root",
+      root,
+      "--plan",
+      planId,
+      "--policy",
+      policyPath,
+      "--out",
+      foreign,
+    ]),
+  ).toEqual({ exitCode: 1, output: '{"error":{"code":"output_conflict"}}' });
+  expect(readFileSync(foreign, "utf8")).toBe('{"mine":true}');
+  // A symlink that points back into the runtime is rejected even though its spelling is outside.
+  const { symlinkSync } = await import("node:fs");
+  const link = path.join(outDir, "into-runtime");
+  symlinkSync(path.join(root, "sources"), link);
+  expect(
+    await runReadingTriageCli([
+      "export",
+      "--runtime-root",
+      root,
+      "--plan",
+      planId,
+      "--policy",
+      policyPath,
+      "--out",
+      path.join(link, "items.json"),
+    ]),
+  ).toEqual({ exitCode: 2, output: '{"error":{"code":"invalid_arguments"}}' });
+  const events = path.join(outDir, "events.jsonl");
+  writeFileSync(events, "not json\n");
+  expect(await runFeedbackEventsCli(["--runtime-root", root, "--out", events])).toEqual({
+    exitCode: 1,
+    output: '{"error":{"code":"output_conflict"}}',
+  });
+  expect(readFileSync(events, "utf8")).toBe("not json\n");
+});
+
+test("the CLIs open the runtime read-only and the feedback view keeps label history", async () => {
+  const { root, planId, versionA } = await fixture();
+  const outDir = temporaryDirectory("brain-triage-out-");
+  cleanup.push(() => rmSync(outDir, { recursive: true, force: true }));
+  // The owner changes the pre-read label; both events must appear in the §5.8 view.
+  const store = new LocalConsoleStore({
+    path: `${root}/brain.sqlite`,
+    snapshots: `${root}/sources`,
+  });
+  new ReadingPlanner(store).feedback({
+    idempotency_key: "fb2",
+    plan_id: planId,
+    version_id: versionA,
+    decision: "defer",
+    stage: "before_reading",
+    reason: "改主意",
+  });
+  store.close();
+  const out = path.join(outDir, "events.jsonl");
+  const result = await runFeedbackEventsCli(["--runtime-root", root, "--out", out]);
+  expect(JSON.parse(result.output).rows).toBe(2);
+  const rows = readFileSync(out, "utf8")
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  expect(rows.map((r) => r.event_type)).toEqual(["worth_reading", "defer"]);
+  // Read-only: the database bytes are untouched and a missing runtime is not created.
+  const before = readFileSync(`${root}/brain.sqlite`);
+  await runReadingTriageCli([
+    "export",
+    "--runtime-root",
+    root,
+    "--plan",
+    planId,
+    "--out",
+    path.join(outDir, "i.json"),
+  ]);
+  expect(Buffer.compare(readFileSync(`${root}/brain.sqlite`), before)).toBe(0);
+  const empty = temporaryDirectory("brain-triage-empty-");
+  cleanup.push(() => rmSync(empty, { recursive: true, force: true }));
+  mkdirSync(path.join(empty, "sources"));
+  expect(
+    await runReadingTriageCli([
+      "export",
+      "--runtime-root",
+      empty,
+      "--out",
+      path.join(outDir, "j.json"),
+    ]),
+  ).toEqual({ exitCode: 1, output: '{"error":{"code":"runtime_unavailable"}}' });
+  expect(existsSync(path.join(empty, "brain.sqlite"))).toBe(false);
 });

@@ -3,6 +3,7 @@
  * access-denied sources never leave, rights `external_processing: deny` never leaves. Excluded
  * items carry an id and a reason only. Pure. Contract: config/reading-triage-items.schema.json. */
 import type { ReadingCandidate, ReadingPlan } from "../local-console/reading-types.ts";
+import type { ContentPolicy } from "../security/provider-policy.ts";
 import { itemIdFor } from "./feedback-events.ts";
 
 export const TRIAGE_ITEMS_SCHEMA = "brain-reading-triage-items" as const;
@@ -14,8 +15,11 @@ export interface TriageSource {
   readonly source_key: string;
   readonly access_allowed: boolean;
   readonly external_processing: "deny" | "allowlisted" | null;
+  /** Explicit content policy for the source; null means unknown, which never leaves the machine. */
+  readonly policy: ContentPolicy | null;
 }
 export type ExcludeReason =
+  | "policy_unknown"
   | "policy_not_cloud_allowed"
   | "policy_restricted"
   | "rights_external_processing_denied"
@@ -52,6 +56,9 @@ export function exportAllowed(source: TriageSource): true | ExcludeReason {
     return "policy_not_cloud_allowed";
   if (!source.access_allowed) return "policy_restricted";
   if (source.external_processing === "deny") return "rights_external_processing_denied";
+  if (source.policy === null) return "policy_unknown";
+  if (source.policy.sensitivity !== "public" || source.policy.provider_policy !== "cloud_allowed")
+    return "policy_not_cloud_allowed";
   return true;
 }
 

@@ -5,6 +5,7 @@ import { sourceEvidence } from "../local-console/curation.ts";
 import { ReadingPlanner } from "../local-console/reading-plan.ts";
 import type { ReadingFeedback, ReadingPlanView } from "../local-console/reading-types.ts";
 import type { LocalConsoleStore } from "../local-console/store.ts";
+import { type ContentPolicy, validateContentPolicy } from "../security/provider-policy.ts";
 import { type FeedbackEventRow, itemIdFor, projectFeedbackEvents } from "./feedback-events.ts";
 import type { CompareItem, CompareLabel } from "./triage-compare.ts";
 import { buildTriageItems, type TriageItemsDocument, type TriageSource } from "./triage-export.ts";
@@ -19,10 +20,40 @@ export function readPlanView(store: LocalConsoleStore, plan: string): ReadingPla
   }
 }
 
+export type PolicyLookup = (sourceKey: string) => ContentPolicy | null;
+/** No policy file: nothing is authorized. */
+export const noPolicy: PolicyLookup = () => null;
+
+/** Operator policy rules: longest matching `source_key_prefix` wins; every rule must be a valid content policy. */
+export function loadPolicyRules(value: unknown): PolicyLookup {
+  if (!value || typeof value !== "object" || !Array.isArray((value as { rules?: unknown }).rules))
+    throw new Error("policy_invalid");
+  const rules = (value as { rules: unknown[] }).rules.map((rule) => {
+    if (!rule || typeof rule !== "object") throw new Error("policy_invalid");
+    const { source_key_prefix, ...policy } = rule as Record<string, unknown>;
+    if (typeof source_key_prefix !== "string" || source_key_prefix === "")
+      throw new Error("policy_invalid");
+    let checked: ContentPolicy;
+    try {
+      checked = validateContentPolicy(policy);
+    } catch {
+      throw new Error("policy_invalid");
+    }
+    return { prefix: source_key_prefix, policy: checked };
+  });
+  return (sourceKey) => {
+    const match = rules
+      .filter((r) => sourceKey.startsWith(r.prefix))
+      .sort((a, b) => b.prefix.length - a.prefix.length)[0];
+    return match ? match.policy : null;
+  };
+}
+
 /** Source text and policy inputs for every candidate with a version; unreadable snapshots are skipped. */
 export function triageSourcesFor(
   store: LocalConsoleStore,
   view: ReadingPlanView,
+  policyFor: PolicyLookup = noPolicy,
 ): Map<string, TriageSource> {
   const out = new Map<string, TriageSource>();
   for (const item of view.plan.items) {
@@ -37,6 +68,7 @@ export function triageSourcesFor(
         source_key: source.snapshot.source_key,
         access_allowed: store.sourceAccessAllowed(item.version_id),
         external_processing: null,
+        policy: policyFor(source.snapshot.source_key),
       });
     } catch {
       // Missing or unreadable snapshot: the item is reported as no_text by the export.
@@ -49,10 +81,15 @@ export function exportTriage(
   store: LocalConsoleStore,
   plan: string,
   generatedAt: string,
+  policyFor: PolicyLookup = noPolicy,
 ): TriageItemsDocument | null {
   const view = readPlanView(store, plan);
   if (!view) return null;
-  return buildTriageItems({ plan: view.plan, sources: triageSourcesFor(store, view), generatedAt });
+  return buildTriageItems({
+    plan: view.plan,
+    sources: triageSourcesFor(store, view, policyFor),
+    generatedAt,
+  });
 }
 
 export function feedbackEventsFor(
@@ -63,7 +100,8 @@ export function feedbackEventsFor(
   if (!view) return null;
   return projectFeedbackEvents({
     bridgeEvents: store.bridgeRecords("feedback_event"),
-    localFeedback: view.feedback,
+    // Full label history, not only the latest label per version and stage.
+    localFeedback: store.readingFeedbackHistory(view.plan.plan_id),
     candidates: view.plan.items.map((i) => ({
       version_id: i.version_id,
       canonical_id: i.canonical_id,

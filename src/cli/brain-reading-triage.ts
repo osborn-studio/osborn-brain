@@ -1,14 +1,20 @@
 /** `export`: policy-gated triage items for Alpha's judge-triage. `compare`: join answers with
  * local selection and owner labels into a report. Both read-only over the runtime store. */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import Ajv from "ajv";
 import answersSchema from "../../config/reading-triage-answers.schema.json" with { type: "json" };
-import { LocalConsoleStore } from "../local-console/store.ts";
+import type { LocalConsoleStore } from "../local-console/store.ts";
 import { compareTriage, itemsHash, renderTriageMarkdown } from "../reading/triage-compare.ts";
 import type { TriageItemsDocument } from "../reading/triage-export.ts";
-import { compareInputsFor, exportTriage, readPlanView } from "../reading/triage-store.ts";
-import { outsideRoot } from "./brain-feedback-events.ts";
+import {
+  compareInputsFor,
+  exportTriage,
+  loadPolicyRules,
+  noPolicy,
+  readPlanView,
+} from "../reading/triage-store.ts";
+import { openReadonlyStore, ownedOrAbsent, resolveOutput } from "./brain-feedback-events.ts";
 
 const failure = (exitCode: number, code: string) => ({
   exitCode,
@@ -40,23 +46,38 @@ export async function runReadingTriageCli(
   const values = parse(
     rest,
     command === "export"
-      ? ["--runtime-root", "--plan", "--out"]
+      ? ["--runtime-root", "--plan", "--out", "--policy"]
       : ["--runtime-root", "--plan", "--items", "--answers", "--out"],
   );
   if (!values) return failure(2, "invalid_arguments");
   const root = values.get("--runtime-root"),
-    out = values.get("--out"),
     plan = values.get("--plan") ?? "latest";
-  if (!absolute(root) || !absolute(out) || !out.endsWith(".json") || !outsideRoot(root, out))
-    return failure(2, "invalid_arguments");
+  if (!absolute(root)) return failure(2, "invalid_arguments");
+  const out = resolveOutput(root, values.get("--out"), ".json");
+  if (out === null) return failure(2, "invalid_arguments");
+  const policyPath = values.get("--policy");
+  if (policyPath !== undefined && !absolute(policyPath)) return failure(2, "invalid_arguments");
   let store: LocalConsoleStore | undefined;
   try {
-    store = new LocalConsoleStore({
-      path: path.join(root, "brain.sqlite"),
-      snapshots: path.join(root, "sources"),
-    });
+    try {
+      store = openReadonlyStore(root);
+    } catch {
+      return failure(1, "runtime_unavailable");
+    }
     if (command === "export") {
-      const doc = exportTriage(store, plan, now());
+      // Without a policy file no source is authorized: every item is excluded as policy_unknown.
+      let policyFor = noPolicy;
+      if (policyPath !== undefined) {
+        try {
+          policyFor = loadPolicyRules(JSON.parse(readFileSync(policyPath, "utf8")));
+        } catch {
+          return failure(1, "policy_invalid");
+        }
+      }
+      // An existing destination is replaced only when it is a previous items export.
+      if (!ownedOrAbsent(out, (c) => c.includes('"schema_name":"brain-reading-triage-items"')))
+        return failure(1, "output_conflict");
+      const doc = exportTriage(store, plan, now(), policyFor);
       if (!doc) return failure(1, "reading_plan_unavailable");
       mkdirSync(path.dirname(out), { recursive: true });
       writeFileSync(out, `${JSON.stringify(doc)}\n`, "utf8");
@@ -92,9 +113,11 @@ export async function runReadingTriageCli(
     if (items.plan_id !== view.plan.plan_id) return failure(1, "plan_mismatch");
     // Both outputs must be ours (or absent): an operator's note at either path is never overwritten.
     const markdownOut = out.replace(/\.json$/, ".md");
-    const ours = (file: string, marker: string) =>
-      !existsSync(file) || readFileSync(file, "utf8").includes(marker);
-    if (!ours(out, '"generated_by": "brain-reading-triage"') || !ours(markdownOut, REPORT_MARKER))
+    if (resolveOutput(root, markdownOut, ".md") === null) return failure(2, "invalid_arguments");
+    if (
+      !ownedOrAbsent(out, (c) => c.includes('"generated_by": "brain-reading-triage"')) ||
+      !ownedOrAbsent(markdownOut, (c) => c.includes(REPORT_MARKER))
+    )
       return failure(1, "output_conflict");
     const inputs = compareInputsFor(view);
     const report = compareTriage({
