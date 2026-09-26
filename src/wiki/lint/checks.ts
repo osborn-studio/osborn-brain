@@ -81,9 +81,20 @@ export function lintChecks(
     findings.push({ code, page, location, detail });
   // Link resolution may see more pages than are checked (e.g. lint reports).
   const targets = linkTargets(options.linkTargetsFrom ?? vault);
+  // Inbound references are resolved with the same rules as link targets: a qualified link
+  // names one path, a bare name reaches every page with that basename.
   const inbound = new Set<string>();
-  for (const page of vault.pages)
-    for (const link of page.wikilinks) inbound.add(link.split("/").pop() ?? link);
+  const inventory = options.linkTargetsFrom ?? vault;
+  for (const page of inventory.pages)
+    for (const link of page.wikilinks) {
+      const normalized = link.replace(/^wiki\//, "").replace(/\.md$/, "");
+      if (normalized.includes("/")) inbound.add(normalized);
+      else
+        for (const candidate of inventory.pages) {
+          const rel = candidate.path.replace(/^wiki\//, "").replace(/\.md$/, "");
+          if ((rel.split("/").pop() ?? rel) === normalized) inbound.add(rel);
+        }
+    }
   const entityCited = new Set<string>();
   for (const page of vault.pages)
     if (page.kind === "entities") for (const c of page.citations) entityCited.add(refOf(c));
@@ -143,8 +154,8 @@ export function lintChecks(
           push("stale_page", page.path, null, `${newer.length} newer source(s) since generated_at`);
       }
     } else {
-      const basename = page.path.split("/").pop()?.replace(/\.md$/, "") ?? page.path;
-      if (!generated && !inbound.has(basename))
+      const rel = page.path.replace(/^wiki\//, "").replace(/\.md$/, "");
+      if (!generated && !inbound.has(rel))
         push("orphan_page", page.path, null, "no inbound wikilink");
       if (page.kind === "themes") {
         const unbacked = [...cited].filter((ref) => !entityCited.has(ref)).sort();

@@ -82,7 +82,9 @@ function validateOutputPath(file: string, vaultRoot: string): string {
   const realVault = realpathSync(vaultRoot);
   const realAncestor = realpathSync(ancestor);
   const relative = path.relative(realVault, realAncestor);
-  const inside = relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  // Only `..` itself or `..<sep>` is traversal; a directory named `..cache` is still inside.
+  const traversal = relative === ".." || relative.startsWith(`..${path.sep}`);
+  const inside = relative === "" || (!traversal && !path.isAbsolute(relative));
   if (inside) throw new WikiGeneratorError("invalid_output_path", file);
   const stat = lstatOrNull(file);
   if (stat !== null && (stat.isSymbolicLink() || !stat.isFile()))

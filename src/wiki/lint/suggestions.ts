@@ -76,6 +76,9 @@ export function loadWlAnswers(value: unknown): WlAnswersDocument {
 const VERDICT_TEXT = { contradicts: "相矛盾", superseded: "已被取代" } as const;
 const NO_CITATION = /\^\[source:[^\]]*\]/g;
 const clean = (text: string) => text.replace(NO_CITATION, "").replace(/\s+/g, " ").trim();
+/** Keep suggestion text well under the queue schema's 4000-character limit. */
+const clip = (text: string, max: number) =>
+  text.length > max ? `${text.slice(0, max - 1)}…` : text;
 
 export function buildSuggestions(
   pairs: readonly WlPair[],
@@ -125,7 +128,7 @@ export function buildSuggestions(
     suggestions.push({
       idempotency_key: pair.pair_id,
       question: "WL",
-      text: `「${clean(pair.assertion_text)}」与新材料《${clean(pair.candidate.title)}》（${candidateRef}，${pair.candidate.available_at}）${VERDICT_TEXT[answer.selected]}（置信度 ${confidence.toFixed(2)}）。请核对后决定是否修订；lint 不改正文。`,
+      text: `「${clip(clean(pair.assertion_text), 600)}」与新材料《${clip(clean(pair.candidate.title), 200)}》（${candidateRef}，${pair.candidate.available_at}）${VERDICT_TEXT[answer.selected]}（置信度 ${confidence.toFixed(2)}）。请核对后决定是否修订；lint 不改正文。`,
       source_version_ids: [...new Set([candidateRef, ...citedRefs])],
       claim_references: pair.cited_snippets.map((s) => ({
         kind: "source_span" as const,

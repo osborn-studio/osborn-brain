@@ -138,3 +138,17 @@ test("citations on their own line are still checked and count toward the declare
   edit(root, ENTITY, (s) => `${s}\n^[source:${sourceId(1)}@1#900000-900010]\n`);
   expect(codes(lintChecks(loadVault(root), pack))).toEqual(["citation_unresolved"]);
 });
+
+test("inbound links are resolved like targets before deciding orphans", async () => {
+  const root = vault();
+  const { pack } = await generatedVault(root, 1);
+  const { writeFileSync } = await import("node:fs");
+  const concept = `---\npage_id: "foo"\nsources: []\nconfidence: "low"\ngenerated_by: "owner"\ngenerated_at: "2026-09-25T00:00:00.000Z"\nlast_lint_at: null\n---\n\n# Foo\n`;
+  writeFileSync(path.join(root, "wiki/concepts/foo.md"), concept);
+  // A qualified link with the .md suffix points at it: not an orphan.
+  edit(root, ENTITY, (s) => `${s}\n[[wiki/concepts/foo.md]]\n`);
+  expect(codes(lintChecks(loadVault(root), pack))).toEqual([]);
+  // A link to a different directory with the same basename does not count (and is itself broken).
+  edit(root, ENTITY, (s) => s.replace("[[wiki/concepts/foo.md]]", "[[themes/foo]]"));
+  expect(codes(lintChecks(loadVault(root), pack))).toEqual(["broken_link", "orphan_page"]);
+});

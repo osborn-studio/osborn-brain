@@ -575,3 +575,22 @@ test("links to an existing lint report are not broken links", async () => {
   });
   expect(result.findings).toEqual({});
 });
+
+test("a vault directory whose name starts with two dots is still inside the vault", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1);
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(path.join(root, "..cache"));
+  await expect(
+    runWikiLint({
+      vaultRoot: root,
+      pack,
+      now: () => NOW,
+      today: "2026-09-26",
+      pairsOut: path.join(root, "..cache", "pairs.json"),
+      maxNewSources: 5,
+    }),
+  ).rejects.toThrow(/invalid_output_path/);
+  expect(existsSync(path.join(root, "..cache", "pairs.json"))).toBe(false);
+});

@@ -116,3 +116,26 @@ test("only confident contradicts/superseded answers become suggestions; everythi
   const queue = queueDocument(suggestions, "2026-09-26T02:00:00.000Z");
   expect(new Ajv({ strict: true }).validate(queueSchema, queue)).toBe(true);
 });
+
+test("suggestion text stays within the queue schema limit for maximal inputs", () => {
+  const huge = pair(9, {
+    assertion_text: "断".repeat(2000),
+    candidate: {
+      source_id: sourceId(9),
+      source_version: "2",
+      title: "题".repeat(2000),
+      available_at: "2026-09-23T00:00:00.000Z",
+      text: "x",
+    },
+  });
+  const { suggestions } = buildSuggestions([huge], doc([answer(9)]), { minConfidence: 0.6 });
+  expect(suggestions).toHaveLength(1);
+  expect(suggestions[0]?.text.length).toBeLessThanOrEqual(4000);
+  expect(suggestions[0]?.text).toContain("…");
+  expect(
+    new Ajv({ strict: true }).validate(
+      queueSchema,
+      queueDocument(suggestions, "2026-09-26T02:00:00.000Z"),
+    ),
+  ).toBe(true);
+});
