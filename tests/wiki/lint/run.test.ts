@@ -298,3 +298,121 @@ test("pages saved with CRLF get their last_lint_at updated with their line endin
   expect(after).not.toMatch(/[^\r]\n/);
   expect(body(after.replace(/\r\n/g, "\n"))).toBe(body(crlf.replace(/\r\n/g, "\n")));
 });
+
+test("never overwrites a non-lint page or a report edited after it was read at today's report path", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1);
+  const reportPath = path.join(root, "wiki/queries/lint-2026-09-26.md");
+  const owner =
+    '---\npage_id: "my-notes"\nsources: []\nconfidence: "low"\ngenerated_by: "owner"\ngenerated_at: "2026-09-25T00:00:00.000Z"\nlast_lint_at: null\n---\n\n# 我的笔记\n';
+  writeFileSync(reportPath, owner);
+  await expect(
+    runWikiLint({ vaultRoot: root, pack, now: () => NOW, today: "2026-09-26", maxNewSources: 5 }),
+  ).rejects.toThrow(/wiki_write_conflict/);
+  expect(read(root, "wiki/queries/lint-2026-09-26.md")).toBe(owner);
+  rmSync(reportPath);
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    maxNewSources: 5,
+  });
+  // A report whose frontmatter got damaged is not ours to replace either.
+  const damaged = read(root, "wiki/queries/lint-2026-09-26.md").replace(/^confidence: .*\n/m, "");
+  writeFileSync(reportPath, damaged);
+  await expect(
+    runWikiLint({
+      vaultRoot: root,
+      pack,
+      now: () => "2026-09-26T04:00:00.000Z",
+      today: "2026-09-26",
+      maxNewSources: 5,
+    }),
+  ).rejects.toThrow(/wiki_write_conflict/);
+  expect(read(root, "wiki/queries/lint-2026-09-26.md")).toBe(damaged);
+});
+
+test("a CRLF report keeps its suggestions and marks on a same-day rerun without answers", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1, [later(11, 1, 22)]);
+  const pairsOut = path.join(root, "pairs.json");
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    pairsOut,
+    maxNewSources: 5,
+  });
+  const pairs = JSON.parse(read(root, "pairs.json")).pairs as { pair_id: string }[];
+  const answersPath = path.join(root, "answers.json");
+  writeFileSync(
+    answersPath,
+    JSON.stringify({
+      schema_name: "alpha-wiki-wl-answers",
+      schema_version: "1.0",
+      generated_at: NOW,
+      pairs_hash: "a".repeat(64),
+      question_version: "wl/1.0",
+      answers: pairs.map((p) => ({
+        pair_id: p.pair_id,
+        selected: "contradicts",
+        confidence: 0.9,
+        distribution: { contradicts: 0.9, consistent: 0.1 },
+        abstained: false,
+        backend_model: "jev-1.13.0",
+        cost_micros: 10,
+      })),
+    }),
+  );
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    wlAnswers: answersPath,
+    maxNewSources: 5,
+  });
+  const reportPath = path.join(root, "wiki/queries/lint-2026-09-26.md");
+  const key = /- \[ \] 接受 `([0-9a-f]{12})`/.exec(
+    read(root, "wiki/queries/lint-2026-09-26.md"),
+  )?.[1];
+  writeFileSync(
+    reportPath,
+    read(root, "wiki/queries/lint-2026-09-26.md")
+      .replace(`- [ ] 接受 \`${key}\``, `- [x] 接受 \`${key}\``)
+      .replace(/\n/g, "\r\n"),
+  );
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    maxNewSources: 5,
+  });
+  const report = read(root, "wiki/queries/lint-2026-09-26.md");
+  expect(report).toContain(`- [x] 接受 \`${key}\``);
+  expect(report).not.toContain("本期无修订建议");
+});
+
+test("citation locations stay identifiable in the report", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1);
+  const page = path.join(root, "wiki/entities/synthetic-company-1.md");
+  writeFileSync(page, readFileSync(page, "utf8").replace(/#(\d+)-(\d+)\]/, "#900000-900010]"));
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    maxNewSources: 5,
+  });
+  const report = read(root, "wiki/queries/lint-2026-09-26.md");
+  expect(report).toContain("`citation_unresolved`");
+  expect(report).toContain(`source:${sourceId(1)}@1#900000-900010`);
+  expect(report).not.toMatch(/\^\[source:/);
+});

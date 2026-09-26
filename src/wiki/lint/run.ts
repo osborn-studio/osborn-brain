@@ -93,7 +93,9 @@ const CHECKED = /^- \[[xX]\] (接受|误报) `([0-9a-f]{12})`/gm;
 
 /** A same-day rerun never discards owner work: checked review boxes are carried over, and when
  * the rerun brings no answers the previous suggestion section is kept instead of blanked. */
-function mergeReport(fresh: string, existing: string, keepSuggestions: boolean): string {
+function mergeReport(fresh: string, existingRaw: string, keepSuggestions: boolean): string {
+  // Reports may have been saved with CRLF by an editor; match on normalized text.
+  const existing = existingRaw.replace(/\r\n/g, "\n");
   let merged = fresh;
   if (keepSuggestions) {
     const previous = SUGGESTION_SECTION.exec(existing);
@@ -154,7 +156,8 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
     stats: answerStats,
     previous: acceptance,
   });
-  const hasSuggestions = (markdown: string) => /^- \[[ xX]\] 接受 `/m.test(markdown);
+  const hasSuggestions = (markdown: string) =>
+    /^- \[[ xX]\] 接受 `/m.test(markdown.replace(/\r\n/g, "\n"));
   const report =
     sameDay === null
       ? fresh
@@ -168,6 +171,12 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
   const linted = vault.pages.filter((p) => p.frontmatter.ok);
 
   if (!dryRun) {
+    // Before writing anything: only a lint-owned report, unchanged since it was read, may be
+    // replaced. An owner page or a damaged report at today's path fails the whole run untouched.
+    const reportAbs = assertOwnedPath(vault.vaultRoot, reportPath);
+    const current = readExisting(reportAbs, reportPath);
+    if (current !== null && (sameDay === null || current !== sameDay.markdown))
+      throw new WikiGeneratorError("wiki_write_conflict", reportPath);
     if (options.pairsOut !== undefined)
       writeOperatorFile(options.pairsOut, pairsDocument(pairs, options.pack, at));
     if (options.queueOut !== undefined && options.wlAnswers !== undefined)
@@ -183,8 +192,7 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
       writeAtomic(absPath, updated);
       logLines.push(`- ${at} lint ${page.path}\n`);
     }
-    const reportAbs = assertOwnedPath(vault.vaultRoot, reportPath);
-    if (readExisting(reportAbs, reportPath) !== report) {
+    if (current !== report) {
       writeAtomic(reportAbs, report);
       logLines.push(`- ${at} lint-report ${reportPath}\n`);
     }

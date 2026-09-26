@@ -114,3 +114,16 @@ test("stale evidence, links, orphans and theme backing", async () => {
     themeFindings.filter((f) => f.code === "theme_citation_unbacked").map((f) => f.page),
   ).toEqual([THEME]);
 });
+
+test("path-qualified wikilinks must match the path; only bare links fall back to the basename", async () => {
+  const root = vault();
+  const { pack } = await generatedVault(root, 1);
+  edit(
+    root,
+    ENTITY,
+    (s) =>
+      `${s}\n[[synthetic-company-1]] [[entities/synthetic-company-1]] [[themes/synthetic-company-1]] [[wiki/entities/synthetic-company-1.md]]\n`,
+  );
+  const links = lintChecks(loadVault(root), pack).filter((f) => f.code === "broken_link");
+  expect(links.map((f) => f.location)).toEqual(["themes/synthetic-company-1"]);
+});

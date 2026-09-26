@@ -20,9 +20,15 @@ export interface AcceptanceStats extends ReviewMarks {
   false_positive_rate: number | null;
 }
 
-const NO_CITATION = /\^\[source:[^\]]*\]/g;
+/** Citations are rendered as plain `source:<id>@<v>#<span>` text: identifiable, but never a
+ * citation token on the report page itself. */
+const CITATION_TOKEN = /\^\[source:([^\]]*)\]/g;
 const cell = (text: string | null) =>
-  (text ?? "").replace(NO_CITATION, "").replace(/\|/g, "\\|").replace(/\s+/g, " ").trim() || "-";
+  (text ?? "")
+    .replace(CITATION_TOKEN, "`source:$1`")
+    .replace(/\|/g, "\\|")
+    .replace(/\s+/g, " ")
+    .trim() || "-";
 const pct = (value: number | null) => (value === null ? "n/a" : `${Math.round(value * 100)}%`);
 const key = (s: RevisionSuggestion) => s.idempotency_key.slice(0, 12);
 

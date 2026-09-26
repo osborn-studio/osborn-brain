@@ -46,15 +46,29 @@ function newestVersion(pack: LoadedSourcePack, id: string): string | null {
   return newest;
 }
 
-function linkTargets(vault: LoadedVault): Set<string> {
-  const targets = new Set<string>();
+function linkTargets(vault: LoadedVault): { paths: Set<string>; basenames: Set<string> } {
+  const paths = new Set<string>();
+  const basenames = new Set<string>();
   for (const page of vault.pages) {
     const rel = page.path.replace(/^wiki\//, "").replace(/\.md$/, "");
-    targets.add(rel);
-    targets.add(rel.split("/").pop() ?? rel);
+    paths.add(rel);
+    basenames.add(rel.split("/").pop() ?? rel);
   }
-  for (const file of vault.rootFiles) targets.add(file.replace(/\.md$/, ""));
-  return targets;
+  for (const file of vault.rootFiles) {
+    paths.add(file.replace(/\.md$/, ""));
+    basenames.add(file.replace(/\.md$/, ""));
+  }
+  return { paths, basenames };
+}
+
+/** A path-qualified link must match that path; only a bare name may match any page's basename. */
+function linkResolves(
+  link: string,
+  targets: { paths: Set<string>; basenames: Set<string> },
+): boolean {
+  const normalized = link.replace(/^wiki\//, "").replace(/\.md$/, "");
+  if (normalized.includes("/")) return targets.paths.has(normalized);
+  return targets.paths.has(normalized) || targets.basenames.has(normalized);
 }
 
 export function lintChecks(vault: LoadedVault, pack: LoadedSourcePack): LintFinding[] {
@@ -108,11 +122,9 @@ export function lintChecks(vault: LoadedVault, pack: LoadedSourcePack): LintFind
           `cited but undeclared: ${missing.length}; declared but uncited: ${extra.length}`,
         );
     }
-    for (const link of page.wikilinks) {
-      const normalized = link.replace(/^wiki\//, "").replace(/\.md$/, "");
-      if (!targets.has(normalized) && !targets.has(normalized.split("/").pop() ?? normalized))
+    for (const link of page.wikilinks)
+      if (!linkResolves(link, targets))
         push("broken_link", page.path, link, "target not found in wiki/");
-    }
     if (page.kind === "entities") {
       if (page.id !== null && !companies.has(page.id))
         push("orphan_page", page.path, null, "entity_id not in the source pack companies");
