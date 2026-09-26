@@ -1,11 +1,11 @@
 /** `export`: policy-gated triage items for Alpha's judge-triage. `compare`: join answers with
  * local selection and owner labels into a report. Both read-only over the runtime store. */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import Ajv from "ajv";
 import answersSchema from "../../config/reading-triage-answers.schema.json" with { type: "json" };
 import { LocalConsoleStore } from "../local-console/store.ts";
-import { compareTriage, renderTriageMarkdown } from "../reading/triage-compare.ts";
+import { compareTriage, itemsHash, renderTriageMarkdown } from "../reading/triage-compare.ts";
 import type { TriageItemsDocument } from "../reading/triage-export.ts";
 import { compareInputsFor, exportTriage, readPlanView } from "../reading/triage-store.ts";
 import { outsideRoot } from "./brain-feedback-events.ts";
@@ -17,6 +17,7 @@ const failure = (exitCode: number, code: string) => ({
 const absolute = (v: string | undefined): v is string =>
   typeof v === "string" && v !== "" && path.isAbsolute(v) && !v.includes("\0");
 const validateAnswers = new Ajv({ strict: true }).compile(answersSchema);
+const REPORT_MARKER = "<!-- brain-reading-triage report -->";
 
 function parse(args: readonly string[], allowed: string[]): Map<string, string> | null {
   const values = new Map<string, string>();
@@ -80,9 +81,21 @@ export async function runReadingTriageCli(
       return failure(1, "input_unreadable");
     }
     if (!validateAnswers(answers)) return failure(1, "answers_schema");
+    // The answers must have been produced from exactly this items file.
+    if (
+      (answers as { items_hash: string }).items_hash !==
+      itemsHash(items as unknown as Record<string, unknown>)
+    )
+      return failure(1, "answers_mismatch");
     const view = readPlanView(store, plan);
     if (!view) return failure(1, "reading_plan_unavailable");
     if (items.plan_id !== view.plan.plan_id) return failure(1, "plan_mismatch");
+    // Both outputs must be ours (or absent): an operator's note at either path is never overwritten.
+    const markdownOut = out.replace(/\.json$/, ".md");
+    const ours = (file: string, marker: string) =>
+      !existsSync(file) || readFileSync(file, "utf8").includes(marker);
+    if (!ours(out, '"generated_by": "brain-reading-triage"') || !ours(markdownOut, REPORT_MARKER))
+      return failure(1, "output_conflict");
     const inputs = compareInputsFor(view);
     const report = compareTriage({
       items: inputs.items,
@@ -91,8 +104,12 @@ export async function runReadingTriageCli(
       labels: inputs.labels,
     });
     mkdirSync(path.dirname(out), { recursive: true });
-    writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`, "utf8");
-    writeFileSync(out.replace(/\.json$/, ".md"), renderTriageMarkdown(report), "utf8");
+    writeFileSync(
+      out,
+      `${JSON.stringify({ generated_by: "brain-reading-triage", ...report }, null, 2)}\n`,
+      "utf8",
+    );
+    writeFileSync(markdownOut, `${REPORT_MARKER}\n${renderTriageMarkdown(report)}`, "utf8");
     return { exitCode: 0, output: JSON.stringify({ out, totals: report.totals }) };
   } catch {
     return failure(1, "reading_triage_failed");

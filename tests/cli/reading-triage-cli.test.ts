@@ -136,11 +136,13 @@ test("reading-triage export writes the policy-gated items file and compare joins
     before.replace(/"generated_at":"[^"]+"/, ""),
   );
   const itemA = items.items.find((i: { version_id: string }) => i.version_id === versionA);
+  const { itemsHash: hashOf } = await import("../../src/reading/triage-compare.ts");
   const answers = {
     schema_name: "alpha-reading-triage-answers",
     schema_version: "1.0",
     generated_at: "2026-09-26T00:00:00.000Z",
-    items_hash: "a".repeat(64),
+    items_hash: hashOf(items),
+    theses_hash: "c".repeat(64),
     question_version: "triage/1.0",
     theses: [{ thesis_id: "t1", title: "T1" }],
     answers: items.items.map((i: { item_id: string }) => ({
@@ -189,4 +191,114 @@ test("reading-triage export writes the policy-gated items file and compare joins
       path.join(root, "r.json"),
     ]),
   ).toEqual({ exitCode: 2, output: '{"error":{"code":"invalid_arguments"}}' });
+});
+
+test("compare verifies the answers' items_hash and never overwrites a foreign companion markdown", async () => {
+  const { root, planId } = await fixture();
+  const outDir = temporaryDirectory("brain-triage-out-");
+  cleanup.push(() => rmSync(outDir, { recursive: true, force: true }));
+  const itemsOut = path.join(outDir, "items.json");
+  await runReadingTriageCli([
+    "export",
+    "--runtime-root",
+    root,
+    "--plan",
+    planId,
+    "--out",
+    itemsOut,
+  ]);
+  const items = JSON.parse(readFileSync(itemsOut, "utf8"));
+  const { itemsHash } = await import("../../src/reading/triage-compare.ts");
+  const good = {
+    schema_name: "alpha-reading-triage-answers",
+    schema_version: "1.0",
+    generated_at: "2026-09-26T00:00:00.000Z",
+    items_hash: itemsHash(items),
+    theses_hash: "c".repeat(64),
+    question_version: "triage/1.0",
+    theses: [],
+    answers: items.items.map((i: { item_id: string }) => ({
+      item_id: i.item_id,
+      triage: "skip",
+      verdicts: [],
+      backend_model: "jev-1.13.0",
+      cost_micros: 1,
+    })),
+  };
+  const answersPath = path.join(outDir, "answers.json");
+  writeFileSync(answersPath, JSON.stringify({ ...good, items_hash: "a".repeat(64) }));
+  const reportOut = path.join(outDir, "report.json");
+  expect(
+    await runReadingTriageCli([
+      "compare",
+      "--runtime-root",
+      root,
+      "--plan",
+      planId,
+      "--items",
+      itemsOut,
+      "--answers",
+      answersPath,
+      "--out",
+      reportOut,
+    ]),
+  ).toEqual({ exitCode: 1, output: '{"error":{"code":"answers_mismatch"}}' });
+  expect(existsSync(reportOut)).toBe(false);
+  writeFileSync(answersPath, JSON.stringify(good));
+  // A foreign note already sits where the companion Markdown would go.
+  writeFileSync(path.join(outDir, "report.md"), "# 我的笔记\n");
+  expect(
+    await runReadingTriageCli([
+      "compare",
+      "--runtime-root",
+      root,
+      "--plan",
+      planId,
+      "--items",
+      itemsOut,
+      "--answers",
+      answersPath,
+      "--out",
+      reportOut,
+    ]),
+  ).toEqual({ exitCode: 1, output: '{"error":{"code":"output_conflict"}}' });
+  expect(readFileSync(path.join(outDir, "report.md"), "utf8")).toBe("# 我的笔记\n");
+  expect(existsSync(reportOut)).toBe(false);
+  rmSync(path.join(outDir, "report.md"));
+  expect(
+    (
+      await runReadingTriageCli([
+        "compare",
+        "--runtime-root",
+        root,
+        "--plan",
+        planId,
+        "--items",
+        itemsOut,
+        "--answers",
+        answersPath,
+        "--out",
+        reportOut,
+      ])
+    ).exitCode,
+  ).toBe(0);
+  // Our own report may be regenerated in place.
+  expect(
+    (
+      await runReadingTriageCli([
+        "compare",
+        "--runtime-root",
+        root,
+        "--plan",
+        planId,
+        "--items",
+        itemsOut,
+        "--answers",
+        answersPath,
+        "--out",
+        reportOut,
+      ])
+    ).exitCode,
+  ).toBe(0);
+  expect(readFileSync(path.join(outDir, "report.md"), "utf8")).toContain("brain-reading-triage");
 });

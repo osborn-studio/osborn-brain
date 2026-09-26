@@ -1,3 +1,12 @@
+import { createHash } from "node:crypto";
+import { canonicalJson } from "../wiki/source-pack.ts";
+
+/** Identity of an items document, exactly as Alpha computes it: everything but the timestamp. */
+export function itemsHash(doc: Record<string, unknown>): string {
+  const { generated_at: _ignored, ...rest } = doc;
+  return createHash("sha256").update(canonicalJson(rest), "utf8").digest("hex");
+}
+
 /** Comparison of three views of the same reading plan: local-reading-v2 selection, Jev shadow
  * triage and owner labels, per stage, every rate with its denominator. Pure; writes nothing. */
 
