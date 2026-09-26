@@ -1,0 +1,81 @@
+import { afterEach, expect, test } from "bun:test";
+import { rmSync } from "node:fs";
+import Ajv from "ajv";
+import pairsSchema from "../../../config/wiki-wl-pairs.schema.json" with { type: "json" };
+import { lintChecks } from "../../../src/wiki/lint/checks.ts";
+import { buildWlPairs, pairsDocument } from "../../../src/wiki/lint/pairs.ts";
+import { loadVault } from "../../../src/wiki/lint/vault.ts";
+import { temporaryDirectory } from "../../fixtures/temporary-directory.ts";
+import { companyId, sourceId } from "../../fixtures/wiki-source-pack.ts";
+import { FIXTURE_TEXT, fixturePack, generatedVault } from "../../fixtures/wiki-vault.ts";
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+const vault = () => {
+  const root = temporaryDirectory("brain-wiki-lint-pairs-");
+  roots.push(root);
+  return root;
+};
+const later = (n: number, company: number, day: number, text = `Later filing ${n}.`) => ({
+  n,
+  company,
+  text,
+  available_at: `2026-09-${String(day).padStart(2, "0")}T00:00:00.000Z`,
+});
+
+test("pairs each assertion with sources newer than the page and not already cited, newest first, capped", async () => {
+  const root = vault();
+  await generatedVault(root, 2);
+  const pack = fixturePack(2, [
+    later(11, 1, 21),
+    later(12, 1, 22),
+    later(13, 1, 23),
+    later(14, 1, 24),
+    later(15, 1, 25),
+    later(16, 1, 26),
+    later(17, 1, 27, "x".repeat(9000)),
+    // Older than generated_at: never a candidate.
+    { n: 18, company: 1, text: "Old filing.", available_at: "2026-09-01T00:00:00.000Z" },
+    later(21, 2, 21),
+  ]);
+  const pairs = buildWlPairs(loadVault(root), pack, { maxNewSources: 5 });
+  const page1 = pairs.filter((p) => p.entity_id === companyId(1));
+  // 3 assertions × 5 newest sources (17,16,15,14,13); 11, 12 and 18 are excluded.
+  expect(page1).toHaveLength(15);
+  const firstAssertion = page1.filter((p) => p.assertion_index === 0);
+  expect(firstAssertion.map((p) => p.candidate.source_id)).toEqual(
+    [17, 16, 15, 14, 13].map(sourceId),
+  );
+  expect(firstAssertion[0]?.candidate.text).toHaveLength(8000);
+  expect(firstAssertion[0]?.cited_snippets.map((s) => s.text)).toEqual([
+    "launched an AI assistant for brokers",
+  ]);
+  expect(firstAssertion[0]?.assertion_text).toBe("公司面向经纪商推出了 AI 助手。");
+  expect(pairs.filter((p) => p.entity_id === companyId(2))).toHaveLength(3);
+  // Theme pages never produce pairs.
+  expect(pairs.every((p) => p.page.startsWith("wiki/entities/"))).toBe(true);
+  // Deterministic identity and order.
+  const again = buildWlPairs(loadVault(root), pack, { maxNewSources: 5 });
+  expect(again.map((p) => p.pair_id)).toEqual(pairs.map((p) => p.pair_id));
+  expect(new Set(pairs.map((p) => p.pair_id)).size).toBe(pairs.length);
+  const doc = pairsDocument(pairs, pack, "2026-09-26T00:00:00.000Z");
+  const ajv = new Ajv({ strict: true });
+  expect(ajv.validate(pairsSchema, doc)).toBe(true);
+  expect(doc.pack_hash).toBe(pack.pack.pack_hash);
+});
+
+test("no newer sources means no pairs, and pages with broken frontmatter are skipped", async () => {
+  const root = vault();
+  const { pack } = await generatedVault(root, 1);
+  expect(buildWlPairs(loadVault(root), pack, { maxNewSources: 5 })).toEqual([]);
+  expect(lintChecks(loadVault(root), pack)).toEqual([]);
+  const withNew = fixturePack(1, [later(11, 1, 21)]);
+  expect(buildWlPairs(loadVault(root), withNew, { maxNewSources: 5 })).toHaveLength(3);
+  const { writeFileSync, readFileSync } = await import("node:fs");
+  const page = `${root}/wiki/entities/synthetic-company-1.md`;
+  writeFileSync(page, readFileSync(page, "utf8").replace(/^generated_at: .*\n/m, ""));
+  expect(buildWlPairs(loadVault(root), withNew, { maxNewSources: 5 })).toEqual([]);
+  void FIXTURE_TEXT;
+});

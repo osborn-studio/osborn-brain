@@ -1,0 +1,132 @@
+/** WL candidate pairs: each cited assertion of a company page × the newest public Sources that
+ * appeared after the page was generated and are not cited by it. Pure; zero model calls. The
+ * document is handed to Alpha's judge-wl script (config/wiki-wl-pairs.schema.json). */
+import { createHash } from "node:crypto";
+import { resolveCitation } from "../citations.ts";
+import { instantOf, type LoadedSourcePack, type PackSource } from "../source-pack.ts";
+import type { LoadedVault } from "./vault.ts";
+
+export const WL_PAIRS_SCHEMA = "brain-wiki-wl-pairs" as const;
+export const WL_PAIRS_VERSION = "1.0" as const;
+const CANDIDATE_CHARS = 8000;
+const SNIPPET_CHARS = 4000;
+const ASSERTION_CHARS = 2000;
+
+export interface WlSnippet {
+  readonly source_id: string;
+  readonly source_version: string;
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+}
+export interface WlCandidate {
+  readonly source_id: string;
+  readonly source_version: string;
+  readonly title: string;
+  readonly available_at: string;
+  readonly text: string;
+}
+export interface WlPair {
+  readonly pair_id: string;
+  readonly page: string;
+  readonly entity_id: string;
+  readonly assertion_index: number;
+  readonly assertion_text: string;
+  readonly cited_snippets: readonly WlSnippet[];
+  readonly candidate: WlCandidate;
+}
+export interface WlPairsDocument {
+  readonly schema_name: typeof WL_PAIRS_SCHEMA;
+  readonly schema_version: typeof WL_PAIRS_VERSION;
+  readonly generated_at: string;
+  readonly pack_hash: string;
+  readonly pairs: readonly WlPair[];
+}
+
+const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+
+/** Newest version per source id among `sources`, newest `available_at` first, then id. */
+function newestCandidates(sources: readonly PackSource[]): PackSource[] {
+  const byId = new Map<string, PackSource>();
+  for (const source of sources) {
+    const current = byId.get(source.id);
+    if (!current || Number(source.source_version) > Number(current.source_version))
+      byId.set(source.id, source);
+  }
+  return [...byId.values()].sort(
+    (a, b) => instantOf(b.available_at) - instantOf(a.available_at) || a.id.localeCompare(b.id),
+  );
+}
+
+export function buildWlPairs(
+  vault: LoadedVault,
+  pack: LoadedSourcePack,
+  options: { maxNewSources: number },
+): WlPair[] {
+  const pairs: WlPair[] = [];
+  for (const page of vault.pages) {
+    if (page.kind !== "entities" || !page.frontmatter.ok || page.id === null) continue;
+    const generatedAt = page.frontmatter.frontmatter.generated_at;
+    if (typeof generatedAt !== "string") continue;
+    const since = instantOf(generatedAt);
+    const cited = new Set(
+      page.assertions.flatMap((a) => a.citations.map((c) => `${c.source_id}@${c.source_version}`)),
+    );
+    const candidates = newestCandidates(
+      pack
+        .sourcesFor(page.id)
+        .filter(
+          (s) => instantOf(s.available_at) > since && !cited.has(`${s.id}@${s.source_version}`),
+        ),
+    ).slice(0, options.maxNewSources);
+    if (candidates.length === 0) continue;
+    for (const assertion of page.assertions) {
+      const assertionText = assertion.text.slice(0, ASSERTION_CHARS);
+      const snippets: WlSnippet[] = [];
+      for (const citation of assertion.citations) {
+        const text = resolveCitation(pack.text, citation);
+        if (text === null) continue;
+        snippets.push({
+          source_id: citation.source_id,
+          source_version: citation.source_version,
+          start: citation.start,
+          end: citation.end,
+          text: text.slice(0, SNIPPET_CHARS),
+        });
+      }
+      for (const source of candidates) {
+        const ref = `${source.id}@${source.source_version}`;
+        pairs.push({
+          pair_id: sha256(`${page.path}|${assertion.index}|${assertionText}|${ref}`),
+          page: page.path,
+          entity_id: page.id,
+          assertion_index: assertion.index,
+          assertion_text: assertionText,
+          cited_snippets: snippets.slice(0, 12),
+          candidate: {
+            source_id: source.id,
+            source_version: source.source_version,
+            title: source.title,
+            available_at: source.available_at,
+            text: source.raw_text.slice(0, CANDIDATE_CHARS),
+          },
+        });
+      }
+    }
+  }
+  return pairs;
+}
+
+export function pairsDocument(
+  pairs: readonly WlPair[],
+  pack: LoadedSourcePack,
+  generatedAt: string,
+): WlPairsDocument {
+  return {
+    schema_name: WL_PAIRS_SCHEMA,
+    schema_version: WL_PAIRS_VERSION,
+    generated_at: generatedAt,
+    pack_hash: pack.pack.pack_hash,
+    pairs,
+  };
+}
