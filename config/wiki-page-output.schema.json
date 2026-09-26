@@ -1,0 +1,42 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/wiki-page-output-v1.json",
+  "title": "Wiki page provider output",
+  "description": "What the synthesize operation must return for one wiki page: assertions with verbatim quotes. Byte spans are computed by the generator, never by the model.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["assertions", "confidence"],
+  "properties": {
+    "confidence": { "enum": ["high", "medium", "low"] },
+    "assertions": {
+      "type": "array",
+      "maxItems": 40,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["section", "text", "quotes"],
+        "properties": {
+          "section": { "type": "string", "minLength": 1, "maxLength": 40 },
+          "text": { "type": "string", "minLength": 1, "maxLength": 600 },
+          "quotes": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 6,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["source_id", "quote"],
+              "properties": {
+                "source_id": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                },
+                "quote": { "type": "string", "minLength": 8, "maxLength": 400 }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

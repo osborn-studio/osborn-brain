@@ -48,6 +48,11 @@ function requireVaultRoot(vaultRoot: string): string {
   return path.resolve(vaultRoot);
 }
 
+/** Read-only check that `vaultRoot` is an absolute, real (non-symlinked) directory. */
+export function validateVaultRoot(vaultRoot: string): string {
+  return requireVaultRoot(vaultRoot);
+}
+
 export function initWikiLayer(options: { vaultRoot: string; now?: () => string }): WikiInitResult {
   const vaultRoot = requireVaultRoot(options.vaultRoot);
   const now = options.now ?? (() => new Date().toISOString());
