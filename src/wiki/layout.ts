@@ -2,14 +2,7 @@
  * page frontmatter validation. Never overwrites, never touches paths outside `wiki/`.
  * Contract: wiki-templates/SCHEMA.md and docs/superpowers/specs/2026-09-25-wiki-layer-design.md.
  */
-import {
-  appendFileSync,
-  copyFileSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  realpathSync,
-} from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseDocument } from "yaml";
 
@@ -63,34 +56,48 @@ export function initWikiLayer(options: { vaultRoot: string; now?: () => string }
   const existing: string[] = [];
   const relative = (target: string) => path.relative(vaultRoot, target).split(path.sep).join("/");
 
-  if (existsSync(wikiRoot)) {
-    const stat = lstatSync(wikiRoot);
-    if (!stat.isDirectory() || stat.isSymbolicLink())
-      throw new WikiLayerError("wiki_root_conflict");
-    existing.push(relative(wikiRoot));
-  } else {
-    mkdirSync(wikiRoot, { mode: 0o755 });
-    created.push(relative(wikiRoot));
-  }
-  for (const dir of WIKI_DIRECTORIES) {
-    const target = path.join(wikiRoot, dir);
-    if (existsSync(target)) {
-      if (!lstatSync(target).isDirectory()) throw new WikiLayerError("wiki_root_conflict");
-      existing.push(relative(target));
-    } else {
-      mkdirSync(target, { mode: 0o755 });
-      created.push(relative(target));
+  // lstat, never stat/existsSync: a symlink (dangling or not) inside wiki/ would let a
+  // copy or mkdir land outside the owned area, so any symlink is a conflict.
+  const entry = (target: string) => {
+    try {
+      return lstatSync(target);
+    } catch {
+      return null;
     }
-  }
+  };
+  const ensureDirectory = (target: string) => {
+    const stat = entry(target);
+    if (stat) {
+      if (stat.isSymbolicLink() || !stat.isDirectory())
+        throw new WikiLayerError("wiki_root_conflict");
+      existing.push(relative(target));
+      return;
+    }
+    try {
+      mkdirSync(target, { mode: 0o755 });
+    } catch {
+      throw new WikiLayerError("wiki_root_conflict");
+    }
+    created.push(relative(target));
+  };
+  ensureDirectory(wikiRoot);
+  for (const dir of WIKI_DIRECTORIES) ensureDirectory(path.join(wikiRoot, dir));
   for (const file of WIKI_ROOT_FILES) {
     const target = path.join(wikiRoot, file);
-    if (existsSync(target)) {
+    const stat = entry(target);
+    if (stat) {
+      if (stat.isSymbolicLink()) throw new WikiLayerError("wiki_root_conflict");
       existing.push(relative(target));
       continue;
     }
-    copyFileSync(templatePath(file), target);
-    if (file === "log.md")
-      appendFileSync(target, `- ${now()} init wiki layer (${WIKI_LAYER_VERSION})\n`);
+    let content = readFileSync(templatePath(file), "utf8");
+    if (file === "log.md") content += `- ${now()} init wiki layer (${WIKI_LAYER_VERSION})\n`;
+    try {
+      // Exclusive create: refuses to follow anything that appeared since the lstat.
+      writeFileSync(target, content, { flag: "wx", mode: 0o644 });
+    } catch {
+      throw new WikiLayerError("wiki_root_conflict");
+    }
     created.push(relative(target));
   }
   created.sort();
@@ -113,12 +120,20 @@ export function validateWikiFrontmatter(
   kind: WikiPageKind,
   markdown: string,
 ): WikiFrontmatterResult {
-  if (!markdown.startsWith("---\n")) return { ok: false, errors: ["frontmatter: missing"] };
-  const closing = markdown.indexOf("\n---\n", 4);
+  // Windows or Obsidian edits may save CRLF; the YAML content is unchanged, so normalize.
+  const text = markdown.replace(/\r\n/g, "\n");
+  if (!text.startsWith("---\n")) return { ok: false, errors: ["frontmatter: missing"] };
+  const closing = text.indexOf("\n---\n", 4);
   if (closing === -1) return { ok: false, errors: ["frontmatter: missing closing delimiter"] };
-  const parsed = parseDocument(markdown.slice(4, closing));
+  const parsed = parseDocument(text.slice(4, closing));
   if (parsed.errors.length > 0) return { ok: false, errors: ["frontmatter: invalid yaml"] };
-  const value = parsed.toJS() as unknown;
+  let value: unknown;
+  try {
+    // Unresolved aliases and expansion limits surface here, not in parse errors.
+    value = parsed.toJS() as unknown;
+  } catch {
+    return { ok: false, errors: ["frontmatter: invalid yaml"] };
+  }
   if (!value || typeof value !== "object" || Array.isArray(value))
     return { ok: false, errors: ["frontmatter: must be a mapping"] };
   const fm = value as Record<string, unknown>;

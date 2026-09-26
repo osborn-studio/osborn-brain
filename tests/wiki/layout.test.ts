@@ -192,3 +192,35 @@ test("frontmatter validation names the missing or malformed fields without echoi
   );
   expect(themePage).toMatchObject({ ok: false, errors: ["page_id: required"] });
 });
+
+test("a dangling symlink inside wiki/ is refused instead of being followed outside the owned area", () => {
+  const root = vault();
+  mkdirSync(path.join(root, "wiki"));
+  const outside = path.join(root, "outside.md");
+  symlinkSync(outside, path.join(root, "wiki", "index.md"));
+  expect(() => initWikiLayer({ vaultRoot: root, now })).toThrow(
+    new WikiLayerError("wiki_root_conflict"),
+  );
+  expect(existsSync(outside)).toBe(false);
+  // A directory entry that is a symlink is refused too, in a fresh vault.
+  const root2 = vault();
+  mkdirSync(path.join(root2, "wiki"));
+  const elsewhere = path.join(root2, "elsewhere");
+  mkdirSync(elsewhere);
+  symlinkSync(elsewhere, path.join(root2, "wiki", "entities"));
+  expect(() => initWikiLayer({ vaultRoot: root2, now })).toThrow(
+    new WikiLayerError("wiki_root_conflict"),
+  );
+  expect(readdirSync(elsewhere)).toEqual([]);
+});
+
+test("frontmatter validation survives YAML aliases and CRLF line endings", () => {
+  const alias =
+    '---\npage_id: *missing\nsources: []\nconfidence: "low"\ngenerated_by: "owner"\ngenerated_at: "2026-09-25T00:00:00.000Z"\nlast_lint_at: null\n---\n\nbody\n';
+  expect(validateWikiFrontmatter("themes", alias)).toEqual({
+    ok: false,
+    errors: ["frontmatter: invalid yaml"],
+  });
+  const crlf = readFileSync(templatePath("themes/_template.md"), "utf8").replace(/\n/g, "\r\n");
+  expect(validateWikiFrontmatter("themes", crlf)).toMatchObject({ ok: true });
+});
