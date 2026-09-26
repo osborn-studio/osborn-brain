@@ -1,0 +1,120 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/wiki-revision-queue-v1.json",
+  "title": "Wiki revision suggestion queue",
+  "description": "Revision suggestions produced by brain-wiki-lint from WL answers. WikiRevision-compatible shape; status is always proposed. Nothing here edits a page.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_name", "schema_version", "generated_at", "suggestions"],
+  "properties": {
+    "schema_name": {
+      "const": "brain-wiki-revision-queue"
+    },
+    "schema_version": {
+      "const": "1.0"
+    },
+    "generated_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "suggestions": {
+      "type": "array",
+      "maxItems": 5000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "idempotency_key",
+          "question",
+          "text",
+          "source_version_ids",
+          "claim_references",
+          "change_reason",
+          "dispute_scope",
+          "status",
+          "confidence",
+          "verdict"
+        ],
+        "properties": {
+          "idempotency_key": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "question": {
+            "const": "WL"
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          },
+          "source_version_ids": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f-]{36}@[1-9][0-9]{0,8}$"
+            }
+          },
+          "claim_references": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "source_id", "source_version", "start", "end", "quote"],
+              "properties": {
+                "kind": {
+                  "const": "source_span"
+                },
+                "source_id": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                },
+                "source_version": {
+                  "type": "string",
+                  "pattern": "^[1-9][0-9]{0,8}$"
+                },
+                "start": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "end": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "quote": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                }
+              }
+            }
+          },
+          "change_reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400
+          },
+          "dispute_scope": {
+            "type": "string",
+            "pattern": "^wiki/entities/(?!\\.)[^/\\\\]+\\.md$",
+            "maxLength": 300
+          },
+          "status": {
+            "const": "proposed"
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "verdict": {
+            "enum": ["contradicts", "superseded"]
+          }
+        }
+      }
+    }
+  }
+}
