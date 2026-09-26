@@ -1,6 +1,6 @@
 /** Monthly wiki lint: deterministic checks, WL pair export, WL answer ingestion. Thin argument
  * parser over `runWikiLint`; never calls a model; stdout carries counts and paths only. */
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { runWikiLint } from "../wiki/lint/run.ts";
 import { loadSourcePack, WikiGeneratorError } from "../wiki/source-pack.ts";
@@ -11,6 +11,23 @@ const failure = (exitCode: number, code: string) => ({
 });
 const absolute = (value: string | undefined): value is string =>
   typeof value === "string" && value !== "" && path.isAbsolute(value) && !value.includes("\0");
+/** Real path of the file, or of its nearest existing ancestor joined with the rest. */
+function canonicalPath(file: string): string {
+  const resolved = path.resolve(file);
+  let existing = resolved;
+  let rest = "";
+  for (;;) {
+    try {
+      return path.join(realpathSync(existing), rest);
+    } catch {
+      const parent = path.dirname(existing);
+      if (parent === existing) return resolved;
+      rest = path.join(path.basename(existing), rest);
+      existing = parent;
+    }
+  }
+}
+
 const FLAGS = [
   "--vault-root",
   "--pack",
@@ -57,10 +74,11 @@ function parseArgs(args: readonly string[], todayDefault: string): Parsed | null
   const wlAnswers = optionalPath("--wl-answers");
   const queueOut = optionalPath("--queue-out");
   if (pairsOut === null || wlAnswers === null || queueOut === null) return null;
-  // Inputs and outputs must be distinct files, compared on their normalized paths.
+  // Inputs and outputs must be distinct files, compared on their real paths so that a
+  // symlinked directory cannot alias the source pack (or the answers) as an output.
   const distinct = [pack, pairsOut, queueOut, wlAnswers]
     .filter((f): f is string => f !== undefined)
-    .map((f) => path.resolve(f));
+    .map(canonicalPath);
   if (new Set(distinct).size !== distinct.length) return null;
   const today = values.get("--today") ?? todayDefault;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(today) || Number.isNaN(Date.parse(`${today}T00:00:00Z`)))

@@ -140,3 +140,20 @@ test("input and output paths may not overlap", async () => {
   ).toEqual(invalidArgs);
   expect(readFileSync(packFile, "utf8")).toContain("alpha-wiki-source-pack");
 });
+
+test("path collisions are detected through symlinked directories", async () => {
+  const { vault, packFile } = await fixture();
+  const { symlinkSync } = await import("node:fs");
+  const alias = path.join(dir("wiki-lint-cli-alias-"), "packs");
+  symlinkSync(path.dirname(packFile), alias);
+  const result = await runWikiLintCli([
+    "--vault-root",
+    vault,
+    "--pack",
+    path.join(alias, "pack.json"),
+    "--pairs-out",
+    packFile,
+  ]);
+  expect(result).toEqual({ exitCode: 2, output: '{"error":{"code":"invalid_arguments"}}' });
+  expect(readFileSync(packFile, "utf8")).toContain("alpha-wiki-source-pack");
+});
