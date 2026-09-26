@@ -1,0 +1,33 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/feedback-event-v1.json",
+  "title": "Feedback event (§5.8 projection)",
+  "description": "One row of the read-only feedback-event view: PA reader events and local reading labels normalized to the master-plan §5.8 shape.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["item_id", "event_type", "phase", "reason", "source_channel", "occurred_at"],
+  "properties": {
+    "item_id": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "event_type": {
+      "enum": [
+        "read",
+        "unread",
+        "star",
+        "unstar",
+        "archive",
+        "unarchive",
+        "worth_reading",
+        "defer",
+        "irrelevant",
+        "owner_judgment"
+      ]
+    },
+    "phase": { "enum": ["pre_read", "post_read", null] },
+    "reason": { "type": "string", "maxLength": 1024 },
+    "source_channel": { "enum": ["pa_reader", "brain_local"] },
+    "occurred_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    }
+  }
+}

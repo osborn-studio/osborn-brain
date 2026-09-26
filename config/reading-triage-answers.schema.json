@@ -1,0 +1,81 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://osborn.local/schemas/reading-triage-answers-v1.json",
+  "title": "Reading triage answers",
+  "description": "Per-item Jev shadow triage produced by OsbornAlpha scripts/reading/judge-triage.ts from a brain-reading-triage-items file.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_name",
+    "schema_version",
+    "generated_at",
+    "items_hash",
+    "question_version",
+    "theses",
+    "answers"
+  ],
+  "properties": {
+    "schema_name": { "const": "alpha-reading-triage-answers" },
+    "schema_version": { "const": "1.0" },
+    "generated_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})$"
+    },
+    "items_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "question_version": { "type": "string", "pattern": "^triage/[0-9]+\\.[0-9]+$" },
+    "theses": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["thesis_id", "title"],
+        "properties": {
+          "thesis_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "title": { "type": "string", "maxLength": 500 }
+        }
+      }
+    },
+    "answers": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["item_id", "triage", "verdicts", "backend_model", "cost_micros"],
+        "properties": {
+          "item_id": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "triage": { "enum": ["read", "skip", "abstain"] },
+          "verdicts": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "thesis_id",
+                "relevant",
+                "counter",
+                "novel",
+                "p_relevant",
+                "p_counter",
+                "p_novel"
+              ],
+              "properties": {
+                "thesis_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                "relevant": { "enum": [true, false, null] },
+                "counter": { "enum": [true, false, null] },
+                "novel": { "enum": [true, false, null] },
+                "p_relevant": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+                "p_counter": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+                "p_novel": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
+              }
+            }
+          },
+          "backend_model": { "type": "string", "minLength": 1, "maxLength": 100 },
+          "cost_micros": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
+  }
+}
