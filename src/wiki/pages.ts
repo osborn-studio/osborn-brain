@@ -3,7 +3,7 @@
  * `generator_prompt` fields used for idempotency.
  */
 import { createHash } from "node:crypto";
-import { stringify } from "yaml";
+import { parseDocument, stringify } from "yaml";
 import { type Citation, formatCitation } from "./citations.ts";
 import { validateWikiFrontmatter, type WikiPageKind } from "./layout.ts";
 import { canonicalJson, type PackCompany, WikiGeneratorError } from "./source-pack.ts";
@@ -151,6 +151,25 @@ export function renderThemePage(input: RenderBase & { page_id: string; title: st
     input_hash: input.input_hash,
     generator_prompt: PROMPT_VERSION,
   })}\n# ${oneLine(input.title)}\n\n${body(THEME_SECTIONS, input.assertions)}`;
+}
+
+/** The `entity_id` of an existing company page, read without requiring the rest of the
+ * frontmatter to be valid, so a damaged page is regenerated in place rather than duplicated. */
+export function readEntityId(markdown: string): string | null {
+  const text = markdown.replace(/\r\n/g, "\n");
+  if (!text.startsWith("---\n")) return null;
+  const closing = text.indexOf("\n---\n", 4);
+  if (closing === -1) return null;
+  try {
+    const parsed = parseDocument(text.slice(4, closing));
+    if (parsed.errors.length > 0) return null;
+    const value = parsed.toJS() as unknown;
+    if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+    const id = (value as Record<string, unknown>).entity_id;
+    return typeof id === "string" && id !== "" ? id : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The idempotency state of an existing page, or null when it must be (re)generated. */

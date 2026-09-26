@@ -527,6 +527,37 @@ test("raising the source text limit regenerates pages", async () => {
   expect(required(result.pages[0]).action).toBe("updated");
 });
 
+test("a page with broken frontmatter but a readable entity_id is regenerated in place, not duplicated", async () => {
+  const root = vault();
+  const pack = loaded({ companies: 1, sources: [{ n: 1, company: 1, text: TEXT(1) }] });
+  const first = await run(root, pack, new FakeProvider(pack));
+  const page = required(first.pages[0]);
+  writeFileSync(
+    path.join(root, page.path),
+    read(root, page.path).replace(/^confidence: .*\n/m, ""),
+  );
+  const second = await run(root, pack, new FakeProvider(pack));
+  expect(required(second.pages[0])).toMatchObject({ path: page.path, action: "regenerated" });
+  expect(readdirSync(path.join(root, "wiki/entities"))).toEqual([path.basename(page.path)]);
+});
+
+test("the theme page is regenerated when upstream page content changes under the same input hash", async () => {
+  const root = vault();
+  const pack = loaded({ companies: 1, sources: [{ n: 1, company: 1, text: TEXT(1) }] });
+  const first = await run(root, pack, new FakeProvider(pack));
+  const page = required(first.pages[0]);
+  // An owner edits an assertion by hand but keeps the frontmatter intact.
+  writeFileSync(
+    path.join(root, page.path),
+    read(root, page.path).replace("营收同比增长 12%。", "营收同比增长约一成。"),
+  );
+  const provider = new FakeProvider(pack);
+  const second = await run(root, pack, provider);
+  expect(required(second.pages[0]).action).toBe("unchanged");
+  expect(required(second.pages[1])).toMatchObject({ key: THEME_PAGE_ID, action: "updated" });
+  expect(provider.requests).toHaveLength(1);
+});
+
 test("refuses to write over a symlink inside wiki/", async () => {
   const root = vault();
   const pack = loaded({ companies: 1, sources: [{ n: 1, company: 1, text: TEXT(1) }] });

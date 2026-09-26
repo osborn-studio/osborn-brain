@@ -71,6 +71,8 @@ Brain 加载时：Schema 校验；`content_hash` 必须等于 `sha256(raw_text)`
 
 `input_hash = sha256(规范 JSON {generator: "brain-wiki-generator/1.0", prompt: "brain-wiki-page-prompt/1.0", kind, key, sources: [id@version …排序], model, subject})`，公司页的 `subject` = 名称/别名/市场/LEI/代码，实体表改动同样触发重生成。主题页的 `sources` 为其 state 中全部 `id@version`，且 key 里包含各公司页的 `input_hash`（上游变了主题页才重算）。
 
+公司页路径以 frontmatter 里的 `entity_id` 为准：已有页面的公司沿用原路径（即使其它 frontmatter 字段损坏），新公司才取新 slug；主题页的哈希还包含各公司页的实际断言与引用（人工改动正文会触发主题页重算）。
+
 运行前读取已存在页面 frontmatter：`input_hash` 相同 → `unchanged`，不调用模型、不写文件、不追加日志。因此同一包、同一模型重复运行 = 0 次调用（验收项）。frontmatter 无法解析或缺 `input_hash`（含人工改动）→ 视为需重生成，并在结果里标 `regenerated_manual_edit`，日志动作写 `regenerate`。
 
 ## 写入 / Writes

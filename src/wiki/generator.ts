@@ -23,19 +23,14 @@ import {
   strictOutputValidator,
 } from "../local-console/provider.ts";
 import { byteSpan, type Citation, extractCitations, resolveCitation } from "./citations.ts";
-import {
-  initWikiLayer,
-  validateVaultRoot,
-  validateWikiFrontmatter,
-  WikiLayerError,
-  type WikiPageKind,
-} from "./layout.ts";
+import { initWikiLayer, validateVaultRoot, WikiLayerError, type WikiPageKind } from "./layout.ts";
 import {
   CONFIDENCES,
   type Confidence,
   ENTITY_SECTIONS,
   inputHash,
   type RenderedAssertion,
+  readEntityId,
   readPageState,
   renderEntityPage,
   renderThemePage,
@@ -236,9 +231,8 @@ function existingEntityPaths(vaultRoot: string): {
     const file = lstatOrNull(path.join(dir, name));
     if (file === null || file.isSymbolicLink() || !file.isFile())
       throw new WikiGeneratorError("wiki_write_conflict", `wiki/entities/${name}`);
-    const result = validateWikiFrontmatter("entities", readFileSync(path.join(dir, name), "utf8"));
-    const entityId = result.ok ? result.frontmatter.entity_id : null;
-    if (typeof entityId === "string" && !byEntity.has(entityId))
+    const entityId = readEntityId(readFileSync(path.join(dir, name), "utf8"));
+    if (entityId !== null && !byEntity.has(entityId))
       byEntity.set(entityId, `wiki/entities/${name}`);
   }
   return { byEntity, slugs };
@@ -460,6 +454,7 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
 
   // Phase 2: theme page over the company pages that exist (or, in a dry run, would exist).
   const upstream: ThemeCompanyInput[] = [];
+  const upstreamEvidence: { entity_id: string; assertions: unknown[] }[] = [];
   const cited = new Map<string, PackSource>();
   const snippets = new Map<string, string[]>();
   for (const { plan, company } of entityPlans) {
@@ -468,6 +463,10 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
     if (markdown === null) continue;
     const assertions = pageAssertions(markdown);
     upstream.push({ company, assertions: assertions.map((a) => a.text) });
+    upstreamEvidence.push({
+      entity_id: company.entity_id,
+      assertions: assertions.map((a) => ({ text: a.text, citations: a.citations })),
+    });
     for (const assertion of assertions)
       for (const citation of assertion.citations) {
         const source = pack.source(citation.source_id, citation.source_version);
@@ -491,11 +490,18 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
       dropped_quotes: 0,
     });
   } else {
+    // The theme depends on what the company pages actually say, not only on their inputs:
+    // the same input hash can carry different assertions after a manual edit or regeneration.
     const themeHash = inputHash({
       kind: "themes",
       key: THEME_PAGE_ID,
       sources: entityPlans.map((e) => e.plan.hash),
       model,
+      subject: {
+        upstream: upstreamEvidence,
+        snippets: [...snippets.entries()].sort(([a], [b]) => a.localeCompare(b)),
+        limits: { maxSources: limits.maxSources, maxChars: limits.maxChars },
+      },
     });
     const plan = planFor("themes", THEME_PAGE_ID, THEME_PATH, vaultRoot, themeHash);
     const themeSnippets: ThemeSnippet[] = [...cited.values()]
