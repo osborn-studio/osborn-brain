@@ -188,3 +188,19 @@ test("compareInputsFor keeps versionless candidates in the comparison population
   // Same ids as the export's `excluded` entries, so totals and unjudged counts agree.
   expect(compareInputsFor(view).items.map((i) => i.item_id)).toEqual(["cnt_A", "e2", "cnt_C"]);
 });
+
+test("an over-long source URL is exported as null so the document stays schema-valid", () => {
+  const doc = buildTriageItems({
+    plan: plan([
+      candidate({
+        entry_id: "e1",
+        version_id: "ver_1",
+        source_url: `https://example.test/${"a".repeat(5000)}`,
+      }),
+    ]),
+    sources: new Map([["ver_1", source({})]]),
+    generatedAt: "2026-09-26T00:00:00.000Z",
+  });
+  expect(doc.items[0]?.source_url).toBeNull();
+  expect(new Ajv({ strict: true }).validate(itemsSchema, doc)).toBe(true);
+});

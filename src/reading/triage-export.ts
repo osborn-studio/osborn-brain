@@ -9,6 +9,7 @@ import { itemIdFor } from "./feedback-events.ts";
 export const TRIAGE_ITEMS_SCHEMA = "brain-reading-triage-items" as const;
 export const TRIAGE_ITEMS_VERSION = "1.0" as const;
 const TEXT_CHARS = 24_000;
+const URL_CHARS = 4_000;
 
 export interface TriageSource {
   readonly text: string;
@@ -103,7 +104,8 @@ export function buildTriageItems(input: {
       item_id: itemId,
       version_id: c.version_id,
       title: c.title.slice(0, 2000),
-      source_url: c.source_url,
+      // The inbox accepts URLs up to 8 192 chars; the contract carries 4 000. Display metadata only, never truncated into a wrong URL.
+      source_url: c.source_url !== null && c.source_url.length > URL_CHARS ? null : c.source_url,
       text: truncateChars(source.text, TEXT_CHARS),
       body_sha256: c.body_sha256,
       local: {
