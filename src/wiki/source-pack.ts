@@ -12,7 +12,8 @@ export type WikiGeneratorErrorCode =
   | "pack_not_public"
   | "invalid_vault_root"
   | "wiki_root_conflict"
-  | "wiki_write_conflict";
+  | "wiki_write_conflict"
+  | "wiki_missing";
 
 export class WikiGeneratorError extends Error {
   constructor(
