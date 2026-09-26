@@ -109,6 +109,12 @@ test("invalid vault roots are refused before anything is written", () => {
   expect(() => initWikiLayer({ vaultRoot: path.join(root, "link"), now })).toThrow(
     new WikiLayerError("invalid_vault_root"),
   );
+  // A real directory reached through a symlinked ancestor is refused too.
+  mkdirSync(path.join(real, "vault"));
+  expect(() => initWikiLayer({ vaultRoot: path.join(root, "link", "vault"), now })).toThrow(
+    new WikiLayerError("invalid_vault_root"),
+  );
+  expect(existsSync(path.join(real, "vault", "wiki"))).toBe(false);
   expect(existsSync(path.join(real, "wiki"))).toBe(false);
   writeFileSync(path.join(real, "wiki"), "not a directory");
   expect(() => initWikiLayer({ vaultRoot: real, now })).toThrow(
