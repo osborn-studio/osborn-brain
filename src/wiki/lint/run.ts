@@ -222,6 +222,11 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
     const current = readExisting(reportAbs, reportPath);
     if (current !== null && (sameDay === null || current !== sameDay.markdown))
       throw new WikiGeneratorError("wiki_write_conflict", reportPath);
+    // The log must be appendable before any change is made, or changes would go unlogged.
+    const logPath = assertOwnedPath(vault.vaultRoot, "wiki/log.md");
+    const logStat = lstatOrNull(logPath);
+    if (logStat === null || logStat.isSymbolicLink() || !logStat.isFile())
+      throw new WikiGeneratorError("wiki_write_conflict", "wiki/log.md");
     if (options.pairsOut !== undefined) writeOperatorFile(options.pairsOut, pairsDoc);
     if (options.queueOut !== undefined && options.wlAnswers !== undefined)
       writeOperatorFile(options.queueOut, queueDocument(suggestions, at));
@@ -244,13 +249,8 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
       writeAtomic(reportAbs, report);
       logLines.push(`- ${at} lint-report ${reportPath}\n`);
     }
-    if (logLines.length > 0) {
-      const logPath = assertOwnedPath(vault.vaultRoot, "wiki/log.md");
-      const stat = lstatOrNull(logPath);
-      if (stat === null || stat.isSymbolicLink() || !stat.isFile())
-        throw new WikiGeneratorError("wiki_write_conflict", "wiki/log.md");
+    if (logLines.length > 0)
       writeFileSync(logPath, logLines.join(""), { encoding: "utf8", flag: "a" });
-    }
   }
 
   return {

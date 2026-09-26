@@ -85,9 +85,8 @@ export function buildWlPairs(
     const generatedAt = page.frontmatter.frontmatter.generated_at;
     if (typeof generatedAt !== "string") continue;
     const since = instantOf(generatedAt);
-    const cited = new Set(
-      page.assertions.flatMap((a) => a.citations.map((c) => `${c.source_id}@${c.source_version}`)),
-    );
+    // Every citation on the page excludes a source, including standalone citation lines.
+    const cited = new Set(page.citations.map((c) => `${c.source_id}@${c.source_version}`));
     const candidates = newestCandidates(
       pack
         .sourcesFor(page.id)

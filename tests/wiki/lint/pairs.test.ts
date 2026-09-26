@@ -146,3 +146,14 @@ test("pages with non-ascii or spaced names still export a schema-valid document"
   const doc = pairsDocument(pairs, pack, "2026-09-26T00:00:00.000Z");
   expect(new Ajv({ strict: true }).validate(pairsSchema, doc)).toBe(true);
 });
+
+test("a source cited on a standalone line is not a WL candidate", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1, [later(11, 1, 21), later(12, 1, 22)]);
+  const { writeFileSync, readFileSync } = await import("node:fs");
+  const page = `${root}/wiki/entities/synthetic-company-1.md`;
+  writeFileSync(page, `${readFileSync(page, "utf8")}\n^[source:${sourceId(12)}@1#0-5]\n`);
+  const pairs = buildWlPairs(loadVault(root), pack, { maxNewSources: 5 });
+  expect(new Set(pairs.map((p) => p.candidate.source_id))).toEqual(new Set([sourceId(11)]));
+});

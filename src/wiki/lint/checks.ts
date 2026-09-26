@@ -85,16 +85,16 @@ export function lintChecks(
   // names one path, a bare name reaches every page with that basename.
   const inbound = new Set<string>();
   const inventory = options.linkTargetsFrom ?? vault;
-  for (const page of inventory.pages)
-    for (const link of page.wikilinks) {
-      const normalized = link.replace(/^wiki\//, "").replace(/\.md$/, "");
-      if (normalized.includes("/")) inbound.add(normalized);
-      else
-        for (const candidate of inventory.pages) {
-          const rel = candidate.path.replace(/^wiki\//, "").replace(/\.md$/, "");
-          if ((rel.split("/").pop() ?? rel) === normalized) inbound.add(rel);
-        }
-    }
+  const allLinks = [...inventory.rootLinks, ...inventory.pages.flatMap((p) => p.wikilinks)];
+  for (const link of allLinks) {
+    const normalized = link.replace(/^wiki\//, "").replace(/\.md$/, "");
+    if (normalized.includes("/")) inbound.add(normalized);
+    else
+      for (const candidate of inventory.pages) {
+        const rel = candidate.path.replace(/^wiki\//, "").replace(/\.md$/, "");
+        if ((rel.split("/").pop() ?? rel) === normalized) inbound.add(rel);
+      }
+  }
   const entityCited = new Set<string>();
   for (const page of vault.pages)
     if (page.kind === "entities") for (const c of page.citations) entityCited.add(refOf(c));

@@ -152,3 +152,14 @@ test("inbound links are resolved like targets before deciding orphans", async ()
   edit(root, ENTITY, (s) => s.replace("[[wiki/concepts/foo.md]]", "[[themes/foo]]"));
   expect(codes(lintChecks(loadVault(root), pack))).toEqual(["broken_link", "orphan_page"]);
 });
+
+test("a page linked only from index.md is not an orphan", async () => {
+  const root = vault();
+  const { pack } = await generatedVault(root, 1);
+  const { writeFileSync, appendFileSync } = await import("node:fs");
+  const concept = `---\npage_id: "bar"\nsources: []\nconfidence: "low"\ngenerated_by: "owner"\ngenerated_at: "2026-09-25T00:00:00.000Z"\nlast_lint_at: null\n---\n\n# Bar\n`;
+  writeFileSync(path.join(root, "wiki/concepts/bar.md"), concept);
+  expect(codes(lintChecks(loadVault(root), pack))).toEqual(["orphan_page"]);
+  appendFileSync(path.join(root, "wiki/index.md"), "\n- [[concepts/bar]]\n");
+  expect(codes(lintChecks(loadVault(root), pack))).toEqual([]);
+});

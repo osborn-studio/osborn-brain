@@ -42,6 +42,8 @@ export interface LoadedVault {
   readonly wikiRoot: string;
   readonly pages: readonly WikiPage[];
   readonly rootFiles: readonly string[];
+  /** Wikilinks found in the root files (index.md etc.): navigation counts as inbound links. */
+  readonly rootLinks: readonly string[];
 }
 
 const WIKILINK = /\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]/g;
@@ -132,5 +134,8 @@ export function loadVault(vaultRootInput: string): LoadedVault {
     const stat = lstatOrNull(path.join(wikiRoot, file));
     return stat !== null && stat.isFile() && !stat.isSymbolicLink();
   });
-  return { vaultRoot, wikiRoot, pages, rootFiles };
+  const rootLinks = rootFiles.flatMap((file) =>
+    parseWikilinks(readFileSync(path.join(wikiRoot, file), "utf8")),
+  );
+  return { vaultRoot, wikiRoot, pages, rootFiles, rootLinks };
 }

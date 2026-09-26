@@ -594,3 +594,19 @@ test("a vault directory whose name starts with two dots is still inside the vaul
   ).rejects.toThrow(/invalid_output_path/);
   expect(existsSync(path.join(root, "..cache", "pairs.json"))).toBe(false);
 });
+
+test("a broken log destination is detected before anything is written", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1);
+  const page = path.join(root, "wiki/entities/synthetic-company-1.md");
+  const before = readFileSync(page, "utf8");
+  rmSync(path.join(root, "wiki/log.md"));
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(path.join(root, "wiki/log.md"));
+  await expect(
+    runWikiLint({ vaultRoot: root, pack, now: () => NOW, today: "2026-09-26", maxNewSources: 5 }),
+  ).rejects.toThrow(/wiki_write_conflict/);
+  expect(readFileSync(page, "utf8")).toBe(before);
+  expect(existsSync(path.join(root, "wiki/queries/lint-2026-09-26.md"))).toBe(false);
+});
