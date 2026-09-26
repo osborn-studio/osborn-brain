@@ -1,0 +1,147 @@
+/** Deterministic wiki lint checks. Pure: vault model + source pack in, findings out. */
+import { type Citation, formatCitation, resolveCitation } from "../citations.ts";
+import { instantOf, type LoadedSourcePack } from "../source-pack.ts";
+import type { LoadedVault, WikiPage } from "./vault.ts";
+
+export type LintCode =
+  | "frontmatter_invalid"
+  | "no_sources"
+  | "citation_unresolved"
+  | "citation_source_changed"
+  | "sources_mismatch"
+  | "broken_link"
+  | "orphan_page"
+  | "theme_citation_unbacked"
+  | "stale_page";
+
+export interface LintFinding {
+  readonly code: LintCode;
+  readonly page: string;
+  /** Citation text, link target or null when the finding concerns the whole page. */
+  readonly location: string | null;
+  readonly detail: string;
+}
+
+const GENERATED_PREFIX = "brain-wiki-";
+const refOf = (c: Citation) => `${c.source_id}@${c.source_version}`;
+
+function isGenerated(page: WikiPage): boolean {
+  return (
+    page.frontmatter.ok &&
+    typeof page.frontmatter.frontmatter.generated_by === "string" &&
+    page.frontmatter.frontmatter.generated_by.startsWith(GENERATED_PREFIX)
+  );
+}
+
+function stringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+/** Newest version of a source id present in the pack, by numeric version. */
+function newestVersion(pack: LoadedSourcePack, id: string): string | null {
+  let newest: string | null = null;
+  for (const source of pack.pack.sources)
+    if (source.id === id && (newest === null || Number(source.source_version) > Number(newest)))
+      newest = source.source_version;
+  return newest;
+}
+
+function linkTargets(vault: LoadedVault): Set<string> {
+  const targets = new Set<string>();
+  for (const page of vault.pages) {
+    const rel = page.path.replace(/^wiki\//, "").replace(/\.md$/, "");
+    targets.add(rel);
+    targets.add(rel.split("/").pop() ?? rel);
+  }
+  for (const file of vault.rootFiles) targets.add(file.replace(/\.md$/, ""));
+  return targets;
+}
+
+export function lintChecks(vault: LoadedVault, pack: LoadedSourcePack): LintFinding[] {
+  const findings: LintFinding[] = [];
+  const push = (code: LintCode, page: string, location: string | null, detail: string) =>
+    findings.push({ code, page, location, detail });
+  const targets = linkTargets(vault);
+  const inbound = new Set<string>();
+  for (const page of vault.pages)
+    for (const link of page.wikilinks) inbound.add(link.split("/").pop() ?? link);
+  const entityCited = new Set<string>();
+  for (const page of vault.pages)
+    if (page.kind === "entities")
+      for (const a of page.assertions) for (const c of a.citations) entityCited.add(refOf(c));
+  const companies = new Set(pack.pack.companies.map((c) => c.entity_id));
+
+  for (const page of vault.pages) {
+    const fm = page.frontmatter;
+    if (!fm.ok) push("frontmatter_invalid", page.path, null, fm.errors.join("; "));
+    const generated = isGenerated(page);
+    const cited = new Set<string>();
+    for (const assertion of page.assertions)
+      for (const citation of assertion.citations) {
+        const text = formatCitation(citation);
+        cited.add(refOf(citation));
+        const source = pack.source(citation.source_id, citation.source_version);
+        if (!source) {
+          push("citation_unresolved", page.path, text, "source or version not in pack");
+          continue;
+        }
+        if (resolveCitation(pack.text, citation) === null) {
+          push("citation_unresolved", page.path, text, "span out of range or splits a character");
+          continue;
+        }
+        const newest = newestVersion(pack, citation.source_id);
+        if (newest !== null && Number(newest) > Number(citation.source_version))
+          push("citation_source_changed", page.path, text, `newer version ${newest} available`);
+      }
+    if (fm.ok) {
+      const declared = stringArray(fm.frontmatter.sources);
+      if (generated && declared.length === 0)
+        push("no_sources", page.path, null, "generated page lists no sources");
+      const declaredSet = new Set(declared);
+      const missing = [...cited].filter((ref) => !declaredSet.has(ref)).sort();
+      const extra = declared.filter((ref) => !cited.has(ref)).sort();
+      if (missing.length > 0 || extra.length > 0)
+        push(
+          "sources_mismatch",
+          page.path,
+          null,
+          `cited but undeclared: ${missing.length}; declared but uncited: ${extra.length}`,
+        );
+    }
+    for (const link of page.wikilinks) {
+      const normalized = link.replace(/^wiki\//, "").replace(/\.md$/, "");
+      if (!targets.has(normalized) && !targets.has(normalized.split("/").pop() ?? normalized))
+        push("broken_link", page.path, link, "target not found in wiki/");
+    }
+    if (page.kind === "entities") {
+      if (page.id !== null && !companies.has(page.id))
+        push("orphan_page", page.path, null, "entity_id not in the source pack companies");
+      if (fm.ok && page.id !== null && typeof fm.frontmatter.generated_at === "string") {
+        const generatedAt = instantOf(fm.frontmatter.generated_at);
+        const newer = pack
+          .sourcesFor(page.id)
+          .filter(
+            (s) =>
+              instantOf(s.available_at) > generatedAt && !cited.has(`${s.id}@${s.source_version}`),
+          );
+        if (newer.length > 0)
+          push("stale_page", page.path, null, `${newer.length} newer source(s) since generated_at`);
+      }
+    } else {
+      const basename = page.path.split("/").pop()?.replace(/\.md$/, "") ?? page.path;
+      if (!generated && !inbound.has(basename))
+        push("orphan_page", page.path, null, "no inbound wikilink");
+      if (page.kind === "themes") {
+        const unbacked = [...cited].filter((ref) => !entityCited.has(ref)).sort();
+        if (unbacked.length > 0)
+          push(
+            "theme_citation_unbacked",
+            page.path,
+            unbacked.join(", "),
+            "cited by no company page",
+          );
+      }
+    }
+  }
+  return findings;
+}
