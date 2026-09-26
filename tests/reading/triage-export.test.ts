@@ -151,3 +151,14 @@ test("buildTriageItems exports allowed items with truncated text and lists the r
     ),
   );
 });
+
+test("a candidate without a verified plan body hash is excluded instead of exported with an empty hash", () => {
+  const doc = buildTriageItems({
+    plan: plan([candidate({ entry_id: "e1", version_id: "ver_1", body_sha256: null })]),
+    sources: new Map([["ver_1", source({})]]),
+    generatedAt: "2026-09-26T00:00:00.000Z",
+  });
+  expect(doc.items).toEqual([]);
+  expect(doc.excluded).toEqual([{ item_id: "sha256:ver_1", reason: "no_body_hash" }]);
+  expect(new Ajv({ strict: true }).validate(itemsSchema, doc)).toBe(true);
+});

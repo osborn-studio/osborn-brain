@@ -147,3 +147,39 @@ test("resolves PA events through the stored source mapping and keeps only the pl
     "defer|pre_read|cnt_01HZX0000000000000000000A1",
   ]);
 });
+
+test("mapping keys carry the ownership scope, so another owner's identical source ref never matches", () => {
+  const other = { user_id: "u2", workspace_id: null };
+  const ref = { owner_scope: scope, source_id: "src-1", version_id: "v-1" };
+  const rows = projectFeedbackEvents({
+    bridgeEvents: [
+      pa("knowledge.read", { brain_canonical_id: undefined, source_ref: ref }),
+      pa("knowledge.starred", {
+        brain_canonical_id: undefined,
+        source_ref: { ...ref, owner_scope: other },
+        occurred_at: "2026-09-20T01:06:00.000Z",
+      }),
+    ],
+    localFeedback: [],
+    candidates,
+    mappings: [
+      // The other owner's mapping for the same source/version ids points at a plan candidate.
+      {
+        mapping_id: "m2",
+        source_ref: { ...ref, owner_scope: other },
+        canonical_id: null,
+        version_id: "ver_2",
+      },
+      {
+        mapping_id: "m1",
+        source_ref: ref,
+        canonical_id: "cnt_01HZX0000000000000000000A1",
+        version_id: "ver_1",
+      },
+    ],
+  });
+  expect(rows.map((r) => `${r.event_type}|${r.item_id}`)).toEqual([
+    "read|cnt_01HZX0000000000000000000A1",
+    "star|sha256:ver_2",
+  ]);
+});

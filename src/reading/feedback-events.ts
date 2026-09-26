@@ -61,14 +61,25 @@ export interface CandidateIdentity {
 }
 /** A PA bridge `mapping` record: which local version a PA source reference resolves to. */
 export interface SourceMappingLike {
-  readonly source_ref: { readonly source_id: string; readonly version_id: string };
+  readonly source_ref: {
+    readonly owner_scope?: unknown;
+    readonly source_id: string;
+    readonly version_id: string;
+  };
   readonly canonical_id: string | null;
   readonly version_id: string;
 }
+/** Stable key of a PA source reference: owner scope (system + ids), source and version. */
 const refKey = (ref: unknown): string | null => {
   if (!isRecord(ref) || typeof ref.source_id !== "string" || typeof ref.version_id !== "string")
     return null;
-  return `${ref.source_id}\u0000${ref.version_id}`;
+  // Different owners or workspaces may reuse source/version ids: the scope is part of the identity.
+  const scope = isRecord(ref.owner_scope)
+    ? JSON.stringify(
+        Object.fromEntries(Object.entries(ref.owner_scope).sort(([a], [b]) => a.localeCompare(b))),
+      )
+    : "";
+  return `${scope}\u0000${ref.source_id}\u0000${ref.version_id}`;
 };
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>

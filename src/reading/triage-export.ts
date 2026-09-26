@@ -24,6 +24,7 @@ export type ExcludeReason =
   | "policy_restricted"
   | "rights_external_processing_denied"
   | "no_version"
+  | "no_body_hash"
   | "no_text";
 
 export interface TriageItem {
@@ -83,6 +84,11 @@ export function buildTriageItems(input: {
       continue;
     }
     const itemId = itemIdFor(c.canonical_id, c.version_id) ?? c.entry_id;
+    // The plan never verified this body (e.g. source budget exhausted): nothing binds the text.
+    if (!c.body_sha256) {
+      excluded.push({ item_id: itemId, reason: "no_body_hash" });
+      continue;
+    }
     const source = input.sources.get(c.version_id);
     if (!source || source.text.trim() === "") {
       excluded.push({ item_id: itemId, reason: "no_text" });
@@ -99,7 +105,7 @@ export function buildTriageItems(input: {
       title: c.title.slice(0, 2000),
       source_url: c.source_url,
       text: truncateChars(source.text, TEXT_CHARS),
-      body_sha256: c.body_sha256 ?? "",
+      body_sha256: c.body_sha256,
       local: {
         selected: c.selected,
         disposition: c.disposition,
