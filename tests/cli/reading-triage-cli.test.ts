@@ -488,3 +488,24 @@ test("the CLIs open the runtime read-only and the feedback view keeps label hist
   ).toEqual({ exitCode: 1, output: '{"error":{"code":"runtime_unavailable"}}' });
   expect(existsSync(path.join(empty, "brain.sqlite"))).toBe(false);
 });
+
+test("the label history is complete beyond one page of events", async () => {
+  const { root, planId, versionA } = await fixture();
+  const store = new LocalConsoleStore({
+    path: `${root}/brain.sqlite`,
+    snapshots: `${root}/sources`,
+  });
+  const planner = new ReadingPlanner(store);
+  for (let i = 0; i < 1204; i++)
+    planner.feedback({
+      idempotency_key: `bulk-${i}`,
+      plan_id: planId,
+      version_id: versionA,
+      decision: i % 2 ? "defer" : "worth_reading",
+      stage: "before_reading",
+      reason: "r",
+    });
+  // 1 from the fixture + 1204 here.
+  expect(store.readingFeedbackHistory(planId)).toHaveLength(1205);
+  store.close();
+});

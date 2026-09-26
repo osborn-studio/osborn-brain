@@ -622,11 +622,20 @@ export class LocalConsoleStore {
   /** Every saved label of a plan in order, including ones later superseded (for event views). */
   readingFeedbackHistory(planId: string): ReadingFeedback[] {
     if (!/^rplan_[a-f0-9]{64}$/.test(planId)) throw new Error("invalid_read_id");
-    return this.#budgetRows<{ event_json: string }>(
-      `SELECT event_json FROM events WHERE json_extract(event_json,'$.aggregate_type')='local_reading' AND json_extract(event_json,'$.aggregate_id')=?
-        AND json_extract(event_json,'$.payload.decision')='reading_feedback_saved' ORDER BY offset LIMIT 1000`,
-      [planId],
-    ).map((row) => JSON.parse(row.event_json).payload.record as ReadingFeedback);
+    // Paged by journal offset so a long history is returned whole, never silently truncated.
+    const out: ReadingFeedback[] = [];
+    let after = -1;
+    for (;;) {
+      const page = this.#budgetRows<{ offset: number; event_json: string }>(
+        `SELECT offset,event_json FROM events WHERE json_extract(event_json,'$.aggregate_type')='local_reading' AND json_extract(event_json,'$.aggregate_id')=?
+          AND json_extract(event_json,'$.payload.decision')='reading_feedback_saved' AND offset>? ORDER BY offset LIMIT 1000`,
+        [planId, after],
+      );
+      for (const row of page)
+        out.push(JSON.parse(row.event_json).payload.record as ReadingFeedback);
+      if (page.length < 1000) return out;
+      after = page[page.length - 1]!.offset;
+    }
   }
 
   #readingReplay<T>(kind: "plan" | "feedback", input: { idempotency_key: string }): T | null {

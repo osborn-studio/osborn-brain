@@ -118,9 +118,9 @@ export function compareInputsFor(view: ReadingPlanView): {
   const idOf = new Map<string, string>();
   const items: CompareItem[] = [];
   for (const c of view.plan.items) {
-    if (!c.version_id) continue;
+    // Same identity as the export (including its `excluded` entries), so every candidate is counted.
     const id = itemIdFor(c.canonical_id, c.version_id) ?? c.entry_id;
-    idOf.set(c.version_id, id);
+    if (c.version_id) idOf.set(c.version_id, id);
     items.push({ item_id: id, selected: c.selected });
   }
   const labels: CompareLabel[] = [];

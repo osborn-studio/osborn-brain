@@ -162,3 +162,29 @@ test("a candidate without a verified plan body hash is excluded instead of expor
   expect(doc.excluded).toEqual([{ item_id: "sha256:ver_1", reason: "no_body_hash" }]);
   expect(new Ajv({ strict: true }).validate(itemsSchema, doc)).toBe(true);
 });
+
+test("compareInputsFor keeps versionless candidates in the comparison population", async () => {
+  const { compareInputsFor } = await import("../../src/reading/triage-store.ts");
+  const view = {
+    plan: plan([
+      candidate({ entry_id: "e1", version_id: "ver_1", canonical_id: "cnt_A" }),
+      candidate({
+        entry_id: "e2",
+        version_id: null,
+        canonical_id: null,
+        selected: false,
+        disposition: "unavailable",
+      }),
+      candidate({
+        entry_id: "e3",
+        version_id: null,
+        canonical_id: "cnt_C",
+        selected: false,
+        disposition: "unavailable",
+      }),
+    ]),
+    feedback: [],
+  } as unknown as Parameters<typeof compareInputsFor>[0];
+  // Same ids as the export's `excluded` entries, so totals and unjudged counts agree.
+  expect(compareInputsFor(view).items.map((i) => i.item_id)).toEqual(["cnt_A", "e2", "cnt_C"]);
+});
