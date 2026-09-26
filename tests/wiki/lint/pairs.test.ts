@@ -112,6 +112,7 @@ test("pair identity covers the judged evidence, and truncated snippets keep cons
   const pairs = buildWlPairs(loadVault(root), longPack, { maxNewSources: 5 });
   const longPair = pairs.find((p) => p.assertion_text === "长引用。");
   const snippet = longPair?.cited_snippets[0];
-  expect(snippet?.text).toHaveLength(4000);
-  expect(snippet?.end).toBe(snippet!.start + Buffer.byteLength(snippet!.text, "utf8"));
+  if (!snippet) throw new Error("expected a cited snippet");
+  expect(snippet.text).toHaveLength(4000);
+  expect(snippet.end).toBe(snippet.start + Buffer.byteLength(snippet.text, "utf8"));
 });
