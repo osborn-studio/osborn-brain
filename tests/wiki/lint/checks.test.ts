@@ -194,3 +194,17 @@ test("malformed citation tokens are reported, not silently ignored", async () =>
     "^[source:not-a-uuid@1#0-5]",
   ]);
 });
+
+test("a generated theme page without inbound links is an orphan like any synthesis page", async () => {
+  const root = vault();
+  const { pack } = await generatedVault(root, 1);
+  const { writeFileSync, readFileSync } = await import("node:fs");
+  const index = path.join(root, "wiki/index.md");
+  writeFileSync(
+    index,
+    readFileSync(index, "utf8").replace(/\n- \[\[themes\/financial-securities-ai\]\]\n/, "\n"),
+  );
+  expect(lintChecks(loadVault(root), pack).map((f) => [f.code, f.page])).toEqual([
+    ["orphan_page", THEME],
+  ]);
+});

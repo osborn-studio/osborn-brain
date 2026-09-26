@@ -105,6 +105,7 @@ export function fixturePack(
 export async function generatedVault(root: string, companies: number) {
   const pack = fixturePack(companies);
   const provider = new GroundedFakeProvider();
+  const { appendFileSync } = await import("node:fs");
   const result = await generateWiki({
     vaultRoot: root,
     pack,
@@ -113,5 +114,7 @@ export async function generatedVault(root: string, companies: number) {
     maxCalls: 100,
     maxCostUsd: 100,
   });
+  // The owner links the theme page from the index, as the B1 index template invites.
+  appendFileSync(`${root}/wiki/index.md`, "\n- [[themes/financial-securities-ai]]\n");
   return { pack, result, provider };
 }

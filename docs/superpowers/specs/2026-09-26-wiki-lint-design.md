@@ -34,7 +34,7 @@
 | `citation_source_changed` | 引用能定位，但该 Source 在包里已有更新版本（`source_version` 更大）——提示证据可能过期 |
 | `sources_mismatch` | frontmatter `sources` 与正文引用集合不一致 |
 | `broken_link` | 双方括号 wikilink 的目标不在 `wiki/` 内 |
-| `orphan_page` | 公司页的 `entity_id` 不在包的公司表中，或综合页无任何入链且不是 index/SCHEMA/log |
+| `orphan_page` | 公司页的 `entity_id` 不在包的公司表中，或综合页（含生成的主题页）没有任何来自其它页面或 index.md 的入链；自链不算；lint 报告页不检查 |
 | `theme_citation_unbacked` | 主题页引用了没有任何公司页引用的 Source（违反 SCHEMA 的综合页规则） |
 | `stale_page` | `generated_at` 之后该公司新增 Source ≥ 1 且页面未重生成（供操作员决定是否重跑 B2） |
 
@@ -43,7 +43,7 @@
 ## WL 候选对 / WL candidate pairs
 
 - 只对公司页；对每条断言（带引用的正文行），候选新 Source = 包中绑定该 `entity_id`、`available_at > 页面 generated_at`、且未被该页引用的 Source；按 `available_at` 取最新 **5** 条（`--max-new-sources`）。
-- 每对一条：`pair_id = sha256(page path | assertion index | assertion text | source_id@version | sha256(candidate.text) | 规范 JSON(cited_snippets))`——判定所见的全部证据都进身份，引用改动即新对，旧答案自然失配（计入 `unknown_pair`）；携带 `assertion_text`、`cited_snippets[]`（由引用解析出的原文字节）、`candidate: {source_id, source_version, title, available_at, text（≤ 8 000 字符，从头截断）}`、`entity_id`、`page`。
+- 每对一条：`pair_id = sha256(page path | assertion index | assertion text | source_id@version | sha256(candidate.text) | sha256(候选 title+available_at) | 规范 JSON(cited_snippets))`——判定所见的全部证据都进身份，引用改动即新对，旧答案自然失配（计入 `unknown_pair`）；携带 `assertion_text`、`cited_snippets[]`（由引用解析出的原文字节）、`candidate: {source_id, source_version, title, available_at, text（≤ 8 000 字符，从头截断）}`、`entity_id`、`page`。
 - 候选对文件最多 5 000 对（schema 上限）：超出部分按确定顺序从尾部截掉，`truncated` 字段与 CLI 输出 `pairs_truncated` 报告数量。
 - 候选对文件 schema `config/wiki-wl-pairs.schema.json`（`brain-wiki-wl-pairs/1.0`）；答案文件 schema `config/wiki-wl-answers.schema.json`（`alpha-wiki-wl-answers/1.0`，每条：`pair_id`、`selected ∈ {contradicts, superseded, consistent, unrelated} | null`、`confidence`、`distribution`、`abstained`、`backend_model`、`cost_micros`）。
 - 包只含 public Source（B2 加载器再校验），所以候选对文件天然只含公开材料；Alpha 侧再按 id 回查 `permission='public'`，任何一条不满足则整份拒绝。

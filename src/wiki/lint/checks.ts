@@ -163,8 +163,8 @@ export function lintChecks(
       }
     } else {
       const rel = page.path.replace(/^wiki\//, "").replace(/\.md$/, "");
-      if (!generated && !inbound.has(rel))
-        push("orphan_page", page.path, null, "no inbound wikilink");
+      // Every synthesis page needs an inbound link, generated or not (reports are not checked).
+      if (!inbound.has(rel)) push("orphan_page", page.path, null, "no inbound wikilink");
       if (page.kind === "themes") {
         const unbacked = [...cited].filter((ref) => !entityCited.has(ref)).sort();
         if (unbacked.length > 0)

@@ -157,3 +157,20 @@ test("a source cited on a standalone line is not a WL candidate", async () => {
   const pairs = buildWlPairs(loadVault(root), pack, { maxNewSources: 5 });
   expect(new Set(pairs.map((p) => p.candidate.source_id))).toEqual(new Set([sourceId(11)]));
 });
+
+test("pair identity also covers candidate title and availability", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const base = fixturePack(1, [later(11, 1, 21)]);
+  const before = buildWlPairs(loadVault(root), base, { maxNewSources: 5 });
+  const raw = JSON.parse(JSON.stringify(base.pack));
+  const idx = raw.sources.findIndex((s: { id: string }) => s.id === sourceId(11));
+  raw.sources[idx].title = "Renamed filing";
+  raw.pack_hash = (await import("../../../src/wiki/source-pack.ts")).computePackHash(raw);
+  const renamed = buildWlPairs(
+    loadVault(root),
+    (await import("../../../src/wiki/source-pack.ts")).loadSourcePack(raw),
+    { maxNewSources: 5 },
+  );
+  expect(renamed[0]?.pair_id).not.toBe(before[0]?.pair_id);
+});

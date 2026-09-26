@@ -119,7 +119,7 @@ export function buildWlPairs(
         // Identity covers everything the judge sees: a citation-only edit is a new pair.
         pairs.push({
           pair_id: sha256(
-            `${page.path}|${assertion.index}|${assertionText}|${ref}|${sha256(candidateText)}|${evidenceHash}`,
+            `${page.path}|${assertion.index}|${assertionText}|${ref}|${sha256(candidateText)}|${sha256(canonicalJson({ title: source.title, available_at: source.available_at }))}|${evidenceHash}`,
           ),
           page: page.path,
           entity_id: page.id,
