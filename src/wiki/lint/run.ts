@@ -128,31 +128,55 @@ const CHECKED = /^- \[[xX]\] (接受|误报) `([0-9a-f]{12})`/gm;
 
 /** A same-day rerun never discards owner work: checked review boxes are carried over, and when
  * the rerun brings no answers the previous suggestion section is kept instead of blanked. */
+/** Suggestion blocks of a report section keyed by suggestion id, with a comparable body:
+ * numbering and review marks removed, so "same suggestion" means same wording and verdict. */
+function suggestionBlocks(
+  section: string,
+): Map<string, { block: string; body: string; checked: boolean }> {
+  const out = new Map<string, { block: string; body: string; checked: boolean }>();
+  for (const block of section.split(/\n\n(?=### )/)) {
+    const key = /- \[[ xX]\] 接受 `([0-9a-f]{12})`/.exec(block)?.[1];
+    if (!key) continue;
+    const body = block
+      .replace(/^### 既往已复核（本期未再出现）\n\n/, "")
+      .replace(/^### (?:\d+\. |已复核 · )/, "### ")
+      .replace(/^- \[[xX]\] /gm, "- [ ] ");
+    out.set(key, { block, body, checked: /^- \[[xX]\] /m.test(block) });
+  }
+  return out;
+}
+
 function mergeReport(fresh: string, existingRaw: string, keepSuggestions: boolean): string {
   // Reports may have been saved with CRLF by an editor; match on normalized text.
   const existing = existingRaw.replace(/\r\n/g, "\n");
   let merged = fresh;
+  const previousSection = SUGGESTION_SECTION.exec(existing)?.[1] ?? "";
   if (keepSuggestions) {
-    const previous = SUGGESTION_SECTION.exec(existing);
     const current = SUGGESTION_SECTION.exec(fresh);
-    if (previous?.[1] !== undefined && current?.[1] !== undefined)
-      merged = merged.replace(current[0], () => `\n## 修订建议\n\n${previous[1]}\n\n## 统计\n`);
+    if (previousSection !== "" && current?.[1] !== undefined)
+      merged = merged.replace(current[0], () => `\n## 修订建议\n\n${previousSection}\n\n## 统计\n`);
   }
-  for (const mark of existing.matchAll(CHECKED))
-    merged = merged.replace(
-      `- [ ] ${mark[1]} \`${mark[2]}\``,
-      () => `- [x] ${mark[1]} \`${mark[2]}\``,
-    );
-  // Reviewed suggestions that no longer appear are archived, never deleted.
-  const previous = SUGGESTION_SECTION.exec(existing)?.[1] ?? "";
+  const previous = suggestionBlocks(previousSection);
+  const current = suggestionBlocks(SUGGESTION_SECTION.exec(merged)?.[1] ?? "");
   const archived: string[] = [];
-  for (const block of previous.split(/\n\n(?=### )/)) {
-    const key = /- \[[ xX]\] 接受 `([0-9a-f]{12})`/.exec(block)?.[1];
-    if (!key || !/^- \[[xX]\] /m.test(block) || merged.includes(`\`${key}\``)) continue;
+  for (const [key, old] of previous) {
+    if (!old.checked) continue;
+    const now = current.get(key);
+    if (now && now.body === old.body) {
+      // Same suggestion (same wording and verdict): the owner's decision carries over.
+      for (const mark of old.block.matchAll(CHECKED))
+        merged = merged.replace(
+          `- [ ] ${mark[1]} \`${mark[2]}\``,
+          () => `- [x] ${mark[1]} \`${mark[2]}\``,
+        );
+      continue;
+    }
+    // Reviewed suggestions that vanished or changed are archived with their marks, never
+    // deleted; a changed suggestion starts unreviewed.
     archived.push(
-      block
-        .replace(/^### \d+\. /, "### 已复核 · ")
-        .replace(/^### 既往已复核（本期未再出现）\n\n/, ""),
+      old.block
+        .replace(/^### 既往已复核（本期未再出现）\n\n/, "")
+        .replace(/^### \d+\. /, "### 已复核 · "),
     );
   }
   if (archived.length > 0)
