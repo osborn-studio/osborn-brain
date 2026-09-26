@@ -697,3 +697,67 @@ test("same-day rerun without answers keeps suggestion text literally and its pro
   expect(report).toContain("修订建议：3");
   expect(result.suggestions_retained).toBe(3);
 });
+
+test("archived reviewed suggestions keep their source provenance when answers change", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1, [later(11, 1, 22)]);
+  const pairsOut = path.join(outDir(), "pairs.json");
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    pairsOut,
+    maxNewSources: 5,
+  });
+  const pairs = JSON.parse(readFileSync(pairsOut, "utf8")).pairs as { pair_id: string }[];
+  const answersFor = (ids: string[]) => ({
+    schema_name: "alpha-wiki-wl-answers",
+    schema_version: "1.0",
+    generated_at: NOW,
+    pairs_hash: "a".repeat(64),
+    question_version: "wl/1.0",
+    answers: ids.map((id) => ({
+      pair_id: id,
+      selected: "contradicts",
+      confidence: 0.9,
+      distribution: { contradicts: 0.9, consistent: 0.1 },
+      abstained: false,
+      backend_model: "jev-1.13.0",
+      cost_micros: 10,
+    })),
+  });
+  const answersPath = path.join(root, "answers.json");
+  writeFileSync(answersPath, JSON.stringify(answersFor(pairs.map((p) => p.pair_id))));
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    wlAnswers: answersPath,
+    maxNewSources: 5,
+  });
+  const reportPath = path.join(root, "wiki/queries/lint-2026-09-26.md");
+  const first = read(root, "wiki/queries/lint-2026-09-26.md");
+  const fmFirst = validateWikiFrontmatter("queries", first);
+  const key = /- \[ \] 接受 `([0-9a-f]{12})`/.exec(first)?.[1];
+  writeFileSync(
+    reportPath,
+    first.replace(`- [ ] 接受 \`${key}\``, () => `- [x] 接受 \`${key}\``),
+  );
+  // An empty answers file: nothing fresh, but the reviewed suggestion is archived with its sources.
+  writeFileSync(answersPath, JSON.stringify(answersFor([])));
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    wlAnswers: answersPath,
+    maxNewSources: 5,
+  });
+  const report = read(root, "wiki/queries/lint-2026-09-26.md");
+  expect(report).toContain(`- [x] 接受 \`${key}\``);
+  const fm = validateWikiFrontmatter("queries", report);
+  expect(fm.ok && fm.frontmatter.sources).toEqual(fmFirst.ok && fmFirst.frontmatter.sources);
+});

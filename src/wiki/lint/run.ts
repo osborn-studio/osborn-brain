@@ -213,6 +213,8 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
     sameDay?.frontmatter.ok && Array.isArray(sameDay.frontmatter.frontmatter.sources)
       ? sameDay.frontmatter.frontmatter.sources.filter((v): v is string => typeof v === "string")
       : [];
+  // Provenance is additive within a day: sources of any earlier same-day suggestion stay listed,
+  // because reviewed suggestions that vanish from the fresh results are archived, not deleted.
   const retained = keepPrevious
     ? {
         sources: previousSources,
@@ -220,7 +222,7 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
           ...(sameDay?.markdown ?? "").replace(/\r\n/g, "\n").matchAll(/^- \[[ xX]\] 接受 `/gm),
         ].length,
       }
-    : { sources: [], count: 0 };
+    : { sources: previousSources, count: 0 };
   const fresh = renderLintReport({
     date: options.today,
     generated_at: at,
