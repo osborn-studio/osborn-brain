@@ -128,20 +128,33 @@ const CHECKED = /^- \[[xX]\] (接受|误报) `([0-9a-f]{12})`/gm;
 
 /** A same-day rerun never discards owner work: checked review boxes are carried over, and when
  * the rerun brings no answers the previous suggestion section is kept instead of blanked. */
-/** Suggestion blocks of a report section keyed by suggestion id, with a comparable body:
- * numbering and review marks removed, so "same suggestion" means same wording and verdict. */
-function suggestionBlocks(
-  section: string,
-): Map<string, { block: string; body: string; checked: boolean }> {
-  const out = new Map<string, { block: string; body: string; checked: boolean }>();
-  for (const block of section.split(/\n\n(?=### )/)) {
+interface SuggestionBlock {
+  key: string;
+  block: string;
+  /** Comparable body: numbering, archive prefix and review marks removed. */
+  body: string;
+  checked: boolean;
+  archived: boolean;
+}
+
+/** Suggestion blocks of a report section, in order; several blocks may share a key when a
+ * reviewed version was archived and a changed version is current. */
+function suggestionBlocks(section: string): SuggestionBlock[] {
+  const out: SuggestionBlock[] = [];
+  let inArchive = false;
+  for (const raw of section.split(/\n\n(?=### )/)) {
+    let block = raw;
+    if (block.startsWith("### 既往已复核（本期未再出现）")) {
+      inArchive = true;
+      block = block.replace(/^### 既往已复核（本期未再出现）\n\n/, "");
+    }
     const key = /- \[[ xX]\] 接受 `([0-9a-f]{12})`/.exec(block)?.[1];
     if (!key) continue;
+    const archived = inArchive || block.startsWith("### 已复核 · ");
     const body = block
-      .replace(/^### 既往已复核（本期未再出现）\n\n/, "")
       .replace(/^### (?:\d+\. |已复核 · )/, "### ")
       .replace(/^- \[[xX]\] /gm, "- [ ] ");
-    out.set(key, { block, body, checked: /^- \[[xX]\] /m.test(block) });
+    out.push({ key, block, body, checked: /^- \[[xX]\] /m.test(block), archived });
   }
   return out;
 }
@@ -157,27 +170,33 @@ function mergeReport(fresh: string, existingRaw: string, keepSuggestions: boolea
       merged = merged.replace(current[0], () => `\n## 修订建议\n\n${previousSection}\n\n## 统计\n`);
   }
   const previous = suggestionBlocks(previousSection);
-  const current = suggestionBlocks(SUGGESTION_SECTION.exec(merged)?.[1] ?? "");
+  const current = suggestionBlocks(SUGGESTION_SECTION.exec(merged)?.[1] ?? "").filter(
+    (b) => !b.archived,
+  );
   const archived: string[] = [];
-  for (const [key, old] of previous) {
+  const seenArchive = new Set<string>();
+  for (const old of previous) {
     if (!old.checked) continue;
-    const now = current.get(key);
-    if (now && now.body === old.body) {
-      // Same suggestion (same wording and verdict): the owner's decision carries over.
+    const match = current.find((b) => b.key === old.key && b.body === old.body);
+    if (match && !old.archived) {
+      // Same current suggestion (same wording and verdict): the owner's decision carries over,
+      // applied inside that block only so a same-key archived version cannot leak marks.
+      let updated = match.block;
       for (const mark of old.block.matchAll(CHECKED))
-        merged = merged.replace(
+        updated = updated.replace(
           `- [ ] ${mark[1]} \`${mark[2]}\``,
           () => `- [x] ${mark[1]} \`${mark[2]}\``,
         );
+      merged = merged.replace(match.block, () => updated);
       continue;
     }
     // Reviewed suggestions that vanished or changed are archived with their marks, never
-    // deleted; a changed suggestion starts unreviewed.
-    archived.push(
-      old.block
-        .replace(/^### 既往已复核（本期未再出现）\n\n/, "")
-        .replace(/^### \d+\. /, "### 已复核 · "),
-    );
+    // deleted; a changed suggestion starts unreviewed. Each reviewed version is archived once.
+    const entry = old.block.replace(/^### \d+\. /, "### 已复核 · ");
+    // Already present (a kept section carried the archive along) or already queued: once only.
+    if (seenArchive.has(entry) || merged.includes(entry)) continue;
+    seenArchive.add(entry);
+    archived.push(entry);
   }
   if (archived.length > 0)
     merged = merged.replace(

@@ -870,3 +870,84 @@ test("a review mark is not carried onto a suggestion whose verdict changed; the 
   expect(archive).toContain(`- [x] 接受 \`${key}\``);
   expect(archive).toContain("相矛盾");
 });
+
+test("three runs: a mark on an archived verdict never leaks onto the current unreviewed suggestion", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1, [later(11, 1, 22)]);
+  const pairsOut = path.join(outDir(), "pairs.json");
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    pairsOut,
+    maxNewSources: 5,
+  });
+  const pairs = JSON.parse(readFileSync(pairsOut, "utf8")).pairs as { pair_id: string }[];
+  const answersFor = (verdict: string) => ({
+    schema_name: "alpha-wiki-wl-answers",
+    schema_version: "1.0",
+    generated_at: NOW,
+    pairs_hash: "a".repeat(64),
+    question_version: "wl/1.0",
+    answers: pairs.map((p) => ({
+      pair_id: p.pair_id,
+      selected: verdict,
+      confidence: 0.9,
+      distribution: { [verdict]: 0.9, consistent: 0.1 },
+      abstained: false,
+      backend_model: "jev-1.13.0",
+      cost_micros: 10,
+    })),
+  });
+  const answersPath = path.join(root, "answers.json");
+  const reportPath = path.join(root, "wiki/queries/lint-2026-09-26.md");
+  // Run 1: contradicts, owner accepts the first suggestion.
+  writeFileSync(answersPath, JSON.stringify(answersFor("contradicts")));
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    wlAnswers: answersPath,
+    maxNewSources: 5,
+  });
+  const key = /- \[ \] 接受 `([0-9a-f]{12})`/.exec(
+    read(root, "wiki/queries/lint-2026-09-26.md"),
+  )?.[1];
+  writeFileSync(
+    reportPath,
+    read(root, "wiki/queries/lint-2026-09-26.md").replace(
+      `- [ ] 接受 \`${key}\``,
+      () => `- [x] 接受 \`${key}\``,
+    ),
+  );
+  // Run 2: verdict changes to superseded; the accepted one is archived.
+  writeFileSync(answersPath, JSON.stringify(answersFor("superseded")));
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    wlAnswers: answersPath,
+    maxNewSources: 5,
+  });
+  // Run 3: no answers; the current (superseded) suggestion must stay unreviewed.
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    maxNewSources: 5,
+  });
+  const report = read(root, "wiki/queries/lint-2026-09-26.md");
+  const archiveAt = report.indexOf("既往已复核");
+  expect(archiveAt).toBeGreaterThan(0);
+  const current = report.slice(0, archiveAt);
+  const archive = report.slice(archiveAt);
+  expect(current).toContain(`- [ ] 接受 \`${key}\``);
+  expect(current).not.toContain(`- [x] 接受 \`${key}\``);
+  expect(archive.match(/已复核 · /g)?.length).toBe(1);
+  expect(archive).toContain(`- [x] 接受 \`${key}\``);
+});
