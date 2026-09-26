@@ -8,6 +8,7 @@ import {
   appendFileSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   writeFileSync,
@@ -22,7 +23,13 @@ import {
   strictOutputValidator,
 } from "../local-console/provider.ts";
 import { byteSpan, type Citation, extractCitations, resolveCitation } from "./citations.ts";
-import { initWikiLayer, validateVaultRoot, WikiLayerError, type WikiPageKind } from "./layout.ts";
+import {
+  initWikiLayer,
+  validateVaultRoot,
+  validateWikiFrontmatter,
+  WikiLayerError,
+  type WikiPageKind,
+} from "./layout.ts";
 import {
   CONFIDENCES,
   type Confidence,
@@ -37,6 +44,7 @@ import {
 } from "./pages.ts";
 import { entityPrompt, type ThemeCompanyInput, type ThemeSnippet, themePrompt } from "./prompt.ts";
 import {
+  bySourceTime,
   type LoadedSourcePack,
   type PackCompany,
   type PackSource,
@@ -210,6 +218,32 @@ const LOG_VERB: Record<Plan["action"], string> = {
   unchanged: "unchanged",
 };
 
+/** Pages already in `wiki/entities`, keyed by their frontmatter `entity_id`: a company keeps
+ * its path for as long as its page exists, whatever other companies join or leave the pack. */
+function existingEntityPaths(vaultRoot: string): {
+  byEntity: Map<string, string>;
+  slugs: Set<string>;
+} {
+  const byEntity = new Map<string, string>();
+  const slugs = new Set<string>();
+  const dir = path.join(vaultRoot, "wiki", "entities");
+  const stat = lstatOrNull(dir);
+  if (stat === null || !stat.isDirectory()) return { byEntity, slugs };
+  for (const name of readdirSync(dir).sort()) {
+    if (!name.endsWith(".md")) continue;
+    slugs.add(name.slice(0, -3));
+    // Anything but a regular file inside the owned area is tampering: fail closed.
+    const file = lstatOrNull(path.join(dir, name));
+    if (file === null || file.isSymbolicLink() || !file.isFile())
+      throw new WikiGeneratorError("wiki_write_conflict", `wiki/entities/${name}`);
+    const result = validateWikiFrontmatter("entities", readFileSync(path.join(dir, name), "utf8"));
+    const entityId = result.ok ? result.frontmatter.entity_id : null;
+    if (typeof entityId === "string" && !byEntity.has(entityId))
+      byEntity.set(entityId, `wiki/entities/${name}`);
+  }
+  return { byEntity, slugs };
+}
+
 /** Body lines that carry citations, with the citations stripped from the text. */
 function pageAssertions(markdown: string): { text: string; citations: Citation[] }[] {
   const close = markdown.indexOf("\n---\n", 4);
@@ -358,13 +392,17 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
   }
 
   // Phase 1: company pages.
-  const taken = new Set<string>();
+  const existing = existingEntityPaths(vaultRoot);
+  const taken = new Set<string>(existing.slugs);
   const entityPlans: { plan: Plan; company: PackCompany }[] = [];
   const companies = [...pack.pack.companies].sort((a, b) => a.entity_id.localeCompare(b.entity_id));
   for (const company of companies) {
-    const slug = slugFor(company, taken);
-    taken.add(slug);
-    const relPath = `wiki/entities/${slug}.md`;
+    let relPath = existing.byEntity.get(company.entity_id);
+    if (relPath === undefined) {
+      const slug = slugFor(company, taken);
+      taken.add(slug);
+      relPath = `wiki/entities/${slug}.md`;
+    }
     // One version per source id (the newest), then the most recent sources up to the cap.
     const latest = new Map<string, PackSource>();
     for (const source of pack.sourcesFor(company.entity_id)) {
@@ -372,9 +410,7 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
       if (!current || Number(source.source_version) > Number(current.source_version))
         latest.set(source.id, source);
     }
-    const selected = [...latest.values()]
-      .sort((a, b) => a.available_at.localeCompare(b.available_at) || a.id.localeCompare(b.id))
-      .slice(-limits.maxSources);
+    const selected = [...latest.values()].sort(bySourceTime).slice(-limits.maxSources);
     if (selected.length === 0) {
       pages.push({
         path: relPath,
@@ -399,6 +435,7 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
         home_market: company.home_market,
         lei: company.lei,
         tickers: company.tickers,
+        limits: { maxSources: limits.maxSources, maxChars: limits.maxChars },
       },
     });
     const plan = planFor("entities", company.entity_id, relPath, vaultRoot, hash);

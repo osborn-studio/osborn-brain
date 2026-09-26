@@ -480,6 +480,53 @@ test("changing company metadata regenerates the page even when sources are uncha
   expect(read(root, required(result.pages[0]).path)).toContain("SYN1.B");
 });
 
+test("a company keeps its page path when a same-named company leaves the pack", async () => {
+  const root = vault();
+  const { computePackHash } = await import("../../src/wiki/source-pack.ts");
+  const both = JSON.parse(
+    JSON.stringify(
+      syntheticPack({
+        companies: 2,
+        sources: [
+          { n: 1, company: 1, text: TEXT(1) },
+          { n: 2, company: 2, text: TEXT(2) },
+        ],
+      }),
+    ),
+  );
+  for (const c of both.companies) c.names_en = ["Acme"];
+  both.pack_hash = computePackHash(both);
+  const pack1 = loadSourcePack(both);
+  const first = await run(root, pack1, new FakeProvider(pack1));
+  expect(first.pages.map((p) => p.path)).toEqual([
+    "wiki/entities/acme.md",
+    "wiki/entities/acme-aaaaaaaa.md",
+    THEME_PATH,
+  ]);
+  const acmeBefore = read(root, "wiki/entities/acme.md");
+  const onlySecond = JSON.parse(JSON.stringify(both));
+  onlySecond.companies = [both.companies[1]];
+  onlySecond.sources = [both.sources[1]];
+  onlySecond.pack_hash = computePackHash(onlySecond);
+  const pack2 = loadSourcePack(onlySecond);
+  const provider2 = new FakeProvider(pack2);
+  const second = await run(root, pack2, provider2);
+  // Company 2 still owns its suffixed page; company 1's page is left alone, not overwritten.
+  expect(required(second.pages[0]).path).toBe("wiki/entities/acme-aaaaaaaa.md");
+  expect(required(second.pages[0]).action).toBe("unchanged");
+  expect(read(root, "wiki/entities/acme.md")).toBe(acmeBefore);
+});
+
+test("raising the source text limit regenerates pages", async () => {
+  const root = vault();
+  const pack = loaded({ companies: 1, sources: [{ n: 1, company: 1, text: TEXT(1) }] });
+  await run(root, pack, new FakeProvider(pack), { maxSourceChars: 50 });
+  const provider = new FakeProvider(pack);
+  const result = await run(root, pack, provider, { maxSourceChars: 5000 });
+  expect(provider.requests).toHaveLength(2);
+  expect(required(result.pages[0]).action).toBe("updated");
+});
+
 test("refuses to write over a symlink inside wiki/", async () => {
   const root = vault();
   const pack = loaded({ companies: 1, sources: [{ n: 1, company: 1, text: TEXT(1) }] });

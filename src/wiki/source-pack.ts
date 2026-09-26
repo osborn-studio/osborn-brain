@@ -90,6 +90,16 @@ export function computePackHash(pack: object): string {
   return sha256(canonicalJson(rest));
 }
 
+/** Epoch milliseconds of an ISO instant; fractions beyond milliseconds are truncated so every
+ * precision the schema accepts parses the same way. NaN never occurs for schema-valid input. */
+export function instantOf(text: string): number {
+  return Date.parse(text.replace(/(\.\d{3})\d+/, "$1"));
+}
+/** Chronological order with the id as a deterministic tie-breaker. */
+export function bySourceTime(a: PackSource, b: PackSource): number {
+  return instantOf(a.available_at) - instantOf(b.available_at) || a.id.localeCompare(b.id);
+}
+
 const ajv = new Ajv({ strict: true, allErrors: false });
 const validatePack = ajv.compile<SourcePack>(packSchema);
 
@@ -139,17 +149,7 @@ export function loadSourcePack(value: unknown): LoadedSourcePack {
       byCompany.set(entityId, list);
     }
   }
-  const order = (a: PackSource, b: PackSource) =>
-    a.available_at < b.available_at
-      ? -1
-      : a.available_at > b.available_at
-        ? 1
-        : a.id < b.id
-          ? -1
-          : a.id > b.id
-            ? 1
-            : 0;
-  for (const list of byCompany.values()) list.sort(order);
+  for (const list of byCompany.values()) list.sort(bySourceTime);
   return {
     pack,
     company: (entityId) => companies.get(entityId) ?? null,

@@ -80,6 +80,39 @@ test("rejects schema violations, integrity failures and non-public records", () 
   expectCode({ ...controlled, pack_hash: computePackHash(controlled) }, "pack_not_public");
 });
 
+test("sourcesFor orders chronologically, not lexicographically", () => {
+  const loaded = loadSourcePack(
+    JSON.parse(
+      JSON.stringify(
+        syntheticPack({
+          companies: 1,
+          sources: [
+            { n: 1, company: 1, text: "later in UTC", available_at: "2026-09-01T20:00:00.000Z" },
+            // 01:00 at +08:00 on the 2nd is 17:00Z on the 1st: earlier, although it sorts later as text.
+            {
+              n: 2,
+              company: 1,
+              text: "earlier with offset",
+              available_at: "2026-09-02T01:00:00.000+08:00",
+            },
+            {
+              n: 3,
+              company: 1,
+              text: "same instant, higher precision",
+              available_at: "2026-09-01T20:00:00.000000Z",
+            },
+          ],
+        }),
+      ),
+    ),
+  );
+  expect(loaded.sourcesFor(companyId(1)).map((s) => s.id)).toEqual([
+    sourceId(2),
+    sourceId(1),
+    sourceId(3),
+  ]);
+});
+
 test("rejects duplicate source versions and sources bound to unknown companies", () => {
   const dup = pack();
   dup.sources.push({ ...required(dup.sources[0]) });
