@@ -676,6 +676,81 @@ test("revalidates the vault root itself at write time", async () => {
   expect(readdirSync(path.join(outside, "wiki", "entities"))).toEqual([]);
 });
 
+test("a page edited while the provider call is pending is not overwritten", async () => {
+  const root = vault();
+  const pack = loaded({ companies: 1, sources: [{ n: 1, company: 1, text: TEXT(1) }] });
+  const first = await run(root, pack, new FakeProvider(pack));
+  const page = required(first.pages[0]);
+  // Force regeneration, then let the owner edit the page while the model is "thinking".
+  writeFileSync(
+    path.join(root, page.path),
+    read(root, page.path).replace(/^input_hash: .*\n/m, ""),
+  );
+  const provider = new FakeProvider(pack, () => {
+    writeFileSync(path.join(root, page.path), `${read(root, page.path)}\n人工补充的一行。\n`);
+    return {};
+  });
+  const second = await run(root, pack, provider);
+  expect(required(second.pages[0]).action).toBe("write_conflict");
+  expect(read(root, page.path)).toContain("人工补充的一行。");
+  expect(logLines(root).filter((l) => l.includes("regenerate"))).toHaveLength(0);
+  // A file that appears where none was planned is a conflict as well.
+  const root2 = vault();
+  const provider2 = new FakeProvider(pack, (p) => {
+    if (p.kind === "entity") writeFileSync(path.join(root2, page.path), "# 别人先写了\n");
+    return {};
+  });
+  const third = await run(root2, pack, provider2);
+  expect(required(third.pages[0]).action).toBe("write_conflict");
+  expect(read(root2, page.path)).toBe("# 别人先写了\n");
+});
+
+test("the theme prompt is bounded even when every company page is maximal", async () => {
+  const root = vault();
+  const long = (i: number) => `${"证".repeat(380)}${String(i).padStart(4, "0")}`;
+  const bigText = (c: number) => Array.from({ length: 40 }, (_, i) => long(c * 100 + i)).join("\n");
+  const pack = loaded({
+    companies: 21,
+    sources: Array.from({ length: 21 }, (_, i) => ({
+      n: i + 1,
+      company: i + 1,
+      text: bigText(i + 1),
+    })),
+  });
+  const provider = new FakeProvider(pack, (page) => {
+    if (page.kind !== "entity")
+      return {
+        output: {
+          confidence: "medium",
+          assertions: [
+            {
+              section: "判断",
+              text: "综合判断。",
+              quotes: [{ source_id: sourceId(1), quote: long(100) }],
+            },
+          ],
+        },
+      };
+    const source = required(page.sources[0]);
+    const c = Number(page.key.slice(-2));
+    return {
+      output: {
+        confidence: "high",
+        assertions: Array.from({ length: 40 }, (_, i) => ({
+          section: "证据",
+          text: `断言 ${i}`,
+          quotes: [{ source_id: source.id, quote: long(c * 100 + i) }],
+        })),
+      },
+    };
+  });
+  const result = await run(root, pack, provider, { maxCalls: 100, maxCostUsd: 100 });
+  const theme = required(result.pages.find((p) => p.key === THEME_PAGE_ID));
+  expect(theme.action).toBe("created");
+  const themeRequest = required(provider.requests.at(-1));
+  expect(Buffer.byteLength(themeRequest.prompt, "utf8")).toBeLessThanOrEqual(1_500_000);
+});
+
 test("refuses to write over a symlink inside wiki/", async () => {
   const root = vault();
   const pack = loaded({ companies: 1, sources: [{ n: 1, company: 1, text: TEXT(1) }] });

@@ -60,7 +60,8 @@ export type PageAction =
   | "skipped_no_assertions"
   | "budget_exhausted"
   | "blocked"
-  | "failed";
+  | "failed"
+  | "write_conflict";
 
 export interface PageResult {
   readonly path: string;
@@ -94,6 +95,12 @@ export interface GenerateOptions {
   readonly maxSourcesPerPage?: number;
   readonly maxSourceChars?: number;
 }
+
+/** Theme evidence bounds: halved/decremented until the prompt fits the provider input limit. */
+const THEME_MAX_ASSERTIONS_PER_COMPANY = 12;
+const THEME_MAX_SNIPPETS_PER_SOURCE = 4;
+const THEME_SNIPPET_CHARS = 400;
+const THEME_PROMPT_MAX_BYTES = 1_400_000;
 
 const DEFAULTS = Object.freeze({
   maxCalls: 30,
@@ -228,13 +235,16 @@ function assertOwnedPath(vaultRoot: string, relPath: string): string {
   return path.join(current, parts[parts.length - 1] ?? "");
 }
 
-function writePage(plan: Plan, vaultRoot: string, content: string): void {
+/** Atomic write; false when the page changed since planning (owner edit or another generator),
+ * in which case nothing is written. Structural conflicts (symlinks) still throw. */
+function writePage(plan: Plan, vaultRoot: string, content: string): boolean {
   // Re-check the whole chain at write time: planning happened before the provider call.
   const absPath = assertOwnedPath(vaultRoot, plan.relPath);
-  readExisting(absPath, plan.relPath);
+  if (readExisting(absPath, plan.relPath) !== plan.existing) return false;
   const temporary = `${absPath}.${randomBytes(6).toString("hex")}.tmp`;
   writeFileSync(temporary, content, { encoding: "utf8", flag: "wx" });
   renameSync(temporary, absPath);
+  return true;
 }
 
 function appendLog(vaultRoot: string, line: string): void {
@@ -422,7 +432,11 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
     const { assertions, dropped } = ground(modelOutput, sections, sourcesFor);
     if (assertions.length === 0)
       return result(plan, "skipped_no_assertions", { dropped_quotes: dropped });
-    writePage(plan, vaultRoot, render(assertions, modelOutput.confidence, plan.hash));
+    if (!writePage(plan, vaultRoot, render(assertions, modelOutput.confidence, plan.hash)))
+      return result(plan, "write_conflict", {
+        assertions: assertions.length,
+        dropped_quotes: dropped,
+      });
     appendLog(vaultRoot, `- ${now()} ${LOG_VERB[plan.action]} ${plan.relPath}\n`);
     return result(plan, plan.action, { assertions: assertions.length, dropped_quotes: dropped });
   }
@@ -498,38 +512,68 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
   }
 
   // Phase 2: theme page over the company pages that exist (or, in a dry run, would exist).
-  const upstream: ThemeCompanyInput[] = [];
-  const upstreamEvidence: { entity_id: string; assertions: unknown[] }[] = [];
-  // Cited sources keyed by id@version: two company pages may cite different versions of one id.
-  const cited = new Map<string, PackSource>();
-  const snippets = new Map<string, string[]>();
+  // Evidence is bounded deterministically so the prompt always fits the provider input limit.
+  const collected: { company: PackCompany; assertions: ReturnType<typeof pageAssertions> }[] = [];
   for (const { plan, company } of entityPlans) {
     const markdown =
       dryRun && plan.action !== "unchanged" ? null : readExisting(plan.absPath, plan.relPath);
     if (markdown === null) continue;
-    const assertions = pageAssertions(markdown);
-    upstream.push({ company, assertions: assertions.map((a) => a.text) });
-    upstreamEvidence.push({
-      entity_id: company.entity_id,
-      assertions: assertions.map((a) => ({ text: a.text, citations: a.citations })),
-    });
-    for (const assertion of assertions)
-      for (const citation of assertion.citations) {
-        const source = pack.source(citation.source_id, citation.source_version);
-        const text = resolveCitation(pack.text, citation);
-        if (!source || text === null) continue;
-        const key = `${source.id}@${source.source_version}`;
-        cited.set(key, source);
-        const list = snippets.get(key) ?? [];
-        if (!list.includes(text)) list.push(text);
-        snippets.set(key, list);
-      }
+    collected.push({ company, assertions: pageAssertions(markdown) });
   }
   const citedByOrder = (a: PackSource, b: PackSource) =>
     a.id.localeCompare(b.id) || Number(a.source_version) - Number(b.source_version);
-  const citedVersions = new Map<string, PackSource[]>();
-  for (const source of [...cited.values()].sort(citedByOrder))
-    citedVersions.set(source.id, [...(citedVersions.get(source.id) ?? []), source]);
+  function themeInputs(perCompany: number, perSource: number) {
+    const upstream: ThemeCompanyInput[] = [];
+    const evidence: { entity_id: string; assertions: unknown[] }[] = [];
+    // Cited sources keyed by id@version: two company pages may cite different versions of one id.
+    const cited = new Map<string, PackSource>();
+    const snippets = new Map<string, string[]>();
+    for (const { company, assertions: all } of collected) {
+      const assertions = all.slice(0, perCompany);
+      upstream.push({ company, assertions: assertions.map((a) => a.text) });
+      evidence.push({
+        entity_id: company.entity_id,
+        assertions: assertions.map((a) => ({ text: a.text, citations: a.citations })),
+      });
+      for (const assertion of assertions)
+        for (const citation of assertion.citations) {
+          const source = pack.source(citation.source_id, citation.source_version);
+          const text = resolveCitation(pack.text, citation);
+          if (!source || text === null) continue;
+          const key = `${source.id}@${source.source_version}`;
+          cited.set(key, source);
+          const list = snippets.get(key) ?? [];
+          const snippet = text.slice(0, THEME_SNIPPET_CHARS);
+          if (!list.includes(snippet) && list.length < perSource) list.push(snippet);
+          snippets.set(key, list);
+        }
+    }
+    const citedVersions = new Map<string, PackSource[]>();
+    for (const source of [...cited.values()].sort(citedByOrder))
+      citedVersions.set(source.id, [...(citedVersions.get(source.id) ?? []), source]);
+    const themeSnippets: ThemeSnippet[] = [...cited.values()].sort(citedByOrder).map((source) => ({
+      source,
+      snippets: snippets.get(`${source.id}@${source.source_version}`) ?? [],
+    }));
+    const prompt = themePrompt({
+      page_id: THEME_PAGE_ID,
+      title: THEME_TITLE,
+      companies: upstream,
+      snippets: themeSnippets,
+    });
+    return { evidence, citedVersions, themeSnippets, prompt, perCompany, perSource };
+  }
+  let perCompany = THEME_MAX_ASSERTIONS_PER_COMPANY;
+  let perSource = THEME_MAX_SNIPPETS_PER_SOURCE;
+  let theme = themeInputs(perCompany, perSource);
+  while (
+    Buffer.byteLength(theme.prompt, "utf8") > THEME_PROMPT_MAX_BYTES &&
+    (perCompany > 1 || perSource > 1)
+  ) {
+    if (perCompany > 1) perCompany = Math.ceil(perCompany / 2);
+    else perSource -= 1;
+    theme = themeInputs(perCompany, perSource);
+  }
   if (entityPlans.length === 0) {
     pages.push({
       path: THEME_PATH,
@@ -549,30 +593,27 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
       sources: entityPlans.map((e) => e.plan.hash),
       model,
       subject: {
-        upstream: upstreamEvidence,
-        snippets: [...snippets.entries()].sort(([a], [b]) => a.localeCompare(b)),
-        limits: { maxSources: limits.maxSources, maxChars: limits.maxChars },
+        upstream: theme.evidence,
+        snippets: theme.themeSnippets.map((s) => [
+          `${s.source.id}@${s.source.source_version}`,
+          s.snippets,
+        ]),
+        limits: {
+          maxSources: limits.maxSources,
+          maxChars: limits.maxChars,
+          perCompany: theme.perCompany,
+          perSource: theme.perSource,
+        },
       },
     });
     const plan = planFor("themes", THEME_PAGE_ID, THEME_PATH, vaultRoot, themeHash);
-    const themeSnippets: ThemeSnippet[] = [...cited.values()]
-      .sort((a, b) => a.id.localeCompare(b.id))
-      .map((source) => ({
-        source,
-        snippets: snippets.get(`${source.id}@${source.source_version}`) ?? [],
-      }));
     pages.push(
       await generate(
         plan,
-        themePrompt({
-          page_id: THEME_PAGE_ID,
-          title: THEME_TITLE,
-          companies: upstream,
-          snippets: themeSnippets,
-        }),
+        theme.prompt,
         THEME_SECTIONS,
         // Newest cited version first, so a quote present in several versions lands on the latest.
-        (id) => [...(citedVersions.get(id) ?? [])].reverse(),
+        (id) => [...(theme.citedVersions.get(id) ?? [])].reverse(),
         (assertions, confidence, input_hash) =>
           renderThemePage({
             page_id: THEME_PAGE_ID,

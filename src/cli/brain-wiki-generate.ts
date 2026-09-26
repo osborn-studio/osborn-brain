@@ -185,7 +185,10 @@ export async function runWikiGenerateCli(
     // A run that could not generate what it planned is a failure for callers, report included.
     const failed = result.pages.some(
       (page) =>
-        page.action === "blocked" || page.action === "failed" || page.action === "budget_exhausted",
+        page.action === "blocked" ||
+        page.action === "failed" ||
+        page.action === "budget_exhausted" ||
+        page.action === "write_conflict",
     );
     return { exitCode: failed ? 1 : 0, output: JSON.stringify(result) };
   } catch (error) {
