@@ -182,7 +182,12 @@ export async function runWikiGenerateCli(
       ...(parsed.maxCalls !== undefined ? { maxCalls: parsed.maxCalls } : {}),
       ...(parsed.maxCostUsd !== undefined ? { maxCostUsd: parsed.maxCostUsd } : {}),
     });
-    return { exitCode: 0, output: JSON.stringify(result) };
+    // A run that could not generate what it planned is a failure for callers, report included.
+    const failed = result.pages.some(
+      (page) =>
+        page.action === "blocked" || page.action === "failed" || page.action === "budget_exhausted",
+    );
+    return { exitCode: failed ? 1 : 0, output: JSON.stringify(result) };
   } catch (error) {
     if (error instanceof WikiGeneratorError) return failure(1, error.code);
     if (error instanceof ProviderError) return failure(1, `provider_${error.code}`);

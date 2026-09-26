@@ -78,7 +78,7 @@ Brain 加载时：Schema 校验；`content_hash` 必须等于 `sha256(raw_text)`
 ## 写入 / Writes
 
 - 先 `initWikiLayer` 校验并确保结构（B1 幂等），任何 `WikiLayerError` 直接失败。
-- 页面写入：同目录临时文件 + `rename`，路径必须在 `wiki/entities` 或 `wiki/themes` 之下且不是符号链接（`lstat`）；写入与追加日志的那一刻重新校验从 `wiki/` 到目标的整条目录链（模型调用期间 vault 可能被改动），任何符号链接或非常规文件 → `wiki_write_conflict`。
+- 页面写入：同目录临时文件 + `rename`，路径必须在 `wiki/entities` 或 `wiki/themes` 之下且不是符号链接（`lstat`）；写入与追加日志的那一刻重新校验 vault 根（realpath 必须等于给定路径）以及从 `wiki/` 到目标的整条目录链（模型调用期间 vault 可能被改动），任何符号链接或非常规文件 → `wiki_write_conflict`。
 - 断言文本先清洗（单行、去掉引用样式字串），清洗后为空的断言按丢弃计，不计入页面断言数。
 - 主题页证据按 `id@version` 保留每个被公司页引用的版本；模型 quote 只给 `source_id` 时，按版本从新到旧逐个定位。
 - `log.md` 每个被创建/更新的页面追加一行 `- <ISO> generate|update|regenerate wiki/entities/<slug>.md`；`unchanged`/`skipped_*`/`blocked` 不写日志。
@@ -89,7 +89,7 @@ Brain 加载时：Schema 校验；`content_hash` 必须等于 `sha256(raw_text)`
 `bun run src/cli/brain-wiki-generate.ts --vault-root <abs> --pack <abs.json> [--dry-run] [--provider claude|deepseek] [--work-dir <abs>] [--deepseek-credential <abs>] [--model <id>] [--max-calls N] [--max-cost-usd X]`
 
 - 非 dry-run 且 provider=claude 必须给 `--work-dir`（空、私有、非符号链接目录，同 provider 现有约束）。
-- 输出单行 JSON：`{pages:[{path, kind, key, action, error_class?, assertions, dropped_quotes}], calls, cost_usd_reported, cost_usd_assumed, pack_hash}`；stdout 不含正文、不含 prompt。错误：`{error:{code}}`，退出码 2（参数）/ 1（其他）。
+- 输出单行 JSON：`{pages:[{path, kind, key, action, error_class?, assertions, dropped_quotes}], calls, cost_usd_reported, cost_usd_assumed, pack_hash}`；stdout 不含正文、不含 prompt。错误：`{error:{code}}`，退出码 2（参数）/ 1（其他）。正常输出时若任一页面为 `blocked`/`failed`/`budget_exhausted`，退出码 1（报告照常输出），全部成功或跳过才是 0。
 
 ## 安全边界 / Boundaries
 

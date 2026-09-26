@@ -656,6 +656,26 @@ test("assertions whose text is empty after sanitizing do not count and cannot bl
   expect(readdirSync(path.join(root, "wiki/entities"))).toEqual([]);
 });
 
+test("revalidates the vault root itself at write time", async () => {
+  const base = vault();
+  const { symlinkSync, renameSync, mkdirSync } = await import("node:fs");
+  const root = path.join(base, "vault");
+  const outside = path.join(base, "outside");
+  mkdirSync(root);
+  mkdirSync(outside);
+  mkdirSync(path.join(outside, "wiki"));
+  mkdirSync(path.join(outside, "wiki", "entities"));
+  const pack = loaded({ companies: 1, sources: [{ n: 1, company: 1, text: TEXT(1) }] });
+  const provider = new FakeProvider(pack, () => {
+    // The whole vault is swapped for a symlink to a foreign tree that has a real wiki/entities.
+    renameSync(root, path.join(base, "vault-moved"));
+    symlinkSync(outside, root);
+    return {};
+  });
+  await expect(run(root, pack, provider)).rejects.toThrow(/wiki_write_conflict/);
+  expect(readdirSync(path.join(outside, "wiki", "entities"))).toEqual([]);
+});
+
 test("refuses to write over a symlink inside wiki/", async () => {
   const root = vault();
   const pack = loaded({ companies: 1, sources: [{ n: 1, company: 1, text: TEXT(1) }] });

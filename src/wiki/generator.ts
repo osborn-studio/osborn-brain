@@ -9,6 +9,7 @@ import {
   lstatSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   writeFileSync,
 } from "node:fs";
@@ -200,6 +201,22 @@ function planFor(
 /** Every directory on the way to `relPath` must be a real directory (no symlinks), checked at
  * the moment of writing: the vault is shared and may change while a provider call is pending. */
 function assertOwnedPath(vaultRoot: string, relPath: string): string {
+  // The root itself first: a vault swapped for a symlink would make every descendant check
+  // pass against a foreign tree.
+  const rootStat = lstatOrNull(vaultRoot);
+  let realRoot: string;
+  try {
+    realRoot = realpathSync(vaultRoot);
+  } catch {
+    throw new WikiGeneratorError("wiki_write_conflict", relPath);
+  }
+  if (
+    rootStat === null ||
+    rootStat.isSymbolicLink() ||
+    !rootStat.isDirectory() ||
+    realRoot !== path.resolve(vaultRoot)
+  )
+    throw new WikiGeneratorError("wiki_write_conflict", relPath);
   const parts = relPath.split("/");
   let current = vaultRoot;
   for (const part of parts.slice(0, -1)) {

@@ -150,7 +150,13 @@ test("the deepseek provider defaults to its own model", async () => {
       }),
     },
   );
-  expect(result.exitCode).toBe(0);
+  // Every page was blocked, so the run is reported as a failure while the JSON report stays intact.
+  expect(result.exitCode).toBe(1);
+  expect((parse(result.output).pages as { action: string }[]).map((p) => p.action)).toEqual([
+    "blocked",
+    "skipped_no_sources",
+    "skipped_no_sources",
+  ]);
   expect(models).toEqual(["deepseek-flash"]);
 });
 
