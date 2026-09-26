@@ -87,13 +87,11 @@ export function buildWlPairs(
     const since = instantOf(generatedAt);
     // Every citation on the page excludes a source, including standalone citation lines.
     const cited = new Set(page.citations.map((c) => `${c.source_id}@${c.source_version}`));
-    const candidates = newestCandidates(
-      pack
-        .sourcesFor(page.id)
-        .filter(
-          (s) => instantOf(s.available_at) > since && !cited.has(`${s.id}@${s.source_version}`),
-        ),
-    ).slice(0, options.maxNewSources);
+    // Newest version per source id first; then a candidate must be newer than the page and not
+    // already cited. An older version never stands in for a cited newest version.
+    const candidates = newestCandidates(pack.sourcesFor(page.id))
+      .filter((s) => instantOf(s.available_at) > since && !cited.has(`${s.id}@${s.source_version}`))
+      .slice(0, options.maxNewSources);
     if (candidates.length === 0) continue;
     for (const assertion of page.assertions) {
       const assertionText = assertion.text.slice(0, ASSERTION_CHARS);

@@ -174,3 +174,33 @@ test("pair identity also covers candidate title and availability", async () => {
   );
   expect(renamed[0]?.pair_id).not.toBe(before[0]?.pair_id);
 });
+
+test("an older version of a source whose newest version the page already cites is not a candidate", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  // Two versions of source 11, both newer than the page; the page cites version 2 by hand.
+  const pack = fixturePack(1, [
+    {
+      n: 11,
+      company: 1,
+      text: "Version one.",
+      version: "1",
+      available_at: "2026-09-21T00:00:00.000Z",
+    },
+    {
+      n: 11,
+      company: 1,
+      text: "Version two.",
+      version: "2",
+      available_at: "2026-09-22T00:00:00.000Z",
+    },
+    later(12, 1, 23),
+  ]);
+  const { writeFileSync, readFileSync } = await import("node:fs");
+  const page = `${root}/wiki/entities/synthetic-company-1.md`;
+  writeFileSync(page, `${readFileSync(page, "utf8")}\n^[source:${sourceId(11)}@2#0-7]\n`);
+  const pairs = buildWlPairs(loadVault(root), pack, { maxNewSources: 5 });
+  expect(
+    new Set(pairs.map((p) => `${p.candidate.source_id}@${p.candidate.source_version}`)),
+  ).toEqual(new Set([`${sourceId(12)}@1`]));
+});
