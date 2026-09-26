@@ -3,7 +3,12 @@
  * document is handed to Alpha's judge-wl script (config/wiki-wl-pairs.schema.json). */
 import { createHash } from "node:crypto";
 import { resolveCitation } from "../citations.ts";
-import { instantOf, type LoadedSourcePack, type PackSource } from "../source-pack.ts";
+import {
+  canonicalJson,
+  instantOf,
+  type LoadedSourcePack,
+  type PackSource,
+} from "../source-pack.ts";
 import type { LoadedVault } from "./vault.ts";
 
 export const WL_PAIRS_SCHEMA = "brain-wiki-wl-pairs" as const;
@@ -44,6 +49,14 @@ export interface WlPairsDocument {
 }
 
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
+/** Truncate by characters without leaving a dangling high surrogate. */
+function truncateChars(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let cut = text.slice(0, max);
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+  return cut;
+}
 
 /** Newest version per source id among `sources`, newest `available_at` first, then id. */
 function newestCandidates(sources: readonly PackSource[]): PackSource[] {
@@ -86,29 +99,37 @@ export function buildWlPairs(
       for (const citation of assertion.citations) {
         const text = resolveCitation(pack.text, citation);
         if (text === null) continue;
+        // The exported span always describes exactly the exported bytes, even when truncated.
+        const exported = truncateChars(text, SNIPPET_CHARS);
         snippets.push({
           source_id: citation.source_id,
           source_version: citation.source_version,
           start: citation.start,
-          end: citation.end,
-          text: text.slice(0, SNIPPET_CHARS),
+          end: citation.start + Buffer.byteLength(exported, "utf8"),
+          text: exported,
         });
       }
+      const cited = snippets.slice(0, 12);
+      const evidenceHash = sha256(canonicalJson(cited));
       for (const source of candidates) {
         const ref = `${source.id}@${source.source_version}`;
+        const candidateText = truncateChars(source.raw_text, CANDIDATE_CHARS);
+        // Identity covers everything the judge sees: a citation-only edit is a new pair.
         pairs.push({
-          pair_id: sha256(`${page.path}|${assertion.index}|${assertionText}|${ref}`),
+          pair_id: sha256(
+            `${page.path}|${assertion.index}|${assertionText}|${ref}|${sha256(candidateText)}|${evidenceHash}`,
+          ),
           page: page.path,
           entity_id: page.id,
           assertion_index: assertion.index,
           assertion_text: assertionText,
-          cited_snippets: snippets.slice(0, 12),
+          cited_snippets: cited,
           candidate: {
             source_id: source.id,
             source_version: source.source_version,
             title: source.title,
             available_at: source.available_at,
-            text: source.raw_text.slice(0, CANDIDATE_CHARS),
+            text: candidateText,
           },
         });
       }

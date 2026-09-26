@@ -79,3 +79,39 @@ test("no newer sources means no pairs, and pages with broken frontmatter are ski
   expect(buildWlPairs(loadVault(root), withNew, { maxNewSources: 5 })).toEqual([]);
   void FIXTURE_TEXT;
 });
+
+test("pair identity covers the judged evidence, and truncated snippets keep consistent spans", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1, [later(11, 1, 21)]);
+  const before = buildWlPairs(loadVault(root), pack, { maxNewSources: 5 });
+  const { writeFileSync, readFileSync } = await import("node:fs");
+  const page = `${root}/wiki/entities/synthetic-company-1.md`;
+  // A citation-only edit (same assertion text) must yield a different pair id.
+  const markdown = readFileSync(page, "utf8");
+  const first = /\^\[source:([^\]]*)#(\d+)-(\d+)\]/.exec(markdown);
+  if (!first) throw new Error("fixture has no citation");
+  const shifted = markdown.replace(
+    first[0],
+    `^[source:${first[1]}#${Number(first[2]) + 1}-${first[3]}]`,
+  );
+  writeFileSync(page, shifted);
+  const after = buildWlPairs(loadVault(root), pack, { maxNewSources: 5 });
+  expect(after[0]?.assertion_text).toBe(before[0]?.assertion_text);
+  expect(after[0]?.pair_id).not.toBe(before[0]?.pair_id);
+  expect(after.slice(1).map((p) => p.pair_id)).toEqual(before.slice(1).map((p) => p.pair_id));
+
+  // A very long cited span is exported truncated, with `end` describing exactly the exported bytes.
+  const longText = `${"甲".repeat(4500)} tail`;
+  const longPack = fixturePack(1, [
+    later(11, 1, 21),
+    { n: 12, company: 1, text: longText, available_at: "2026-09-05T00:00:00.000Z" },
+  ]);
+  const cite = `^[source:${sourceId(12)}@1#0-${Buffer.byteLength("甲".repeat(4500), "utf8")}]`;
+  writeFileSync(page, `${markdown}\n长引用。${cite}\n`);
+  const pairs = buildWlPairs(loadVault(root), longPack, { maxNewSources: 5 });
+  const longPair = pairs.find((p) => p.assertion_text === "长引用。");
+  const snippet = longPair?.cited_snippets[0];
+  expect(snippet?.text).toHaveLength(4000);
+  expect(snippet?.end).toBe(snippet!.start + Buffer.byteLength(snippet!.text, "utf8"));
+});

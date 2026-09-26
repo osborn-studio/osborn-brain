@@ -74,15 +74,36 @@ function writeOperatorFile(file: string, value: unknown): void {
   writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-/** Replace only the `last_lint_at` line inside the frontmatter block; body bytes untouched. */
+/** Replace only the `last_lint_at` line inside the frontmatter block, keeping the file's own
+ * line endings; body bytes untouched. */
 function withLastLintAt(markdown: string, at: string): string | null {
-  if (!markdown.startsWith("---\n")) return null;
-  const closing = markdown.indexOf("\n---\n", 4);
+  const eol = markdown.includes("\r\n") ? "\r\n" : "\n";
+  if (!markdown.startsWith(`---${eol}`)) return null;
+  const closing = markdown.indexOf(`${eol}---${eol}`, 3 + eol.length);
   if (closing === -1) return null;
   const head = markdown.slice(0, closing);
-  if (!/^last_lint_at: .*$/m.test(head)) return null;
-  const updated = head.replace(/^last_lint_at: .*$/m, `last_lint_at: "${at}"`);
+  const line = /^last_lint_at: [^\r\n]*$/m;
+  if (!line.test(head)) return null;
+  const updated = head.replace(line, `last_lint_at: "${at}"`);
   return updated === head ? markdown : updated + markdown.slice(closing);
+}
+
+const SUGGESTION_SECTION = /\n## 修订建议\n\n([\s\S]*?)\n\n## 统计\n/;
+const CHECKED = /^- \[[xX]\] (接受|误报) `([0-9a-f]{12})`/gm;
+
+/** A same-day rerun never discards owner work: checked review boxes are carried over, and when
+ * the rerun brings no answers the previous suggestion section is kept instead of blanked. */
+function mergeReport(fresh: string, existing: string, keepSuggestions: boolean): string {
+  let merged = fresh;
+  if (keepSuggestions) {
+    const previous = SUGGESTION_SECTION.exec(existing);
+    const current = SUGGESTION_SECTION.exec(fresh);
+    if (previous?.[1] !== undefined && current?.[1] !== undefined)
+      merged = merged.replace(current[0], `\n## 修订建议\n\n${previous[1]}\n\n## 统计\n`);
+  }
+  for (const mark of existing.matchAll(CHECKED))
+    merged = merged.replace(`- [ ] ${mark[1]} \`${mark[2]}\``, `- [x] ${mark[1]} \`${mark[2]}\``);
+  return merged;
 }
 
 export async function runWikiLint(options: LintRunOptions): Promise<LintRunResult> {
@@ -119,11 +140,11 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
   }
 
   const reportPath = lintReportPath(options.today);
-  const previous = reports.filter(
-    (p) => p.path !== reportPath && LINT_REPORT_PATTERN.test(path.posix.basename(p.path)),
-  );
+  // Every existing report counts, including today's: its marks survive a same-day rerun.
+  const previous = reports.filter((p) => LINT_REPORT_PATTERN.test(path.posix.basename(p.path)));
   const acceptance = acceptanceStats(previous.map((p) => p.markdown));
-  const report = renderLintReport({
+  const sameDay = reports.find((p) => p.path === reportPath) ?? null;
+  const fresh = renderLintReport({
     date: options.today,
     generated_at: at,
     pack_hash: options.pack.pack.pack_hash,
@@ -133,6 +154,15 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
     stats: answerStats,
     previous: acceptance,
   });
+  const hasSuggestions = (markdown: string) => /^- \[[ xX]\] 接受 `/m.test(markdown);
+  const report =
+    sameDay === null
+      ? fresh
+      : mergeReport(
+          fresh,
+          sameDay.markdown,
+          options.wlAnswers === undefined && hasSuggestions(sameDay.markdown),
+        );
   const counts: Record<string, number> = {};
   for (const f of findings) counts[f.code] = (counts[f.code] ?? 0) + 1;
   const linted = vault.pages.filter((p) => p.frontmatter.ok);

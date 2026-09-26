@@ -196,3 +196,105 @@ test("dry run writes nothing and reports the plan; broken vaults fail by code", 
   ).rejects.toThrow(/invalid_vault_root/);
   void sourceId;
 });
+
+test("same-day rerun preserves owner review marks and keeps suggestions when answers are omitted", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1, [later(11, 1, 22)]);
+  const pairsOut = path.join(root, "pairs.json");
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    pairsOut,
+    maxNewSources: 5,
+  });
+  const pairs = JSON.parse(read(root, "pairs.json")).pairs as { pair_id: string }[];
+  const answersPath = path.join(root, "answers.json");
+  writeFileSync(
+    answersPath,
+    JSON.stringify({
+      schema_name: "alpha-wiki-wl-answers",
+      schema_version: "1.0",
+      generated_at: NOW,
+      pairs_hash: "a".repeat(64),
+      question_version: "wl/1.0",
+      answers: pairs.map((p) => ({
+        pair_id: p.pair_id,
+        selected: "superseded",
+        confidence: 0.8,
+        distribution: { superseded: 0.8, consistent: 0.2 },
+        abstained: false,
+        backend_model: "jev-1.13.0",
+        cost_micros: 10,
+      })),
+    }),
+  );
+  const withAnswers = await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    wlAnswers: answersPath,
+    maxNewSources: 5,
+  });
+  expect(withAnswers.suggestions).toBe(3);
+  const reportPath = path.join(root, "wiki/queries/lint-2026-09-26.md");
+  const keys = [
+    ...read(root, "wiki/queries/lint-2026-09-26.md").matchAll(/- \[ \] 接受 `([0-9a-f]{12})`/g),
+  ].map((m) => m[1]);
+  expect(keys).toHaveLength(3);
+  // The owner accepts the first and marks the second as a false positive.
+  writeFileSync(
+    reportPath,
+    read(root, "wiki/queries/lint-2026-09-26.md")
+      .replace(`- [ ] 接受 \`${keys[0]}\``, `- [x] 接受 \`${keys[0]}\``)
+      .replace(`- [ ] 误报 \`${keys[1]}\``, `- [x] 误报 \`${keys[1]}\``),
+  );
+  // Rerun with answers: marks survive.
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    wlAnswers: answersPath,
+    maxNewSources: 5,
+  });
+  let report = read(root, "wiki/queries/lint-2026-09-26.md");
+  expect(report).toContain(`- [x] 接受 \`${keys[0]}\``);
+  expect(report).toContain(`- [x] 误报 \`${keys[1]}\``);
+  expect(report).toContain(`- [ ] 接受 \`${keys[2]}\``);
+  // Rerun without answers: the suggestion section (and its marks) is kept, not blanked.
+  const result = await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    maxNewSources: 5,
+  });
+  report = read(root, "wiki/queries/lint-2026-09-26.md");
+  expect(report).toContain(`- [x] 接受 \`${keys[0]}\``);
+  expect(report).toContain(`- [ ] 接受 \`${keys[2]}\``);
+  expect(result.acceptance).toMatchObject({ accepted: 1, false_positive: 1, pending: 1 });
+});
+
+test("pages saved with CRLF get their last_lint_at updated with their line endings and body intact", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1);
+  const page = path.join(root, "wiki/entities/synthetic-company-1.md");
+  const crlf = readFileSync(page, "utf8").replace(/\n/g, "\r\n");
+  writeFileSync(page, crlf);
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    maxNewSources: 5,
+  });
+  const after = readFileSync(page, "utf8");
+  expect(after).toContain(`last_lint_at: "${NOW}"\r\n`);
+  expect(after).not.toMatch(/[^\r]\n/);
+  expect(body(after.replace(/\r\n/g, "\n"))).toBe(body(crlf.replace(/\r\n/g, "\n")));
+});
