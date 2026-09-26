@@ -142,10 +142,12 @@ export function projectFeedbackEvents(input: {
     const key = refKey(event.source_ref);
     const mapping = key === null ? undefined : mappingByRef.get(key);
     const version = mapping?.version_id ?? null;
+    // The mapping (and the plan candidate it points at) is the authority on identity; the envelope's
+    // own canonical id is only a fallback for events that were never mapped locally.
     const canonical =
-      (typeof event.brain_canonical_id === "string" && event.brain_canonical_id) ||
       mapping?.canonical_id ||
       (version ? canonicalByVersion.get(version) : undefined) ||
+      (typeof event.brain_canonical_id === "string" && event.brain_canonical_id) ||
       null;
     const inPlan =
       (version !== null && planVersions.has(version)) ||

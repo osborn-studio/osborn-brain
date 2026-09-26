@@ -183,3 +183,27 @@ test("mapping keys carry the ownership scope, so another owner's identical sourc
     "star|sha256:ver_2",
   ]);
 });
+
+test("the stored mapping's identity wins over the envelope's own canonical id", () => {
+  const ref = { owner_scope: scope, source_id: "src-1", version_id: "v-1" };
+  const rows = projectFeedbackEvents({
+    bridgeEvents: [
+      // PA may send a UUID canonical id; the mapped candidate is cnt_…A1 and the view must agree with it.
+      pa("knowledge.read", {
+        brain_canonical_id: "3f2b1c40-0000-4000-8000-000000000001",
+        source_ref: ref,
+      }),
+    ],
+    localFeedback: [],
+    candidates,
+    mappings: [
+      {
+        mapping_id: "m1",
+        source_ref: ref,
+        canonical_id: "cnt_01HZX0000000000000000000A1",
+        version_id: "ver_1",
+      },
+    ],
+  });
+  expect(rows.map((r) => r.item_id)).toEqual(["cnt_01HZX0000000000000000000A1"]);
+});

@@ -37,7 +37,7 @@ PA 映射：`knowledge.read→read`、`knowledge.unread→unread`、`knowledge.s
 
 内容策略由操作者显式提供：`--policy` 指向 `{rules:[{source_key_prefix, sensitivity, provider_policy}]}`，每条规则须通过运行时 `validateContentPolicy`（否则 `policy_invalid`），按最长匹配前缀命中。没有 `--policy` 或来源未被任何规则覆盖时，条目以 `policy_unknown` 排除：未知授权一律不出机。
 
-**只读运行时**：两个 CLI 以 `readonly: true` 打开 `brain.sqlite`（不建库、不改权限、不迁移、不建索引）；运行时缺失返回 `runtime_unavailable`。输出路径按 realpath 判定在运行时根之外，拒绝符号链接目的地；已存在的目标文件只有在可识别为本工具产物时才覆盖（导出 JSON 须含 `"schema_name":"brain-reading-triage-items"`，JSONL 须为空或每行都是事件行），否则 `output_conflict`。反馈事件视图读取计划的全部 `reading_feedback_saved` 记录（含被覆盖的旧标签），对照报告仍用每版本每阶段的最新标签。 PA 事件的身份先经桥接 `mapping` 记录（`source_ref` → 本地版本/规范 ID）解析，再回退到信封自带的 `brain_canonical_id`；只有解析到计划候选的事件才进入该计划的视图。 映射键包含 owner_scope，跨所有者的同名 source/version 不会串接。计划未校验正文哈希（`body_sha256` 为空）的候选以 `no_body_hash` 排除，绝不导出空哈希。
+**只读运行时**：两个 CLI 以 `readonly: true` 打开 `brain.sqlite`（不建库、不改权限、不迁移、不建索引）；运行时缺失返回 `runtime_unavailable`。输出路径按 realpath 判定在运行时根之外，拒绝符号链接目的地；已存在的目标文件只有在可识别为本工具产物时才覆盖（导出 JSON 须含 `"schema_name":"brain-reading-triage-items"`，JSONL 须为空或每行都是事件行），否则 `output_conflict`。反馈事件视图读取计划的全部 `reading_feedback_saved` 记录（含被覆盖的旧标签），对照报告仍用每版本每阶段的最新标签。 PA 事件的身份先经桥接 `mapping` 记录（`source_ref` → 本地版本/规范 ID）解析，映射（及其指向的计划候选）的 ID 优先，信封自带的 `brain_canonical_id` 仅作未映射事件的回退；只有解析到计划候选的事件才进入该计划的视图。 映射键包含 owner_scope，跨所有者的同名 source/version 不会串接。计划未校验正文哈希（`body_sha256` 为空）的候选以 `no_body_hash` 排除，绝不导出空哈希。
 
 ## Jev 影子三问 / Alpha judge
 
