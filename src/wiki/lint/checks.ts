@@ -1,4 +1,5 @@
 /** Deterministic wiki lint checks. Pure: vault model + source pack in, findings out. */
+import path from "node:path";
 import { type Citation, formatCitation, resolveCitation } from "../citations.ts";
 import { instantOf, type LoadedSourcePack } from "../source-pack.ts";
 import type { LoadedVault, WikiPage } from "./vault.ts";
@@ -62,11 +63,23 @@ function linkTargets(vault: LoadedVault): { paths: Set<string>; basenames: Set<s
 }
 
 /** A path-qualified link must match that path; only a bare name may match any page's basename. */
+/** Normalize a wikilink target: strip `wiki/` and `.md`; resolve `./` and `../` against the
+ * referring page's directory (wiki-root-relative), as Obsidian does for relative links. */
+function normalizeLink(link: string, fromRel: string | null): string {
+  const stripped = link.replace(/^wiki\//, "").replace(/\.md$/, "");
+  if (fromRel !== null && (stripped.startsWith("./") || stripped.startsWith("../"))) {
+    const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(fromRel), stripped));
+    return resolved.startsWith("../") ? stripped : resolved;
+  }
+  return stripped;
+}
+
 function linkResolves(
   link: string,
+  fromRel: string | null,
   targets: { paths: Set<string>; basenames: Set<string> },
 ): boolean {
-  const normalized = link.replace(/^wiki\//, "").replace(/\.md$/, "");
+  const normalized = normalizeLink(link, fromRel);
   if (normalized.includes("/")) return targets.paths.has(normalized);
   return targets.paths.has(normalized) || targets.basenames.has(normalized);
 }
@@ -87,7 +100,7 @@ export function lintChecks(
   const inventory = options.linkTargetsFrom ?? vault;
   const relOf = (pagePath: string) => pagePath.replace(/^wiki\//, "").replace(/\.md$/, "");
   const addInbound = (link: string, from: string | null) => {
-    const normalized = link.replace(/^wiki\//, "").replace(/\.md$/, "");
+    const normalized = normalizeLink(link, from);
     if (normalized.includes("/")) {
       if (normalized !== from) inbound.add(normalized);
       return;
@@ -145,7 +158,7 @@ export function lintChecks(
         );
     }
     for (const link of page.wikilinks)
-      if (!linkResolves(link, targets))
+      if (!linkResolves(link, relOf(page.path), targets))
         push("broken_link", page.path, link, "target not found in wiki/");
     if (page.kind === "entities") {
       if (page.id !== null && !companies.has(page.id))

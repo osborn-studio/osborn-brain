@@ -208,3 +208,20 @@ test("a generated theme page without inbound links is an orphan like any synthes
     ["orphan_page", THEME],
   ]);
 });
+
+test("relative wikilinks resolve against the referring page for both link and orphan checks", async () => {
+  const root = vault();
+  const { pack } = await generatedVault(root, 1);
+  const { writeFileSync } = await import("node:fs");
+  const fm = (id: string) =>
+    `---\npage_id: "${id}"\nsources: []\nconfidence: "low"\ngenerated_by: "owner"\ngenerated_at: "2026-09-25T00:00:00.000Z"\nlast_lint_at: null\n---\n\n`;
+  writeFileSync(
+    path.join(root, "wiki/concepts/a.md"),
+    `${fm("a")}# A\n\n见 [[../themes/b]] 与 [[./a2]]。\n`,
+  );
+  writeFileSync(path.join(root, "wiki/concepts/a2.md"), `${fm("a2")}# A2\n`);
+  writeFileSync(path.join(root, "wiki/themes/b.md"), `${fm("b")}# B\n\n回到 [[../concepts/a]]。\n`);
+  const findings = lintChecks(loadVault(root), pack);
+  expect(findings.filter((f) => f.code === "broken_link")).toEqual([]);
+  expect(findings.filter((f) => f.code === "orphan_page").map((f) => f.page)).toEqual([]);
+});
