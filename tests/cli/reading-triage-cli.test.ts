@@ -268,6 +268,34 @@ test("compare verifies the answers' items_hash and never overwrites a foreign co
     ]),
   ).toEqual({ exitCode: 1, output: '{"error":{"code":"answers_mismatch"}}' });
   expect(existsSync(reportOut)).toBe(false);
+  // Answers must cover only exported items, once each: a stray or duplicated id is refused.
+  const compareWith = (answers: unknown[]) => {
+    writeFileSync(answersPath, JSON.stringify({ ...good, answers }));
+    return runReadingTriageCli([
+      "compare",
+      "--runtime-root",
+      root,
+      "--plan",
+      planId,
+      "--items",
+      itemsOut,
+      "--answers",
+      answersPath,
+      "--out",
+      reportOut,
+    ]);
+  };
+  expect(
+    await compareWith([...good.answers, { ...good.answers[0], item_id: "cnt_not_exported" }]),
+  ).toEqual({
+    exitCode: 1,
+    output: '{"error":{"code":"answers_membership"}}',
+  });
+  expect(await compareWith([...good.answers, { ...good.answers[0], triage: "read" }])).toEqual({
+    exitCode: 1,
+    output: '{"error":{"code":"answers_membership"}}',
+  });
+  expect(existsSync(reportOut)).toBe(false);
   writeFileSync(answersPath, JSON.stringify(good));
   // A foreign note already sits where the companion Markdown would go.
   writeFileSync(path.join(outDir, "report.md"), "# 我的笔记\n");

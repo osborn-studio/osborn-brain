@@ -108,6 +108,13 @@ export async function runReadingTriageCli(
       itemsHash(items as unknown as Record<string, unknown>)
     )
       return failure(1, "answers_mismatch");
+    // The hash binds the document; membership binds each answer: only exported items, each once.
+    const exported = new Set(items.items.map((i) => i.item_id));
+    const seen = new Set<string>();
+    for (const a of (answers as { answers: { item_id: string }[] }).answers) {
+      if (!exported.has(a.item_id) || seen.has(a.item_id)) return failure(1, "answers_membership");
+      seen.add(a.item_id);
+    }
     const view = readPlanView(store, plan);
     if (!view) return failure(1, "reading_plan_unavailable");
     if (items.plan_id !== view.plan.plan_id) return failure(1, "plan_mismatch");
