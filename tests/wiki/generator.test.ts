@@ -425,8 +425,59 @@ test("dry run plans every page without calling the provider or writing anything"
   expect(result.pages.filter((p) => p.action === "created")).toHaveLength(16);
   expect(result.pages.filter((p) => p.action === "skipped_no_sources")).toHaveLength(1);
   expect(result.calls).toBe(0);
-  expect(readdirSync(path.join(root, "wiki/entities"))).toEqual([]);
-  expect(logLines(root)).toHaveLength(1);
+  // A dry run is read-only: not even the wiki layer scaffold is created.
+  expect(existsSync(path.join(root, "wiki"))).toBe(false);
+  await expect(run(path.join(root, "missing"), pack, provider, { dryRun: true })).rejects.toThrow(
+    /invalid_vault_root/,
+  );
+});
+
+test("a company with several versions of one source is prompted with the newest version only", async () => {
+  const root = vault();
+  const pack = loaded({
+    companies: 1,
+    sources: [
+      { n: 1, company: 1, text: TEXT(1), version: "1", available_at: "2026-09-01T00:00:00.000Z" },
+      {
+        n: 1,
+        company: 1,
+        text: `${TEXT(1)} Restated.`,
+        version: "3",
+        available_at: "2026-09-02T00:00:00.000Z",
+      },
+      {
+        n: 1,
+        company: 1,
+        text: `${TEXT(1)} Amended.`,
+        version: "2",
+        available_at: "2026-09-03T00:00:00.000Z",
+      },
+    ],
+  });
+  const provider = new FakeProvider(pack);
+  const result = await run(root, pack, provider);
+  const first = required(provider.requests[0]);
+  expect(parsePrompt(first.prompt).sources).toEqual([{ id: sourceId(1), version: "3" }]);
+  const page = required(result.pages[0]);
+  const citations = extractCitations(read(root, page.path));
+  expect(citations.length).toBeGreaterThan(0);
+  expect(citations.every((c) => c.source_version === "3")).toBe(true);
+});
+
+test("changing company metadata regenerates the page even when sources are unchanged", async () => {
+  const root = vault();
+  const pack = loaded({ companies: 1, sources: [{ n: 1, company: 1, text: TEXT(1) }] });
+  await run(root, pack, new FakeProvider(pack));
+  const raw = JSON.parse(JSON.stringify(pack.pack));
+  raw.companies[0].tickers = ["SYN1", "SYN1.B"];
+  const { computePackHash } = await import("../../src/wiki/source-pack.ts");
+  raw.pack_hash = computePackHash(raw);
+  const pack2 = loadSourcePack(raw);
+  const provider2 = new FakeProvider(pack2);
+  const result = await run(root, pack2, provider2);
+  expect(provider2.requests).toHaveLength(2);
+  expect(required(result.pages[0]).action).toBe("updated");
+  expect(read(root, required(result.pages[0]).path)).toContain("SYN1.B");
 });
 
 test("refuses to write over a symlink inside wiki/", async () => {

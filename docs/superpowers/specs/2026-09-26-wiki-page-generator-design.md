@@ -47,7 +47,8 @@ Brain 加载时：Schema 校验；`content_hash` 必须等于 `sha256(raw_text)`
 
 ## 页面与引用 / Pages and citations
 
-- 公司页 `wiki/entities/<slug>.md`：`slug` = `names_en[0]` 转小写 ASCII（非 `[a-z0-9]` 折成 `-`，去首尾 `-`，截 60 字），冲突或为空则追加 `-<entity_id 前 8 位>`。
+- 公司页 `wiki/entities/<slug>.md`：`slug` = `names_en[0]` 转小写 ASCII（非 `[a-z0-9]` 折成 `-`，去首尾 `-`，截 60 字），冲突或为空则追加 `-<entity_id 前 8 位>`，仍冲突则逐次加长到 12、16…32 位，保证不同公司永不同名。
+- 同一 Source id 在包里可有多个版本；公司页只取版本号最大的一个进入 state，再按 `available_at` 取最新 12 条。
 - 主题页 `wiki/themes/financial-securities-ai.md`，`page_id: theme_financial_securities_ai`。
 - 断言：模型输出 `assertions[]`，每条 `{section, text, quotes:[{source_id, quote}]}`。生成器在对应 Source 的 `raw_text` 中查找 `quote` 的**逐字节**首次出现（不做规范化），得到 UTF-8 字节区间 `start-end`（半开区间，十进制）；找不到的 quote 丢弃；一条断言所有 quote 都找不到则整条丢弃；页面零断言则不写文件，结果标 `skipped_no_assertions`。模型不负责算字节偏移。
 - 引用格式：`^[source:<id>@<version>#<start>-<end>]`，一条断言可跟多个引用，按 `source_id, start` 排序。
@@ -58,6 +59,7 @@ Brain 加载时：Schema 校验；`content_hash` 必须等于 `sha256(raw_text)`
 
 ## 模型调用 / Provider calls
 
+- 模型默认值随 provider：claude → `claude-fable-5-1`，deepseek → `deepseek-flash`；`--model` 可覆盖。
 - 复用 `PipelineProvider.execute`，`operation: "synthesize"`，输出 Schema `config/wiki-page-output.schema.json`（closed；`assertions` 上限 40 条，`quote` 长度 8–400 字符，`confidence` 枚举）。CLI 自行构造 provider：`ClaudeCliProvider({cwd: <work-dir>, sourceRoots: [], vaultRoots: [<vault-root>], outputSchemas: {score: deny, curate: deny, synthesize: wiki}})` 或 `DeepSeekProvider`（凭据文件路径由 `--deepseek-credential` 指定，格式同运行时 `config/deepseek.json`）。
 - `policy: {sensitivity: "public", provider_policy: "cloud_allowed"}`（包已保证只含 public）；`redactionApplied: false`。
 - 请求 id 全部确定性：`canonical_id = cnt_` + sha256(`wiki:<page key>`) 前 130 位 Crockford base32（26 字）；`version_id = ver_` + 由 `input_hash` 构造的 v4 形 UUID；`run_id = run_wiki_<yyyymmddThhmmss>`，`trace_id = trc_<canonical 26 字>_<input_hash 前 12 位>`；`input_hash = sha256(prompt)`。
@@ -67,7 +69,7 @@ Brain 加载时：Schema 校验；`content_hash` 必须等于 `sha256(raw_text)`
 
 ## 幂等 / Idempotency
 
-`input_hash = sha256(规范 JSON {generator: "brain-wiki-generator/1.0", prompt: "brain-wiki-page-prompt/1.0", kind, key, sources: [id@version …排序], model})`。主题页的 `sources` 为其 state 中全部 `id@version`，且 key 里包含各公司页的 `input_hash`（上游变了主题页才重算）。
+`input_hash = sha256(规范 JSON {generator: "brain-wiki-generator/1.0", prompt: "brain-wiki-page-prompt/1.0", kind, key, sources: [id@version …排序], model, subject})`，公司页的 `subject` = 名称/别名/市场/LEI/代码，实体表改动同样触发重生成。主题页的 `sources` 为其 state 中全部 `id@version`，且 key 里包含各公司页的 `input_hash`（上游变了主题页才重算）。
 
 运行前读取已存在页面 frontmatter：`input_hash` 相同 → `unchanged`，不调用模型、不写文件、不追加日志。因此同一包、同一模型重复运行 = 0 次调用（验收项）。frontmatter 无法解析或缺 `input_hash`（含人工改动）→ 视为需重生成，并在结果里标 `regenerated_manual_edit`，日志动作写 `regenerate`。
 
@@ -76,7 +78,7 @@ Brain 加载时：Schema 校验；`content_hash` 必须等于 `sha256(raw_text)`
 - 先 `initWikiLayer` 校验并确保结构（B1 幂等），任何 `WikiLayerError` 直接失败。
 - 页面写入：同目录临时文件 + `rename`，路径必须在 `wiki/entities` 或 `wiki/themes` 之下且不是符号链接（`lstat`）。
 - `log.md` 每个被创建/更新的页面追加一行 `- <ISO> generate|update|regenerate wiki/entities/<slug>.md`；`unchanged`/`skipped_*`/`blocked` 不写日志。
-- `--dry-run`：只算计划（每页动作、需要的调用数），不调模型、不写任何文件。
+- `--dry-run`：只算计划（每页动作、需要的调用数），不调模型、不写任何文件——包括不建 `wiki/` 骨架；只校验 vault 根目录并读取已有页面。
 
 ## CLI / CLI
 

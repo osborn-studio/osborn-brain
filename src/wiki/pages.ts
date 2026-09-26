@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { stringify } from "yaml";
 import { type Citation, formatCitation } from "./citations.ts";
 import { validateWikiFrontmatter, type WikiPageKind } from "./layout.ts";
-import { canonicalJson, type PackCompany } from "./source-pack.ts";
+import { canonicalJson, type PackCompany, WikiGeneratorError } from "./source-pack.ts";
 
 export const GENERATOR_VERSION = "brain-wiki-generator/1.0";
 export const PROMPT_VERSION = "brain-wiki-page-prompt/1.0";
@@ -23,17 +23,22 @@ export interface RenderedAssertion {
 
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
-/** ASCII slug from the first English name; collisions and empty results fall back to the id. */
+/** ASCII slug from the first English name; collisions and empty results fall back to ever
+ * longer prefixes of the entity id, so distinct companies always get distinct slugs. */
 export function slugFor(company: PackCompany, taken: ReadonlySet<string>): string {
-  const idPart = company.entity_id.slice(0, 8);
+  const id = company.entity_id.replace(/-/g, "");
   const folded = (company.names_en[0] ?? "")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 60)
     .replace(/-+$/g, "");
-  const base = folded === "" ? idPart : folded;
-  return taken.has(base) && base !== idPart ? `${base}-${idPart}` : base;
+  const candidates = folded === "" ? [] : [folded];
+  for (let length = 8; length <= id.length; length += 4)
+    candidates.push(folded === "" ? id.slice(0, length) : `${folded}-${id.slice(0, length)}`);
+  const free = candidates.find((candidate) => !taken.has(candidate));
+  if (free === undefined) throw new WikiGeneratorError("wiki_write_conflict", "slug");
+  return free;
 }
 
 export interface InputHashInput {
@@ -42,6 +47,8 @@ export interface InputHashInput {
   /** `source_id@version` (or upstream page hashes for theme pages); order-independent. */
   readonly sources: readonly string[];
   readonly model: string;
+  /** Deterministic metadata that shapes the page (company names, keys, tickers). */
+  readonly subject?: unknown;
 }
 
 export function inputHash(input: InputHashInput): string {
@@ -53,6 +60,7 @@ export function inputHash(input: InputHashInput): string {
       key: input.key,
       sources: [...new Set(input.sources)].sort(),
       model: input.model,
+      subject: input.subject ?? null,
     }),
   );
 }

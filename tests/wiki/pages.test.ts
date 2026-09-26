@@ -45,6 +45,13 @@ test("slugFor folds names to ascii and disambiguates collisions", () => {
   expect(slugFor({ ...company, names_en: [`${"x".repeat(80)} corp`] }, new Set())).toBe(
     "x".repeat(60),
   );
+  // Companies sharing a name and the first UUID characters still get distinct slugs.
+  const twin = { ...company, entity_id: "aaaaaaaa-0000-4000-8000-000000000002" };
+  const taken = new Set(["synthetic-company-1-inc", "synthetic-company-1-inc-aaaaaaaa"]);
+  const slug = slugFor(twin, taken);
+  expect(taken.has(slug)).toBe(false);
+  expect(slug.startsWith("synthetic-company-1-inc-aaaaaaaa")).toBe(true);
+  expect(slugFor({ ...twin, names_en: ["合成"] }, new Set(["aaaaaaaa"]))).not.toBe("aaaaaaaa");
 });
 
 test("inputHash is order-independent for sources and changes with any input", () => {
@@ -60,6 +67,15 @@ test("inputHash is order-independent for sources and changes with any input", ()
   expect(inputHash({ ...base, sources: ["a@3", "b@1"] })).not.toBe(hash);
   expect(inputHash({ ...base, model: "n" })).not.toBe(hash);
   expect(inputHash({ ...base, kind: "themes" })).not.toBe(hash);
+  // Company metadata is part of the input: a new ticker or LEI regenerates the page.
+  const withCompany = { ...base, subject: { lei: null, tickers: ["A"] } };
+  expect(inputHash(withCompany)).not.toBe(hash);
+  expect(inputHash({ ...withCompany, subject: { tickers: ["A"], lei: null } })).toBe(
+    inputHash(withCompany),
+  );
+  expect(inputHash({ ...withCompany, subject: { lei: "X", tickers: ["A"] } })).not.toBe(
+    inputHash(withCompany),
+  );
 });
 
 test("capConfidence bounds the model's confidence by assertion count", () => {

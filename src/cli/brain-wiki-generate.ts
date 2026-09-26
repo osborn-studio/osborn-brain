@@ -4,10 +4,11 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import wikiOutputSchema from "../../config/wiki-page-output.schema.json" with { type: "json" };
-import { DeepSeekProvider } from "../local-console/deepseek-provider.ts";
+import { DEEPSEEK_MODEL, DeepSeekProvider } from "../local-console/deepseek-provider.ts";
 import {
   ClaudeCliProvider,
   type PipelineProvider,
+  PROVIDER_DEFAULTS,
   ProviderError,
 } from "../local-console/provider.ts";
 import { generateWiki } from "../wiki/generator.ts";
@@ -175,7 +176,9 @@ export async function runWikiGenerateCli(
       pack,
       provider,
       dryRun: parsed.dryRun,
-      ...(parsed.model !== undefined ? { model: parsed.model } : {}),
+      // Each provider accepts only its own model family; default accordingly.
+      model:
+        parsed.model ?? (parsed.provider === "deepseek" ? DEEPSEEK_MODEL : PROVIDER_DEFAULTS.model),
       ...(parsed.maxCalls !== undefined ? { maxCalls: parsed.maxCalls } : {}),
       ...(parsed.maxCostUsd !== undefined ? { maxCostUsd: parsed.maxCostUsd } : {}),
     });

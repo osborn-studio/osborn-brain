@@ -101,7 +101,57 @@ test("dry run reports the plan without a provider and writes no pages", async ()
     "created",
   ]);
   expect(result.output).not.toContain("AI assistant");
-  expect(readdirSync(path.join(vault, "wiki", "entities"))).toEqual([]);
+  expect(existsSync(path.join(vault, "wiki"))).toBe(false);
+});
+
+test("the deepseek provider defaults to its own model", async () => {
+  const vault = dir("wiki-gen-cli-vault-");
+  const pack = packFile(dir("wiki-gen-cli-pack-"));
+  const models: (string | undefined)[] = [];
+  const result = await runWikiGenerateCli(
+    [
+      "--vault-root",
+      vault,
+      "--pack",
+      pack,
+      "--provider",
+      "deepseek",
+      "--deepseek-credential",
+      path.join(vault, "cred.json"),
+    ],
+    {
+      providerFactory: () => ({
+        async execute(request) {
+          models.push(request.model);
+          return {
+            dispatched: false,
+            rawReceipt: null,
+            envelope: {
+              schema_version: 1,
+              operation: request.operation,
+              run_id: request.run_id,
+              trace_id: request.trace_id,
+              input_hash: request.input_hash,
+              provider: "deepseek-api",
+              requested_model: request.model ?? "",
+              actual_models: ["unknown"],
+              started_at: "2026-09-26T12:00:00.000Z",
+              finished_at: "2026-09-26T12:00:00.000Z",
+              status: "blocked",
+              output: null,
+              usage: null,
+              cost_usd: null,
+              cost_basis: "unknown",
+              error_class: "policy_denied",
+              raw_receipt_hash: null,
+            },
+          };
+        },
+      }),
+    },
+  );
+  expect(result.exitCode).toBe(0);
+  expect(models).toEqual(["deepseek-flash"]);
 });
 
 test("unreadable or invalid packs fail closed by code", async () => {

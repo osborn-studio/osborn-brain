@@ -22,7 +22,7 @@ import {
   strictOutputValidator,
 } from "../local-console/provider.ts";
 import { byteSpan, type Citation, extractCitations, resolveCitation } from "./citations.ts";
-import { initWikiLayer, WikiLayerError, type WikiPageKind } from "./layout.ts";
+import { initWikiLayer, validateVaultRoot, WikiLayerError, type WikiPageKind } from "./layout.ts";
 import {
   CONFIDENCES,
   type Confidence,
@@ -240,7 +240,15 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
 
   let vaultRoot: string;
   try {
-    vaultRoot = path.dirname(initWikiLayer({ vaultRoot: options.vaultRoot, now }).wiki_root);
+    if (dryRun) {
+      // A dry run is read-only: validate the vault, but never scaffold the wiki layer.
+      vaultRoot = validateVaultRoot(options.vaultRoot);
+      const wikiStat = lstatOrNull(path.join(vaultRoot, "wiki"));
+      if (wikiStat !== null && (!wikiStat.isDirectory() || wikiStat.isSymbolicLink()))
+        throw new WikiGeneratorError("wiki_root_conflict");
+    } else {
+      vaultRoot = path.dirname(initWikiLayer({ vaultRoot: options.vaultRoot, now }).wiki_root);
+    }
   } catch (error) {
     if (error instanceof WikiLayerError) throw new WikiGeneratorError(error.code);
     throw error;
@@ -357,7 +365,16 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
     const slug = slugFor(company, taken);
     taken.add(slug);
     const relPath = `wiki/entities/${slug}.md`;
-    const selected = pack.sourcesFor(company.entity_id).slice(-limits.maxSources);
+    // One version per source id (the newest), then the most recent sources up to the cap.
+    const latest = new Map<string, PackSource>();
+    for (const source of pack.sourcesFor(company.entity_id)) {
+      const current = latest.get(source.id);
+      if (!current || Number(source.source_version) > Number(current.source_version))
+        latest.set(source.id, source);
+    }
+    const selected = [...latest.values()]
+      .sort((a, b) => a.available_at.localeCompare(b.available_at) || a.id.localeCompare(b.id))
+      .slice(-limits.maxSources);
     if (selected.length === 0) {
       pages.push({
         path: relPath,
@@ -375,6 +392,14 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
       key: company.entity_id,
       sources: selected.map((s) => `${s.id}@${s.source_version}`),
       model,
+      subject: {
+        names_en: company.names_en,
+        names_zh: company.names_zh,
+        aliases: company.aliases,
+        home_market: company.home_market,
+        lei: company.lei,
+        tickers: company.tickers,
+      },
     });
     const plan = planFor("entities", company.entity_id, relPath, vaultRoot, hash);
     const byId = new Map(selected.map((s) => [s.id, s]));
