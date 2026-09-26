@@ -57,6 +57,8 @@ export interface LintRunResult {
   readonly pairs_exported: number;
   readonly pairs_truncated: number;
   readonly suggestions: number;
+  /** Suggestions kept from today's earlier report when this run brought no answers. */
+  readonly suggestions_retained: number;
   readonly linted_pages: number;
   /** Pages whose `last_lint_at` uses a YAML form the updater declines to rewrite. */
   readonly last_lint_skipped: number;
@@ -134,10 +136,13 @@ function mergeReport(fresh: string, existingRaw: string, keepSuggestions: boolea
     const previous = SUGGESTION_SECTION.exec(existing);
     const current = SUGGESTION_SECTION.exec(fresh);
     if (previous?.[1] !== undefined && current?.[1] !== undefined)
-      merged = merged.replace(current[0], `\n## 修订建议\n\n${previous[1]}\n\n## 统计\n`);
+      merged = merged.replace(current[0], () => `\n## 修订建议\n\n${previous[1]}\n\n## 统计\n`);
   }
   for (const mark of existing.matchAll(CHECKED))
-    merged = merged.replace(`- [ ] ${mark[1]} \`${mark[2]}\``, `- [x] ${mark[1]} \`${mark[2]}\``);
+    merged = merged.replace(
+      `- [ ] ${mark[1]} \`${mark[2]}\``,
+      () => `- [x] ${mark[1]} \`${mark[2]}\``,
+    );
   // Reviewed suggestions that no longer appear are archived, never deleted.
   const previous = SUGGESTION_SECTION.exec(existing)?.[1] ?? "";
   const archived: string[] = [];
@@ -153,7 +158,7 @@ function mergeReport(fresh: string, existingRaw: string, keepSuggestions: boolea
   if (archived.length > 0)
     merged = merged.replace(
       /\n\n## 统计\n/,
-      `\n\n### 既往已复核（本期未再出现）\n\n${archived.join("\n\n")}\n\n## 统计\n`,
+      () => `\n\n### 既往已复核（本期未再出现）\n\n${archived.join("\n\n")}\n\n## 统计\n`,
     );
   return merged;
 }
@@ -198,6 +203,24 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
   const previous = reports.filter((p) => LINT_REPORT_PATTERN.test(path.posix.basename(p.path)));
   const acceptance = acceptanceStats(previous.map((p) => p.markdown));
   const sameDay = reports.find((p) => p.path === reportPath) ?? null;
+  const hasSuggestions = (markdown: string) =>
+    /^- \[[ xX]\] 接受 `/m.test(markdown.replace(/\r\n/g, "\n"));
+  // A same-day rerun without answers keeps the earlier suggestions: their provenance
+  // (frontmatter sources) and count must survive in the re-rendered report as well.
+  const keepPrevious =
+    sameDay !== null && options.wlAnswers === undefined && hasSuggestions(sameDay.markdown);
+  const previousSources =
+    sameDay?.frontmatter.ok && Array.isArray(sameDay.frontmatter.frontmatter.sources)
+      ? sameDay.frontmatter.frontmatter.sources.filter((v): v is string => typeof v === "string")
+      : [];
+  const retained = keepPrevious
+    ? {
+        sources: previousSources,
+        count: [
+          ...(sameDay?.markdown ?? "").replace(/\r\n/g, "\n").matchAll(/^- \[[ xX]\] 接受 `/gm),
+        ].length,
+      }
+    : { sources: [], count: 0 };
   const fresh = renderLintReport({
     date: options.today,
     generated_at: at,
@@ -207,17 +230,9 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
     suggestions,
     stats: answerStats,
     previous: acceptance,
+    retained,
   });
-  const hasSuggestions = (markdown: string) =>
-    /^- \[[ xX]\] 接受 `/m.test(markdown.replace(/\r\n/g, "\n"));
-  const report =
-    sameDay === null
-      ? fresh
-      : mergeReport(
-          fresh,
-          sameDay.markdown,
-          options.wlAnswers === undefined && hasSuggestions(sameDay.markdown),
-        );
+  const report = sameDay === null ? fresh : mergeReport(fresh, sameDay.markdown, keepPrevious);
   const pairsDoc = pairsDocument(pairs, options.pack, at);
   const counts: Record<string, number> = {};
   for (const f of findings) counts[f.code] = (counts[f.code] ?? 0) + 1;
@@ -287,6 +302,7 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
     pairs_exported: pairsDoc.pairs.length,
     pairs_truncated: pairsDoc.truncated,
     suggestions: suggestions.length,
+    suggestions_retained: retained.count,
     linted_pages: linted.length,
     last_lint_skipped: lastLintSkipped,
     acceptance,

@@ -629,3 +629,71 @@ test("a non-writable log is detected before anything is written, and writes are 
     chmodSync(path.join(root, "wiki/log.md"), 0o644);
   }
 });
+
+test("same-day rerun without answers keeps suggestion text literally and its provenance and count", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1, [later(11, 1, 22)]);
+  const pairsOut = path.join(outDir(), "pairs.json");
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    pairsOut,
+    maxNewSources: 5,
+  });
+  const pairs = JSON.parse(readFileSync(pairsOut, "utf8")).pairs as { pair_id: string }[];
+  const answersPath = path.join(root, "answers.json");
+  writeFileSync(
+    answersPath,
+    JSON.stringify({
+      schema_name: "alpha-wiki-wl-answers",
+      schema_version: "1.0",
+      generated_at: NOW,
+      pairs_hash: "a".repeat(64),
+      question_version: "wl/1.0",
+      answers: pairs.map((p) => ({
+        pair_id: p.pair_id,
+        selected: "contradicts",
+        confidence: 0.9,
+        distribution: { contradicts: 0.9, consistent: 0.1 },
+        abstained: false,
+        backend_model: "jev-1.13.0",
+        cost_micros: 10,
+      })),
+    }),
+  );
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    wlAnswers: answersPath,
+    maxNewSources: 5,
+  });
+  const reportPath = path.join(root, "wiki/queries/lint-2026-09-26.md");
+  const withAnswers = read(root, "wiki/queries/lint-2026-09-26.md");
+  const fmBefore = validateWikiFrontmatter("queries", withAnswers);
+  expect(fmBefore.ok && (fmBefore.frontmatter.sources as string[]).length).toBeGreaterThan(0);
+  // The owner annotates a suggestion with text that looks like replacement tokens.
+  writeFileSync(
+    reportPath,
+    withAnswers.replace("### 1. ", () => "### 1. 备注 Formula $$x$$ 与 $& 与 $1 · "),
+  );
+  const result = await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    maxNewSources: 5,
+  });
+  const report = read(root, "wiki/queries/lint-2026-09-26.md");
+  expect(report).toContain("备注 Formula $$x$$ 与 $& 与 $1 ·");
+  const fmAfter = validateWikiFrontmatter("queries", report);
+  expect(fmAfter.ok && fmAfter.frontmatter.sources).toEqual(
+    fmBefore.ok && fmBefore.frontmatter.sources,
+  );
+  expect(report).toContain("修订建议：3");
+  expect(result.suggestions_retained).toBe(3);
+});

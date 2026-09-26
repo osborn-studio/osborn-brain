@@ -41,8 +41,13 @@ export function renderLintReport(input: {
   suggestions: readonly RevisionSuggestion[];
   stats: SuggestionStats | null;
   previous: ReviewMarks;
+  /** Suggestions carried over from today's earlier report (rerun without answers). */
+  retained?: { sources: readonly string[]; count: number };
 }): string {
-  const sources = [...new Set(input.suggestions.flatMap((s) => s.source_version_ids))].sort();
+  const retained = input.retained ?? { sources: [], count: 0 };
+  const sources = [
+    ...new Set([...input.suggestions.flatMap((s) => s.source_version_ids), ...retained.sources]),
+  ].sort();
   const frontmatter = stringify(
     {
       page_id: `lint_${input.date}`,
@@ -92,7 +97,7 @@ export function renderLintReport(input: {
     input.stats
       ? `- WL 答案：已答 ${input.stats.answered}、未答 ${input.stats.unanswered}、弃权 ${input.stats.abstained}、低于阈值 ${input.stats.below_threshold}；矛盾 ${input.stats.contradicts}、被取代 ${input.stats.superseded}、一致 ${input.stats.consistent}、无关 ${input.stats.unrelated}；成本 ${(input.stats.cost_micros / 1_000_000).toFixed(4)} USD`
       : "- WL 答案：本期未提供（只做确定性检查与候选对导出）",
-    `- 修订建议：${input.suggestions.length}`,
+    `- 修订建议：${input.suggestions.length + retained.count}${retained.count ? `（含本日早前保留 ${retained.count}）` : ""}`,
     `- 既往复核：接受 ${input.previous.accepted}、误报 ${input.previous.false_positive}、待定 ${input.previous.pending}；接受率 ${pct(acceptance)}，误报率 ${pct(falsePositive)}`,
   ].join("\n");
   return `---\n${frontmatter}---\n\n# Wiki lint ${input.date}\n\n## 检查结果\n\n${findings}\n\n## 修订建议\n\n${suggestions}\n\n## 统计\n\n${stats}\n`;
