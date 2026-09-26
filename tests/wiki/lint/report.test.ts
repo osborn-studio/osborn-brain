@@ -54,6 +54,7 @@ test("renders a queries page with findings, suggestions with review boxes, and s
       unknown_pair: 0,
       suggestions: 2,
       cost_micros: 1200,
+      matched_cost_micros: 1200,
     },
     previous: { accepted: 3, false_positive: 1, pending: 2, conflicting: 0 },
   });

@@ -3,7 +3,16 @@
  * `queries` page; everything else goes to operator-chosen files. Spec:
  * docs/superpowers/specs/2026-09-26-wiki-lint-design.md. */
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import path from "node:path";
 import { assertOwnedPath, lstatOrNull, readExisting } from "../fs.ts";
 import { type LoadedSourcePack, WikiGeneratorError } from "../source-pack.ts";
@@ -227,30 +236,48 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
     const logStat = lstatOrNull(logPath);
     if (logStat === null || logStat.isSymbolicLink() || !logStat.isFile())
       throw new WikiGeneratorError("wiki_write_conflict", "wiki/log.md");
-    if (options.pairsOut !== undefined) writeOperatorFile(options.pairsOut, pairsDoc);
-    if (options.queueOut !== undefined && options.wlAnswers !== undefined)
-      writeOperatorFile(options.queueOut, queueDocument(suggestions, at));
-    const logLines: string[] = [];
-    for (const page of linted) {
-      const updated = withLastLintAt(page.markdown, at);
-      if (updated === null) {
-        lastLintSkipped += 1;
-        continue;
+    // Open for append now, so an unwritable log fails the run before anything changes, and
+    // log each write as it happens: a later failure never leaves an unlogged change behind.
+    let logFd: number;
+    try {
+      logFd = openSync(logPath, "a");
+    } catch {
+      throw new WikiGeneratorError("wiki_write_conflict", "wiki/log.md");
+    }
+    const logLine = (line: string) => {
+      writeSync(logFd, line, null, "utf8");
+    };
+    try {
+      writeSync(logFd, "", null, "utf8");
+    } catch {
+      closeSync(logFd);
+      throw new WikiGeneratorError("wiki_write_conflict", "wiki/log.md");
+    }
+    try {
+      if (options.pairsOut !== undefined) writeOperatorFile(options.pairsOut, pairsDoc);
+      if (options.queueOut !== undefined && options.wlAnswers !== undefined)
+        writeOperatorFile(options.queueOut, queueDocument(suggestions, at));
+      for (const page of linted) {
+        const updated = withLastLintAt(page.markdown, at);
+        if (updated === null) {
+          lastLintSkipped += 1;
+          continue;
+        }
+        if (updated === page.markdown) continue;
+        const absPath = assertOwnedPath(vault.vaultRoot, page.path);
+        // Refuse if the page changed since it was read: never overwrite an owner edit.
+        if (readExisting(absPath, page.path) !== page.markdown)
+          throw new WikiGeneratorError("wiki_write_conflict", page.path);
+        writeAtomic(absPath, updated);
+        logLine(`- ${at} lint ${page.path}\n`);
       }
-      if (updated === page.markdown) continue;
-      const absPath = assertOwnedPath(vault.vaultRoot, page.path);
-      // Refuse if the page changed since it was read: never overwrite an owner edit.
-      if (readExisting(absPath, page.path) !== page.markdown)
-        throw new WikiGeneratorError("wiki_write_conflict", page.path);
-      writeAtomic(absPath, updated);
-      logLines.push(`- ${at} lint ${page.path}\n`);
+      if (current !== report) {
+        writeAtomic(reportAbs, report);
+        logLine(`- ${at} lint-report ${reportPath}\n`);
+      }
+    } finally {
+      closeSync(logFd);
     }
-    if (current !== report) {
-      writeAtomic(reportAbs, report);
-      logLines.push(`- ${at} lint-report ${reportPath}\n`);
-    }
-    if (logLines.length > 0)
-      writeFileSync(logPath, logLines.join(""), { encoding: "utf8", flag: "a" });
   }
 
   return {

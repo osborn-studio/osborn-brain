@@ -163,3 +163,12 @@ test("a page linked only from index.md is not an orphan", async () => {
   appendFileSync(path.join(root, "wiki/index.md"), "\n- [[concepts/bar]]\n");
   expect(codes(lintChecks(loadVault(root), pack))).toEqual([]);
 });
+
+test("a self-link does not rescue an orphan page", async () => {
+  const root = vault();
+  const { pack } = await generatedVault(root, 1);
+  const { writeFileSync } = await import("node:fs");
+  const concept = `---\npage_id: "baz"\nsources: []\nconfidence: "low"\ngenerated_by: "owner"\ngenerated_at: "2026-09-25T00:00:00.000Z"\nlast_lint_at: null\n---\n\n# Baz\n\n见 [[baz#Details]] 与 [[concepts/baz]]。\n\n## Details\n`;
+  writeFileSync(path.join(root, "wiki/concepts/baz.md"), concept);
+  expect(codes(lintChecks(loadVault(root), pack))).toEqual(["orphan_page"]);
+});

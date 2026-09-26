@@ -610,3 +610,22 @@ test("a broken log destination is detected before anything is written", async ()
   expect(readFileSync(page, "utf8")).toBe(before);
   expect(existsSync(path.join(root, "wiki/queries/lint-2026-09-26.md"))).toBe(false);
 });
+
+test("a non-writable log is detected before anything is written, and writes are logged as they happen", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1);
+  const page = path.join(root, "wiki/entities/synthetic-company-1.md");
+  const before = readFileSync(page, "utf8");
+  const { chmodSync } = await import("node:fs");
+  chmodSync(path.join(root, "wiki/log.md"), 0o444);
+  try {
+    await expect(
+      runWikiLint({ vaultRoot: root, pack, now: () => NOW, today: "2026-09-26", maxNewSources: 5 }),
+    ).rejects.toThrow(/wiki_write_conflict/);
+    expect(readFileSync(page, "utf8")).toBe(before);
+    expect(existsSync(path.join(root, "wiki/queries/lint-2026-09-26.md"))).toBe(false);
+  } finally {
+    chmodSync(path.join(root, "wiki/log.md"), 0o644);
+  }
+});

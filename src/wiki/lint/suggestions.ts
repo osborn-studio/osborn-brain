@@ -56,7 +56,10 @@ export interface SuggestionStats {
   unrelated: number;
   unknown_pair: number;
   suggestions: number;
+  /** Cost of every answer in the file (matched or not): what was actually paid. */
   cost_micros: number;
+  /** Cost of the answers that matched a current pair. */
+  matched_cost_micros: number;
 }
 
 const ajv = new Ajv({ strict: true, allErrors: false });
@@ -99,10 +102,12 @@ export function buildSuggestions(
     unknown_pair: 0,
     suggestions: 0,
     cost_micros: 0,
+    matched_cost_micros: 0,
   };
   const suggestions: RevisionSuggestion[] = [];
   const answeredIds = new Set<string>();
   for (const answer of answers.answers) {
+    stats.cost_micros += answer.cost_micros;
     const pair = byId.get(answer.pair_id);
     if (!pair) {
       stats.unknown_pair += 1;
@@ -111,7 +116,7 @@ export function buildSuggestions(
     if (answeredIds.has(answer.pair_id)) continue;
     answeredIds.add(answer.pair_id);
     stats.answered += 1;
-    stats.cost_micros += answer.cost_micros;
+    stats.matched_cost_micros += answer.cost_micros;
     if (answer.abstained || answer.selected === null || answer.confidence === null) {
       stats.abstained += 1;
       continue;

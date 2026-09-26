@@ -87,7 +87,9 @@ test("only confident contradicts/superseded answers become suggestions; everythi
     unrelated: 0,
     unknown_pair: 1,
     suggestions: 2,
-    cost_micros: 600,
+    // Every answer in the file was paid for, matched or not.
+    cost_micros: 720,
+    matched_cost_micros: 600,
   });
   const first = suggestions[0];
   expect(first).toMatchObject({
