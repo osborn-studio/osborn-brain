@@ -1,0 +1,192 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { runFeedbackEventsCli } from "../../src/cli/brain-feedback-events.ts";
+import { runReadingTriageCli } from "../../src/cli/brain-reading-triage.ts";
+import { imaSourceKey, parseImaMarkdown } from "../../src/local-console/ima-source.ts";
+import { ReadingPlanner } from "../../src/local-console/reading-plan.ts";
+import { LocalConsoleStore } from "../../src/local-console/store.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
+
+const cleanup: (() => void)[] = [];
+afterEach(() => {
+  for (const fn of cleanup.splice(0).reverse()) fn();
+});
+
+async function fixture() {
+  const root = temporaryDirectory("brain-triage-cli-");
+  cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(`${root}/input`);
+  mkdirSync(`${root}/sources`);
+  let now = Date.parse("2026-09-09T00:00:00.000Z");
+  const store = new LocalConsoleStore({
+    path: `${root}/brain.sqlite`,
+    snapshots: `${root}/sources`,
+    now: () => now,
+  });
+  const planner = new ReadingPlanner(store, { now: () => now });
+  const add = async (id: string, body: string, title: string) => {
+    now++;
+    const locator = `${root}/input/${id}.md`;
+    const raw = `---\nsource: ima\nmedia_id: ${id}\nkb_id: triage-fixture\nmedia_type: wechat\ntitle: ${title}\nsynced_at: "2026-09-09T00:00:00.000Z"\ncontent_format: markdown-from-html\nsource_url: "https://example.com/${id}"\n---\n${body}\n`;
+    writeFileSync(locator, raw);
+    const parsed = parseImaMarkdown(Buffer.from(raw));
+    const sourceKey = imaSourceKey(parsed);
+    const ids = await store.ingest({ locator, allowlist: [`${root}/input`], sourceKey });
+    store.recordInbox({
+      entry_id: `inb_${sourceKey.slice(4)}`,
+      source_key: sourceKey,
+      locator,
+      title: parsed.title,
+      source_url: parsed.sourceUrl,
+      media_type: parsed.mediaType,
+      synced_at: parsed.syncedAt,
+      raw_sha256: parsed.rawHash,
+      body_sha256: parsed.bodyHash,
+      observed_source_completeness: parsed.completeness,
+      canonical_id: ids.canonical_id,
+      version_id: ids.version_id,
+      state: "captured",
+      error_class: null,
+    });
+    return ids;
+  };
+  const a = await add("a1", "工程 系统 的 信息 获取 ".repeat(40), "工程文章");
+  const b = await add("b2", "与 问题 无关 的 内容 ".repeat(40), "无关文章");
+  const view = planner.create({
+    idempotency_key: "plan1",
+    question: "如何构建我的信息获取系统？",
+    domain: "technology",
+    minutes: 60,
+    keywords: ["工程"],
+  });
+  planner.feedback({
+    idempotency_key: "fb1",
+    plan_id: view.plan.plan_id,
+    version_id: a.version_id,
+    decision: "worth_reading",
+    stage: "before_reading",
+    reason: "相关",
+  });
+  store.close();
+  return { root, planId: view.plan.plan_id, versionA: a.version_id, versionB: b.version_id };
+}
+
+test("feedback-events CLI exports the §5.8 view of the latest plan as JSON lines outside the runtime", async () => {
+  const { root, versionA } = await fixture();
+  const out = path.join(temporaryDirectory("brain-triage-out-"), "events.jsonl");
+  cleanup.push(() => rmSync(path.dirname(out), { recursive: true, force: true }));
+  expect(await runFeedbackEventsCli([])).toEqual({
+    exitCode: 2,
+    output: '{"error":{"code":"invalid_arguments"}}',
+  });
+  expect(
+    await runFeedbackEventsCli(["--runtime-root", root, "--out", path.join(root, "events.jsonl")]),
+  ).toEqual({ exitCode: 2, output: '{"error":{"code":"invalid_arguments"}}' });
+  const result = await runFeedbackEventsCli(["--runtime-root", root, "--out", out]);
+  expect(result.exitCode).toBe(0);
+  expect(JSON.parse(result.output)).toMatchObject({ rows: 1, out });
+  const rows = readFileSync(out, "utf8")
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  expect(rows[0]).toMatchObject({
+    event_type: "worth_reading",
+    phase: "pre_read",
+    source_channel: "brain_local",
+    reason: "相关",
+  });
+  expect(rows[0].item_id).toMatch(/^(cnt_|sha256:)/);
+  expect(result.output).not.toContain(versionA);
+});
+
+test("reading-triage export writes the policy-gated items file and compare joins answers with labels", async () => {
+  const { root, planId, versionA } = await fixture();
+  const outDir = temporaryDirectory("brain-triage-out-");
+  cleanup.push(() => rmSync(outDir, { recursive: true, force: true }));
+  const itemsOut = path.join(outDir, "items.json");
+  const exported = await runReadingTriageCli([
+    "export",
+    "--runtime-root",
+    root,
+    "--plan",
+    "latest",
+    "--out",
+    itemsOut,
+  ]);
+  expect(exported.exitCode).toBe(0);
+  const items = JSON.parse(readFileSync(itemsOut, "utf8"));
+  expect(items.schema_name).toBe("brain-reading-triage-items");
+  expect(items.plan_id).toBe(planId);
+  expect(items.items).toHaveLength(2);
+  expect(items.items.every((i: { text: string }) => i.text.length > 0)).toBe(true);
+  expect(exported.output).not.toContain("工程 系统");
+  // Byte-identical rerun.
+  const before = readFileSync(itemsOut, "utf8");
+  await runReadingTriageCli([
+    "export",
+    "--runtime-root",
+    root,
+    "--plan",
+    planId,
+    "--out",
+    itemsOut,
+  ]);
+  expect(readFileSync(itemsOut, "utf8").replace(/"generated_at":"[^"]+"/, "")).toBe(
+    before.replace(/"generated_at":"[^"]+"/, ""),
+  );
+  const itemA = items.items.find((i: { version_id: string }) => i.version_id === versionA);
+  const answers = {
+    schema_name: "alpha-reading-triage-answers",
+    schema_version: "1.0",
+    generated_at: "2026-09-26T00:00:00.000Z",
+    items_hash: "a".repeat(64),
+    question_version: "triage/1.0",
+    theses: [{ thesis_id: "t1", title: "T1" }],
+    answers: items.items.map((i: { item_id: string }) => ({
+      item_id: i.item_id,
+      triage: i.item_id === itemA.item_id ? "read" : "skip",
+      verdicts: [],
+      backend_model: "jev-1.13.0",
+      cost_micros: 5,
+    })),
+  };
+  const answersPath = path.join(outDir, "answers.json");
+  writeFileSync(answersPath, JSON.stringify(answers));
+  const reportOut = path.join(outDir, "report.json");
+  const compared = await runReadingTriageCli([
+    "compare",
+    "--runtime-root",
+    root,
+    "--plan",
+    planId,
+    "--items",
+    itemsOut,
+    "--answers",
+    answersPath,
+    "--out",
+    reportOut,
+  ]);
+  expect(compared.exitCode).toBe(0);
+  const report = JSON.parse(readFileSync(reportOut, "utf8"));
+  expect(report.totals).toMatchObject({ items: 2, judged: 2 });
+  const pre = report.stages.find((s: { stage: string }) => s.stage === "pre_read");
+  expect(pre.sets.owner_worth).toBe(1);
+  expect(pre.missed.jev).toEqual({ k: 0, n: 1, rate: 0 });
+  expect(existsSync(path.join(outDir, "report.md"))).toBe(true);
+  expect(
+    await runReadingTriageCli([
+      "compare",
+      "--runtime-root",
+      root,
+      "--plan",
+      planId,
+      "--items",
+      itemsOut,
+      "--answers",
+      answersPath,
+      "--out",
+      path.join(root, "r.json"),
+    ]),
+  ).toEqual({ exitCode: 2, output: '{"error":{"code":"invalid_arguments"}}' });
+});
