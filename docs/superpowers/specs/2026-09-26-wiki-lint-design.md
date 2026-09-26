@@ -60,6 +60,8 @@
 
 - 新建/覆盖仅限 `wiki/queries/lint-<date>.md`；更新各被检查页面的 `last_lint_at`（只改这一字段，保留文件原有换行风格 LF/CRLF，正文字节不动；页面损坏到无法解析 frontmatter 时不改）。引用片段超过 4 000 字符时截断导出，`end` 按导出字节重新计算。每次写入追加 `log.md`：`lint <path>` / `lint-report <path>`。
 - 写入前复用 B2 的目录链校验（`assertOwnedPath` 抽到 `src/wiki/fs.ts`）。
+- 操作员输出文件（`--pairs-out`、`--queue-out`）必须是 vault 之外的 `.json` 路径（按 realpath 判断，符号链接父目录也不能落回 vault），在任何写入之前校验，违反 → `invalid_output_path`。
+- `last_lint_at` 只在它是单行标量（`null`/引号字符串/时间）时改写；块标量等形式不动并计入 `last_lint_skipped`。链接解析的目标清单包含 lint 报告页，报告页本身不参与内容检查。
 - `--dry-run` 只读：不写报告、不改 `last_lint_at`、不追加日志，只输出 JSON。
 
 ## CLI / CLI

@@ -17,6 +17,12 @@ const vault = () => {
   return root;
 };
 const read = (root: string, rel: string) => readFileSync(path.join(root, rel), "utf8");
+/** Operator output files live outside the vault. */
+const outDir = () => {
+  const dir = temporaryDirectory("brain-wiki-lint-out-");
+  roots.push(dir);
+  return dir;
+};
 const logLines = (root: string) =>
   read(root, "wiki/log.md")
     .split("\n")
@@ -37,7 +43,7 @@ test("a full run writes the report, touches only last_lint_at, exports pairs and
   const before = Object.fromEntries(
     readdirSync(path.join(root, "wiki/entities")).map((f) => [f, read(root, `wiki/entities/${f}`)]),
   );
-  const pairsOut = path.join(root, "pairs.json");
+  const pairsOut = path.join(outDir(), "pairs.json");
   const result = await runWikiLint({
     vaultRoot: root,
     pack,
@@ -54,7 +60,7 @@ test("a full run writes the report, touches only last_lint_at, exports pairs and
   const report = read(root, result.report);
   expect(validateWikiFrontmatter("queries", report).ok).toBe(true);
   expect(report).toContain("`stale_page`");
-  const pairsDoc = JSON.parse(read(root, "pairs.json"));
+  const pairsDoc = JSON.parse(readFileSync(pairsOut, "utf8"));
   expect(pairsDoc.schema_name).toBe("brain-wiki-wl-pairs");
   expect(pairsDoc.pairs).toHaveLength(3);
   // Pages: body bytes identical, only last_lint_at changed.
@@ -93,7 +99,7 @@ test("answers turn into suggestions in the report and the queue; earlier review 
   const root = vault();
   await generatedVault(root, 1);
   const pack = fixturePack(1, [later(11, 1, 22)]);
-  const pairsOut = path.join(root, "pairs.json");
+  const pairsOut = path.join(outDir(), "pairs.json");
   await runWikiLint({
     vaultRoot: root,
     pack,
@@ -102,7 +108,7 @@ test("answers turn into suggestions in the report and the queue; earlier review 
     pairsOut,
     maxNewSources: 5,
   });
-  const pairs = JSON.parse(read(root, "pairs.json")).pairs as { pair_id: string }[];
+  const pairs = JSON.parse(readFileSync(pairsOut, "utf8")).pairs as { pair_id: string }[];
   const answers = {
     schema_name: "alpha-wiki-wl-answers",
     schema_version: "1.0",
@@ -121,7 +127,7 @@ test("answers turn into suggestions in the report and the queue; earlier review 
   };
   const answersPath = path.join(root, "answers.json");
   writeFileSync(answersPath, JSON.stringify(answers));
-  const queueOut = path.join(root, "queue.json");
+  const queueOut = path.join(outDir(), "queue.json");
   const first = await runWikiLint({
     vaultRoot: root,
     pack,
@@ -136,7 +142,7 @@ test("answers turn into suggestions in the report and the queue; earlier review 
   const report = read(root, "wiki/queries/lint-2026-08-27.md");
   expect(report).toContain("相矛盾");
   expect(report).toMatch(/- \[ \] 接受 `[0-9a-f]{12}`/);
-  const queue = JSON.parse(read(root, "queue.json"));
+  const queue = JSON.parse(readFileSync(queueOut, "utf8"));
   expect(queue.schema_name).toBe("brain-wiki-revision-queue");
   expect(queue.suggestions).toHaveLength(1);
   expect(queue.suggestions[0].dispute_scope).toBe("wiki/entities/synthetic-company-1.md");
@@ -201,7 +207,7 @@ test("same-day rerun preserves owner review marks and keeps suggestions when ans
   const root = vault();
   await generatedVault(root, 1);
   const pack = fixturePack(1, [later(11, 1, 22)]);
-  const pairsOut = path.join(root, "pairs.json");
+  const pairsOut = path.join(outDir(), "pairs.json");
   await runWikiLint({
     vaultRoot: root,
     pack,
@@ -210,7 +216,7 @@ test("same-day rerun preserves owner review marks and keeps suggestions when ans
     pairsOut,
     maxNewSources: 5,
   });
-  const pairs = JSON.parse(read(root, "pairs.json")).pairs as { pair_id: string }[];
+  const pairs = JSON.parse(readFileSync(pairsOut, "utf8")).pairs as { pair_id: string }[];
   const answersPath = path.join(root, "answers.json");
   writeFileSync(
     answersPath,
@@ -338,7 +344,7 @@ test("a CRLF report keeps its suggestions and marks on a same-day rerun without 
   const root = vault();
   await generatedVault(root, 1);
   const pack = fixturePack(1, [later(11, 1, 22)]);
-  const pairsOut = path.join(root, "pairs.json");
+  const pairsOut = path.join(outDir(), "pairs.json");
   await runWikiLint({
     vaultRoot: root,
     pack,
@@ -347,7 +353,7 @@ test("a CRLF report keeps its suggestions and marks on a same-day rerun without 
     pairsOut,
     maxNewSources: 5,
   });
-  const pairs = JSON.parse(read(root, "pairs.json")).pairs as { pair_id: string }[];
+  const pairs = JSON.parse(readFileSync(pairsOut, "utf8")).pairs as { pair_id: string }[];
   const answersPath = path.join(root, "answers.json");
   writeFileSync(
     answersPath,
@@ -421,7 +427,7 @@ test("reviewed suggestions that vanish from a rerun are archived in the report, 
   const root = vault();
   await generatedVault(root, 1);
   const pack = fixturePack(1, [later(11, 1, 22)]);
-  const pairsOut = path.join(root, "pairs.json");
+  const pairsOut = path.join(outDir(), "pairs.json");
   await runWikiLint({
     vaultRoot: root,
     pack,
@@ -430,7 +436,7 @@ test("reviewed suggestions that vanish from a rerun are archived in the report, 
     pairsOut,
     maxNewSources: 5,
   });
-  const pairs = JSON.parse(read(root, "pairs.json")).pairs as { pair_id: string }[];
+  const pairs = JSON.parse(readFileSync(pairsOut, "utf8")).pairs as { pair_id: string }[];
   const answersFor = (ids: string[]) => ({
     schema_name: "alpha-wiki-wl-answers",
     schema_version: "1.0",
@@ -483,4 +489,89 @@ test("reviewed suggestions that vanish from a rerun are archived in the report, 
   expect(report).toContain(`- [x] 误报 \`${keys[0]}\``);
   expect(report).toContain("既往已复核");
   expect(result.acceptance).toMatchObject({ false_positive: 1 });
+});
+
+test("operator outputs must live outside the vault; a collision is refused before anything is written", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1, [later(11, 1, 22)]);
+  const page = "wiki/entities/synthetic-company-1.md";
+  const before = read(root, page);
+  const log = read(root, "wiki/log.md");
+  for (const target of [
+    path.join(root, page),
+    path.join(root, "wiki", "pairs.json"),
+    path.join(root, "pairs.json"),
+  ]) {
+    await expect(
+      runWikiLint({
+        vaultRoot: root,
+        pack,
+        now: () => NOW,
+        today: "2026-09-26",
+        pairsOut: target,
+        maxNewSources: 5,
+      }),
+    ).rejects.toThrow(/invalid_output_path/);
+    await expect(
+      runWikiLint({
+        vaultRoot: root,
+        pack,
+        now: () => NOW,
+        today: "2026-09-26",
+        queueOut: target,
+        wlAnswers: path.join(root, "nope.json"),
+        maxNewSources: 5,
+      }),
+    ).rejects.toThrow(/invalid_output_path/);
+  }
+  expect(read(root, page)).toBe(before);
+  expect(read(root, "wiki/log.md")).toBe(log);
+  expect(existsSync(path.join(root, "wiki/queries/lint-2026-09-26.md"))).toBe(false);
+});
+
+test("a block-scalar last_lint_at is left alone instead of being corrupted", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1);
+  const page = path.join(root, "wiki/entities/synthetic-company-1.md");
+  const folded = readFileSync(page, "utf8").replace(
+    "last_lint_at: null\n",
+    "last_lint_at: >-\n  2026-09-01T00:00:00.000Z\n",
+  );
+  writeFileSync(page, folded);
+  expect(validateWikiFrontmatter("entities", folded).ok).toBe(true);
+  const result = await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    maxNewSources: 5,
+  });
+  expect(readFileSync(page, "utf8")).toBe(folded);
+  expect(result.last_lint_skipped).toBe(1);
+  expect(validateWikiFrontmatter("entities", readFileSync(page, "utf8")).ok).toBe(true);
+});
+
+test("links to an existing lint report are not broken links", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1);
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => "2026-08-26T03:00:00.000Z",
+    today: "2026-08-26",
+    maxNewSources: 5,
+  });
+  const page = path.join(root, "wiki/entities/synthetic-company-1.md");
+  writeFileSync(page, `${readFileSync(page, "utf8")}\n见 [[queries/lint-2026-08-26]]。\n`);
+  const result = await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    maxNewSources: 5,
+  });
+  expect(result.findings).toEqual({});
 });

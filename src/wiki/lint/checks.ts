@@ -71,11 +71,16 @@ function linkResolves(
   return targets.paths.has(normalized) || targets.basenames.has(normalized);
 }
 
-export function lintChecks(vault: LoadedVault, pack: LoadedSourcePack): LintFinding[] {
+export function lintChecks(
+  vault: LoadedVault,
+  pack: LoadedSourcePack,
+  options: { linkTargetsFrom?: LoadedVault } = {},
+): LintFinding[] {
   const findings: LintFinding[] = [];
   const push = (code: LintCode, page: string, location: string | null, detail: string) =>
     findings.push({ code, page, location, detail });
-  const targets = linkTargets(vault);
+  // Link resolution may see more pages than are checked (e.g. lint reports).
+  const targets = linkTargets(options.linkTargetsFrom ?? vault);
   const inbound = new Set<string>();
   for (const page of vault.pages)
     for (const link of page.wikilinks) inbound.add(link.split("/").pop() ?? link);

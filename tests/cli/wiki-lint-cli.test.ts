@@ -83,7 +83,7 @@ test("dry run reports without writing; a real run writes the report and pairs", 
   expect(plan.dry_run).toBe(true);
   expect(plan.pairs).toBe(3);
   expect(existsSync(path.join(vault, "wiki/queries/lint-2026-09-26.md"))).toBe(false);
-  const pairsOut = path.join(vault, "out", "pairs.json");
+  const pairsOut = path.join(dir("wiki-lint-cli-out-"), "pairs.json");
   const real = await runWikiLintCli([
     "--vault-root",
     vault,

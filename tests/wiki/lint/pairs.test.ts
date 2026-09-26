@@ -131,3 +131,18 @@ test("the exported document is capped at the schema limit and reports the trunca
   expect(full.pairs).toHaveLength(6);
   expect(full.truncated).toBe(0);
 });
+
+test("pages with non-ascii or spaced names still export a schema-valid document", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1, [later(11, 1, 21)]);
+  const { renameSync } = await import("node:fs");
+  renameSync(
+    `${root}/wiki/entities/synthetic-company-1.md`,
+    `${root}/wiki/entities/合成 公司 一.md`,
+  );
+  const pairs = buildWlPairs(loadVault(root), pack, { maxNewSources: 5 });
+  expect(pairs[0]?.page).toBe("wiki/entities/合成 公司 一.md");
+  const doc = pairsDocument(pairs, pack, "2026-09-26T00:00:00.000Z");
+  expect(new Ajv({ strict: true }).validate(pairsSchema, doc)).toBe(true);
+});

@@ -3,7 +3,7 @@
  * `queries` page; everything else goes to operator-chosen files. Spec:
  * docs/superpowers/specs/2026-09-26-wiki-lint-design.md. */
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { assertOwnedPath, lstatOrNull, readExisting } from "../fs.ts";
 import { type LoadedSourcePack, WikiGeneratorError } from "../source-pack.ts";
@@ -49,6 +49,8 @@ export interface LintRunResult {
   readonly pairs_truncated: number;
   readonly suggestions: number;
   readonly linted_pages: number;
+  /** Pages whose `last_lint_at` uses a YAML form the updater declines to rewrite. */
+  readonly last_lint_skipped: number;
   readonly acceptance: AcceptanceStats;
   readonly answers: SuggestionStats | null;
   readonly pack_hash: string;
@@ -66,12 +68,29 @@ function writeAtomic(absPath: string, content: string): void {
   renameSync(temporary, absPath);
 }
 
-/** Write an operator file (pairs, queue): absolute path, parent created, never a symlink target. */
-function writeOperatorFile(file: string, value: unknown): void {
-  if (!path.isAbsolute(file)) throw new WikiGeneratorError("invalid_vault_root", file);
+/** Operator files (pairs, queue) are JSON outside the vault: never a note, never under a
+ * symlinked parent that resolves into the vault. Checked before any write happens. */
+function validateOutputPath(file: string, vaultRoot: string): string {
+  if (!path.isAbsolute(file) || file.includes("\0") || !file.endsWith(".json"))
+    throw new WikiGeneratorError("invalid_output_path", file);
+  let ancestor = path.dirname(file);
+  while (lstatOrNull(ancestor) === null) {
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) throw new WikiGeneratorError("invalid_output_path", file);
+    ancestor = parent;
+  }
+  const realVault = realpathSync(vaultRoot);
+  const realAncestor = realpathSync(ancestor);
+  const relative = path.relative(realVault, realAncestor);
+  const inside = relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  if (inside) throw new WikiGeneratorError("invalid_output_path", file);
   const stat = lstatOrNull(file);
   if (stat !== null && (stat.isSymbolicLink() || !stat.isFile()))
-    throw new WikiGeneratorError("wiki_write_conflict", file);
+    throw new WikiGeneratorError("invalid_output_path", file);
+  return file;
+}
+
+function writeOperatorFile(file: string, value: unknown): void {
   mkdirSync(path.dirname(file), { recursive: true });
   writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
 }
@@ -84,7 +103,8 @@ function withLastLintAt(markdown: string, at: string): string | null {
   const closing = markdown.indexOf(`${eol}---${eol}`, 3 + eol.length);
   if (closing === -1) return null;
   const head = markdown.slice(0, closing);
-  const line = /^last_lint_at: [^\r\n]*$/m;
+  // Only a plain single-line scalar is rewritten; block scalars and other forms are declined.
+  const line = /^last_lint_at: (?:null|~|"[^"\r\n]*"|'[^'\r\n]*'|[0-9][^\r\n]*)$/m;
   if (!line.test(head)) return null;
   const updated = head.replace(line, `last_lint_at: "${at}"`);
   return updated === head ? markdown : updated + markdown.slice(closing);
@@ -138,9 +158,11 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
   )
     throw new WikiGeneratorError("pack_schema", "lint options");
   const full = loadVault(options.vaultRoot);
+  if (options.pairsOut !== undefined) validateOutputPath(options.pairsOut, full.vaultRoot);
+  if (options.queueOut !== undefined) validateOutputPath(options.queueOut, full.vaultRoot);
   const reports = full.pages.filter(isLintReport);
   const vault: LoadedVault = { ...full, pages: full.pages.filter((p) => !isLintReport(p)) };
-  const findings: LintFinding[] = lintChecks(vault, options.pack);
+  const findings: LintFinding[] = lintChecks(vault, options.pack, { linkTargetsFrom: full });
   const pairs = buildWlPairs(vault, options.pack, { maxNewSources });
   const at = now();
 
@@ -189,6 +211,7 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
   const counts: Record<string, number> = {};
   for (const f of findings) counts[f.code] = (counts[f.code] ?? 0) + 1;
   const linted = vault.pages.filter((p) => p.frontmatter.ok);
+  let lastLintSkipped = 0;
 
   if (!dryRun) {
     // Before writing anything: only a lint-owned report, unchanged since it was read, may be
@@ -203,7 +226,11 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
     const logLines: string[] = [];
     for (const page of linted) {
       const updated = withLastLintAt(page.markdown, at);
-      if (updated === null || updated === page.markdown) continue;
+      if (updated === null) {
+        lastLintSkipped += 1;
+        continue;
+      }
+      if (updated === page.markdown) continue;
       const absPath = assertOwnedPath(vault.vaultRoot, page.path);
       // Refuse if the page changed since it was read: never overwrite an owner edit.
       if (readExisting(absPath, page.path) !== page.markdown)
@@ -232,6 +259,7 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
     pairs_truncated: pairsDoc.truncated,
     suggestions: suggestions.length,
     linted_pages: linted.length,
+    last_lint_skipped: lastLintSkipped,
     acceptance,
     answers: answerStats,
     pack_hash: options.pack.pack.pack_hash,
