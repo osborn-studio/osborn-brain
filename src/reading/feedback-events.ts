@@ -59,6 +59,17 @@ export interface CandidateIdentity {
   readonly version_id: string | null;
   readonly canonical_id: string | null;
 }
+/** A PA bridge `mapping` record: which local version a PA source reference resolves to. */
+export interface SourceMappingLike {
+  readonly source_ref: { readonly source_id: string; readonly version_id: string };
+  readonly canonical_id: string | null;
+  readonly version_id: string;
+}
+const refKey = (ref: unknown): string | null => {
+  if (!isRecord(ref) || typeof ref.source_id !== "string" || typeof ref.version_id !== "string")
+    return null;
+  return `${ref.source_id}\u0000${ref.version_id}`;
+};
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
@@ -86,10 +97,28 @@ export function projectFeedbackEvents(input: {
   bridgeEvents: readonly unknown[];
   localFeedback: readonly LocalFeedbackLike[];
   candidates: readonly CandidateIdentity[];
+  /** Bridge `mapping` records; PA events name their source by `source_ref`, not by local ids. */
+  mappings?: readonly unknown[];
 }): FeedbackEventRow[] {
   const canonicalByVersion = new Map<string, string>();
-  for (const c of input.candidates)
+  const planVersions = new Set<string>(),
+    planCanonicals = new Set<string>();
+  for (const c of input.candidates) {
+    if (c.version_id) planVersions.add(c.version_id);
+    if (c.canonical_id) planCanonicals.add(c.canonical_id);
     if (c.version_id && c.canonical_id) canonicalByVersion.set(c.version_id, c.canonical_id);
+  }
+  const mappingByRef = new Map<string, { canonical_id: string | null; version_id: string }>();
+  for (const raw of input.mappings ?? []) {
+    if (!isRecord(raw) || typeof raw.version_id !== "string") continue;
+    const key = refKey(raw.source_ref);
+    if (key === null) continue;
+    mappingByRef.set(key, {
+      canonical_id:
+        typeof raw.canonical_id === "string" && raw.canonical_id ? raw.canonical_id : null,
+      version_id: raw.version_id,
+    });
+  }
   const rows: FeedbackEventRow[] = [];
   for (const raw of input.bridgeEvents) {
     // Bridge rows may wrap the envelope; malformed rows are skipped, never thrown.
@@ -97,10 +126,20 @@ export function projectFeedbackEvents(input: {
     if (!isRecord(event)) continue;
     const eventType = PA_EVENT_TYPES[String(event.event_type)];
     const occurredAt = instant(event.occurred_at);
-    const itemId = itemIdFor(
-      typeof event.brain_canonical_id === "string" ? event.brain_canonical_id : null,
-      typeof event.local_version_id === "string" ? event.local_version_id : null,
-    );
+    // Identity: the stored source mapping first (the consumer accepted the event through it),
+    // then the envelope's own canonical id. Only the plan's articles belong to this view.
+    const key = refKey(event.source_ref);
+    const mapping = key === null ? undefined : mappingByRef.get(key);
+    const version = mapping?.version_id ?? null;
+    const canonical =
+      (typeof event.brain_canonical_id === "string" && event.brain_canonical_id) ||
+      mapping?.canonical_id ||
+      (version ? canonicalByVersion.get(version) : undefined) ||
+      null;
+    const inPlan =
+      (version !== null && planVersions.has(version)) ||
+      (canonical !== null && planCanonicals.has(canonical));
+    const itemId = inPlan ? itemIdFor(canonical, version) : null;
     if (!eventType || !occurredAt || !itemId) continue;
     rows.push({
       item_id: itemId,

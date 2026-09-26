@@ -100,6 +100,7 @@ export function feedbackEventsFor(
   if (!view) return null;
   return projectFeedbackEvents({
     bridgeEvents: store.bridgeRecords("feedback_event"),
+    mappings: store.bridgeRecords("mapping"),
     // Full label history, not only the latest label per version and stage.
     localFeedback: store.readingFeedbackHistory(view.plan.plan_id),
     candidates: view.plan.items.map((i) => ({

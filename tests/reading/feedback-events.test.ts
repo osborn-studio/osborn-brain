@@ -99,3 +99,51 @@ test("deduplicates identical events, sorts deterministically, and tolerates malf
     "read@2026-09-20T01:00:00.000Z",
   ]);
 });
+
+test("resolves PA events through the stored source mapping and keeps only the plan's articles", () => {
+  const ref = { owner_scope: scope, source_id: "src-1", version_id: "v-1" };
+  const rows = projectFeedbackEvents({
+    bridgeEvents: [
+      // Consumer-stored shape: the envelope wrapped with its receipt, no brain_canonical_id.
+      {
+        event: pa("reading.value.defer", {
+          brain_canonical_id: undefined,
+          phase: "before_reading",
+          source_ref: ref,
+        }),
+        input_sha256: "x",
+        receipt: {},
+      },
+      // Mapped to a version outside this plan: not part of the plan's view.
+      pa("knowledge.read", {
+        brain_canonical_id: undefined,
+        source_ref: { owner_scope: scope, source_id: "src-9", version_id: "v-9" },
+        occurred_at: "2026-09-20T01:06:00.000Z",
+      }),
+      // Canonical id of an article that is not a candidate: dropped as well.
+      pa("knowledge.starred", {
+        brain_canonical_id: "cnt_01HZX0000000000000000000B9",
+        occurred_at: "2026-09-20T01:07:00.000Z",
+      }),
+    ],
+    localFeedback: [],
+    candidates,
+    mappings: [
+      {
+        mapping_id: "m1",
+        source_ref: ref,
+        canonical_id: "cnt_01HZX0000000000000000000A1",
+        version_id: "ver_1",
+      },
+      {
+        mapping_id: "m9",
+        source_ref: { owner_scope: scope, source_id: "src-9", version_id: "v-9" },
+        canonical_id: "cnt_01HZX0000000000000000000C9",
+        version_id: "ver_9",
+      },
+    ],
+  });
+  expect(rows.map((r) => `${r.event_type}|${r.phase}|${r.item_id}`)).toEqual([
+    "defer|pre_read|cnt_01HZX0000000000000000000A1",
+  ]);
+});
