@@ -558,6 +558,104 @@ test("the theme page is regenerated when upstream page content changes under the
   expect(provider.requests).toHaveLength(1);
 });
 
+test("revalidates the directory chain at write time: a parent swapped for a symlink during the call is refused", async () => {
+  const root = vault();
+  const outside = path.join(root, "outside");
+  const { symlinkSync, renameSync, mkdirSync } = await import("node:fs");
+  mkdirSync(outside);
+  const pack = loaded({ companies: 1, sources: [{ n: 1, company: 1, text: TEXT(1) }] });
+  const provider = new FakeProvider(pack, () => {
+    // While the provider call is pending, wiki/entities becomes a symlink to a foreign directory.
+    const entities = path.join(root, "wiki", "entities");
+    renameSync(entities, path.join(root, "entities-moved"));
+    symlinkSync(outside, entities);
+    return {};
+  });
+  await expect(run(root, pack, provider)).rejects.toThrow(/wiki_write_conflict/);
+  expect(readdirSync(outside)).toEqual([]);
+  expect(logLines(root)).toHaveLength(1);
+});
+
+test("theme evidence keeps every cited version of a source", async () => {
+  const root = vault();
+  // Version 1 is bound to company 1, version 2 (different text) to company 2.
+  const raw = JSON.parse(
+    JSON.stringify(
+      syntheticPack({
+        companies: 2,
+        sources: [
+          { n: 1, company: 1, text: `${TEXT(1)} Only in version one.`, version: "1" },
+          { n: 1, company: 2, text: `${TEXT(1)} Only in version two.`, version: "2" },
+        ],
+      }),
+    ),
+  );
+  const pack = loadSourcePack(raw);
+  const provider = new FakeProvider(pack, (page) => {
+    if (page.kind !== "theme") return {};
+    return {
+      output: {
+        confidence: "medium",
+        assertions: [
+          {
+            section: "判断",
+            text: "引用版本一。",
+            quotes: [{ source_id: sourceId(1), quote: "Only in version one" }],
+          },
+          {
+            section: "判断",
+            text: "引用版本二。",
+            quotes: [{ source_id: sourceId(1), quote: "Only in version two" }],
+          },
+        ],
+      },
+    };
+  });
+  await run(root, pack, provider);
+  const themePrompt = required(provider.requests.at(-1)).prompt;
+  expect(parsePrompt(themePrompt).sources).toEqual([
+    { id: sourceId(1), version: "1" },
+    { id: sourceId(1), version: "2" },
+  ]);
+  const citations = extractCitations(read(root, THEME_PATH));
+  expect(citations.map((c) => c.source_version).sort()).toEqual(["1", "2"]);
+  for (const c of citations)
+    expect(resolveCitation(pack.text, c)).toMatch(/Only in version (one|two)/);
+});
+
+test("assertions whose text is empty after sanitizing do not count and cannot blank an existing page", async () => {
+  const root = vault();
+  const pack = loaded({ companies: 1, sources: [{ n: 1, company: 1, text: TEXT(1) }] });
+  const provider = new FakeProvider(pack, (page) =>
+    page.kind === "entity"
+      ? {
+          output: {
+            confidence: "high",
+            assertions: [
+              {
+                section: "概况",
+                text: "   ",
+                quotes: [{ source_id: sourceId(1), quote: "launched an AI assistant" }],
+              },
+              {
+                section: "概况",
+                text: "^[source:fake@1#0-1]",
+                quotes: [{ source_id: sourceId(1), quote: "Revenue grew 12%" }],
+              },
+            ],
+          },
+        }
+      : {},
+  );
+  const result = await run(root, pack, provider);
+  expect(required(result.pages[0])).toMatchObject({
+    action: "skipped_no_assertions",
+    assertions: 0,
+    dropped_quotes: 2,
+  });
+  expect(readdirSync(path.join(root, "wiki/entities"))).toEqual([]);
+});
+
 test("refuses to write over a symlink inside wiki/", async () => {
   const root = vault();
   const pack = loaded({ companies: 1, sources: [{ n: 1, company: 1, text: TEXT(1) }] });

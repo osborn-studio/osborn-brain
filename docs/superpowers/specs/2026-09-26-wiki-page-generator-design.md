@@ -78,7 +78,9 @@ Brain 加载时：Schema 校验；`content_hash` 必须等于 `sha256(raw_text)`
 ## 写入 / Writes
 
 - 先 `initWikiLayer` 校验并确保结构（B1 幂等），任何 `WikiLayerError` 直接失败。
-- 页面写入：同目录临时文件 + `rename`，路径必须在 `wiki/entities` 或 `wiki/themes` 之下且不是符号链接（`lstat`）。
+- 页面写入：同目录临时文件 + `rename`，路径必须在 `wiki/entities` 或 `wiki/themes` 之下且不是符号链接（`lstat`）；写入与追加日志的那一刻重新校验从 `wiki/` 到目标的整条目录链（模型调用期间 vault 可能被改动），任何符号链接或非常规文件 → `wiki_write_conflict`。
+- 断言文本先清洗（单行、去掉引用样式字串），清洗后为空的断言按丢弃计，不计入页面断言数。
+- 主题页证据按 `id@version` 保留每个被公司页引用的版本；模型 quote 只给 `source_id` 时，按版本从新到旧逐个定位。
 - `log.md` 每个被创建/更新的页面追加一行 `- <ISO> generate|update|regenerate wiki/entities/<slug>.md`；`unchanged`/`skipped_*`/`blocked` 不写日志。
 - `--dry-run`：只算计划（每页动作、需要的调用数），不调模型、不写任何文件——包括不建 `wiki/` 骨架；只校验 vault 根目录并读取已有页面。
 

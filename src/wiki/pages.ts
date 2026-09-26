@@ -74,7 +74,7 @@ export function capConfidence(reported: Confidence, assertionCount: number): Con
 
 const FAKE_CITATION = /\^\[source:[^\]]*\]/g;
 /** One line, no citation look-alikes: the only citations on a page are the ones we minted. */
-function oneLine(text: string): string {
+export function sanitizeAssertionText(text: string): string {
   return text.replace(FAKE_CITATION, "").replace(/\s+/g, " ").trim();
 }
 
@@ -104,7 +104,7 @@ function body(sections: readonly string[], assertions: readonly RenderedAssertio
     .map((section) => {
       const lines = assertions
         .filter((a) => a.section === section)
-        .map((a) => `${oneLine(a.text)}${citationsOf(a)}`)
+        .map((a) => `${sanitizeAssertionText(a.text)}${citationsOf(a)}`)
         .filter((line) => !line.startsWith("^["));
       return `## ${section}\n${lines.length ? `\n${lines.join("\n\n")}\n` : ""}`;
     })
@@ -125,7 +125,9 @@ interface RenderBase {
 export function renderEntityPage(input: RenderBase & { company: PackCompany }): string {
   const { company } = input;
   const zh = company.names_zh[0];
-  const title = oneLine(`${company.names_en[0] ?? company.entity_id}${zh ? `（${zh}）` : ""}`);
+  const title = sanitizeAssertionText(
+    `${company.names_en[0] ?? company.entity_id}${zh ? `（${zh}）` : ""}`,
+  );
   return `${frontmatter({
     entity_id: company.entity_id,
     lei: company.lei,
@@ -150,7 +152,7 @@ export function renderThemePage(input: RenderBase & { page_id: string; title: st
     last_lint_at: null,
     input_hash: input.input_hash,
     generator_prompt: PROMPT_VERSION,
-  })}\n# ${oneLine(input.title)}\n\n${body(THEME_SECTIONS, input.assertions)}`;
+  })}\n# ${sanitizeAssertionText(input.title)}\n\n${body(THEME_SECTIONS, input.assertions)}`;
 }
 
 /** The `entity_id` of an existing company page, read without requiring the rest of the

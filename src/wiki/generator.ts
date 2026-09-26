@@ -7,7 +7,6 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   appendFileSync,
   lstatSync,
-  mkdirSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -34,6 +33,7 @@ import {
   readPageState,
   renderEntityPage,
   renderThemePage,
+  sanitizeAssertionText,
   slugFor,
   THEME_SECTIONS,
 } from "./pages.ts";
@@ -197,13 +197,35 @@ function planFor(
   return { kind, key, relPath, absPath, hash, existing, action };
 }
 
-function writePage(plan: Plan, content: string): void {
-  // Re-check at write time: the path was validated during planning, but the vault is shared.
-  readExisting(plan.absPath, plan.relPath);
-  mkdirSync(path.dirname(plan.absPath), { recursive: true });
-  const temporary = `${plan.absPath}.${randomBytes(6).toString("hex")}.tmp`;
+/** Every directory on the way to `relPath` must be a real directory (no symlinks), checked at
+ * the moment of writing: the vault is shared and may change while a provider call is pending. */
+function assertOwnedPath(vaultRoot: string, relPath: string): string {
+  const parts = relPath.split("/");
+  let current = vaultRoot;
+  for (const part of parts.slice(0, -1)) {
+    current = path.join(current, part);
+    const stat = lstatOrNull(current);
+    if (stat === null || stat.isSymbolicLink() || !stat.isDirectory())
+      throw new WikiGeneratorError("wiki_write_conflict", relPath);
+  }
+  return path.join(current, parts[parts.length - 1] ?? "");
+}
+
+function writePage(plan: Plan, vaultRoot: string, content: string): void {
+  // Re-check the whole chain at write time: planning happened before the provider call.
+  const absPath = assertOwnedPath(vaultRoot, plan.relPath);
+  readExisting(absPath, plan.relPath);
+  const temporary = `${absPath}.${randomBytes(6).toString("hex")}.tmp`;
   writeFileSync(temporary, content, { encoding: "utf8", flag: "wx" });
-  renameSync(temporary, plan.absPath);
+  renameSync(temporary, absPath);
+}
+
+function appendLog(vaultRoot: string, line: string): void {
+  const logPath = assertOwnedPath(vaultRoot, "wiki/log.md");
+  const stat = lstatOrNull(logPath);
+  if (stat === null || stat.isSymbolicLink() || !stat.isFile())
+    throw new WikiGeneratorError("wiki_write_conflict", "wiki/log.md");
+  appendFileSync(logPath, line, "utf8");
 }
 
 const LOG_VERB: Record<Plan["action"], string> = {
@@ -281,7 +303,6 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
     if (error instanceof WikiLayerError) throw new WikiGeneratorError(error.code);
     throw error;
   }
-  const logPath = path.join(vaultRoot, "wiki", "log.md");
   const { pack } = options;
   const pages: PageResult[] = [];
   const budget = { calls: 0, reported: 0, assumed: 0 };
@@ -327,31 +348,35 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
     return envelope;
   }
 
-  /** Ground model assertions: keep only allowed sections and byte-locatable quotes. */
+  /** Ground model assertions: keep only allowed sections, non-empty text and byte-locatable
+   * quotes. A quote names a source id; every cited version of that id is tried in order. */
   function ground(
     output: ModelOutput,
     sections: readonly string[],
-    sourceFor: (id: string) => PackSource | null,
+    sourcesFor: (id: string) => readonly PackSource[],
   ): { assertions: RenderedAssertion[]; dropped: number } {
     const assertions: RenderedAssertion[] = [];
     let dropped = 0;
     for (const assertion of output.assertions) {
-      if (!sections.includes(assertion.section)) {
+      const text = sanitizeAssertionText(assertion.text);
+      if (!sections.includes(assertion.section) || text === "") {
         dropped += assertion.quotes.length;
         continue;
       }
       const citations: Citation[] = [];
       for (const quote of assertion.quotes) {
-        const source = sourceFor(quote.source_id);
-        const span = source ? byteSpan(source.raw_text, quote.quote) : null;
-        if (!source || !span) {
-          dropped += 1;
-          continue;
+        let located: Citation | null = null;
+        for (const source of sourcesFor(quote.source_id)) {
+          const span = byteSpan(source.raw_text, quote.quote);
+          if (span) {
+            located = { source_id: source.id, source_version: source.source_version, ...span };
+            break;
+          }
         }
-        citations.push({ source_id: source.id, source_version: source.source_version, ...span });
+        if (located) citations.push(located);
+        else dropped += 1;
       }
-      if (citations.length > 0)
-        assertions.push({ section: assertion.section, text: assertion.text, citations });
+      if (citations.length > 0) assertions.push({ section: assertion.section, text, citations });
     }
     return { assertions, dropped };
   }
@@ -360,7 +385,7 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
     plan: Plan,
     prompt: string,
     sections: readonly string[],
-    sourceFor: (id: string) => PackSource | null,
+    sourcesFor: (id: string) => readonly PackSource[],
     render: (assertions: RenderedAssertion[], confidence: Confidence, hash: string) => string,
   ): Promise<PageResult> {
     if (plan.action === "unchanged") return result(plan, "unchanged");
@@ -377,11 +402,11 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
     const modelOutput = output as unknown as ModelOutput;
     if (!CONFIDENCES.includes(modelOutput.confidence))
       return result(plan, "failed", { error_class: "invalid_schema" });
-    const { assertions, dropped } = ground(modelOutput, sections, sourceFor);
+    const { assertions, dropped } = ground(modelOutput, sections, sourcesFor);
     if (assertions.length === 0)
       return result(plan, "skipped_no_assertions", { dropped_quotes: dropped });
-    writePage(plan, render(assertions, modelOutput.confidence, plan.hash));
-    appendFileSync(logPath, `- ${now()} ${LOG_VERB[plan.action]} ${plan.relPath}\n`, "utf8");
+    writePage(plan, vaultRoot, render(assertions, modelOutput.confidence, plan.hash));
+    appendLog(vaultRoot, `- ${now()} ${LOG_VERB[plan.action]} ${plan.relPath}\n`);
     return result(plan, plan.action, { assertions: assertions.length, dropped_quotes: dropped });
   }
 
@@ -438,7 +463,10 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
       plan,
       entityPrompt({ company, sources: selected, maxSourceChars: limits.maxChars }),
       ENTITY_SECTIONS,
-      (id) => byId.get(id) ?? null,
+      (id) => {
+        const source = byId.get(id);
+        return source ? [source] : [];
+      },
       (assertions, confidence, input_hash) =>
         renderEntityPage({ company, assertions, confidence, generated_at: now(), input_hash }),
     );
@@ -455,6 +483,7 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
   // Phase 2: theme page over the company pages that exist (or, in a dry run, would exist).
   const upstream: ThemeCompanyInput[] = [];
   const upstreamEvidence: { entity_id: string; assertions: unknown[] }[] = [];
+  // Cited sources keyed by id@version: two company pages may cite different versions of one id.
   const cited = new Map<string, PackSource>();
   const snippets = new Map<string, string[]>();
   for (const { plan, company } of entityPlans) {
@@ -472,13 +501,18 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
         const source = pack.source(citation.source_id, citation.source_version);
         const text = resolveCitation(pack.text, citation);
         if (!source || text === null) continue;
-        cited.set(source.id, source);
         const key = `${source.id}@${source.source_version}`;
+        cited.set(key, source);
         const list = snippets.get(key) ?? [];
         if (!list.includes(text)) list.push(text);
         snippets.set(key, list);
       }
   }
+  const citedByOrder = (a: PackSource, b: PackSource) =>
+    a.id.localeCompare(b.id) || Number(a.source_version) - Number(b.source_version);
+  const citedVersions = new Map<string, PackSource[]>();
+  for (const source of [...cited.values()].sort(citedByOrder))
+    citedVersions.set(source.id, [...(citedVersions.get(source.id) ?? []), source]);
   if (entityPlans.length === 0) {
     pages.push({
       path: THEME_PATH,
@@ -520,7 +554,8 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
           snippets: themeSnippets,
         }),
         THEME_SECTIONS,
-        (id) => cited.get(id) ?? null,
+        // Newest cited version first, so a quote present in several versions lands on the latest.
+        (id) => [...(citedVersions.get(id) ?? [])].reverse(),
         (assertions, confidence, input_hash) =>
           renderThemePage({
             page_id: THEME_PAGE_ID,
