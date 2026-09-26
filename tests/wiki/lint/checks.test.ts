@@ -172,3 +172,25 @@ test("a self-link does not rescue an orphan page", async () => {
   writeFileSync(path.join(root, "wiki/concepts/baz.md"), concept);
   expect(codes(lintChecks(loadVault(root), pack))).toEqual(["orphan_page"]);
 });
+
+test("malformed citation tokens are reported, not silently ignored", async () => {
+  const root = vault();
+  const { pack } = await generatedVault(root, 1);
+  edit(
+    root,
+    ENTITY,
+    (s) =>
+      `${s}\n倒置区间。^[source:${sourceId(1)}@1#10-0]\n空区间。^[source:${sourceId(1)}@1#0-0]\n坏格式。^[source:not-a-uuid@1#0-5]\n`,
+  );
+  const findings = lintChecks(loadVault(root), pack);
+  expect(codes(findings)).toEqual([
+    "citation_unresolved",
+    "citation_unresolved",
+    "citation_unresolved",
+  ]);
+  expect(findings.map((f) => f.location)).toEqual([
+    `^[source:${sourceId(1)}@1#10-0]`,
+    `^[source:${sourceId(1)}@1#0-0]`,
+    "^[source:not-a-uuid@1#0-5]",
+  ]);
+});

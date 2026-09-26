@@ -111,6 +111,8 @@ export function lintChecks(
     if (!fm.ok) push("frontmatter_invalid", page.path, null, fm.errors.join("; "));
     const generated = isGenerated(page);
     const cited = new Set<string>();
+    for (const token of page.malformedCitations)
+      push("citation_unresolved", page.path, token, "malformed citation token");
     for (const citation of page.citations) {
       const text = formatCitation(citation);
       cited.add(refOf(citation));

@@ -34,6 +34,8 @@ export interface WikiPage {
   readonly assertions: readonly LintAssertion[];
   /** Every citation in the body, including ones on lines without assertion text. */
   readonly citations: readonly Citation[];
+  /** Citation-shaped tokens that do not parse (reversed or empty spans, bad ids). */
+  readonly malformedCitations: readonly string[];
   readonly wikilinks: readonly string[];
 }
 
@@ -48,6 +50,18 @@ export interface LoadedVault {
 
 const WIKILINK = /\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]/g;
 const CITATION_TEXT = /\^\[source:[^\]]*\]/g;
+
+/** Citation-looking tokens that `extractCitations` rejects: reported rather than dropped. */
+export function malformedCitations(body: string): string[] {
+  const valid = new Set(
+    extractCitations(body).map(
+      (c) => `^[source:${c.source_id}@${c.source_version}#${c.start}-${c.end}]`,
+    ),
+  );
+  const out: string[] = [];
+  for (const match of body.matchAll(CITATION_TEXT)) if (!valid.has(match[0])) out.push(match[0]);
+  return out;
+}
 
 function bodyOf(markdown: string): { body: string; offset: number } {
   const text = markdown.replace(/\r\n/g, "\n");
@@ -126,6 +140,7 @@ export function loadVault(vaultRootInput: string): LoadedVault {
         id: pageIdOf(kind, frontmatter, markdown),
         assertions: parseAssertions(markdown),
         citations: extractCitations(bodyOf(markdown).body),
+        malformedCitations: malformedCitations(bodyOf(markdown).body),
         wikilinks: parseWikilinks(markdown),
       });
     }
