@@ -45,6 +45,8 @@ export interface LintRunResult {
   readonly report: string;
   readonly findings: Record<string, number>;
   readonly pairs: number;
+  readonly pairs_exported: number;
+  readonly pairs_truncated: number;
   readonly suggestions: number;
   readonly linted_pages: number;
   readonly acceptance: AcceptanceStats;
@@ -105,6 +107,23 @@ function mergeReport(fresh: string, existingRaw: string, keepSuggestions: boolea
   }
   for (const mark of existing.matchAll(CHECKED))
     merged = merged.replace(`- [ ] ${mark[1]} \`${mark[2]}\``, `- [x] ${mark[1]} \`${mark[2]}\``);
+  // Reviewed suggestions that no longer appear are archived, never deleted.
+  const previous = SUGGESTION_SECTION.exec(existing)?.[1] ?? "";
+  const archived: string[] = [];
+  for (const block of previous.split(/\n\n(?=### )/)) {
+    const key = /- \[[ xX]\] 接受 `([0-9a-f]{12})`/.exec(block)?.[1];
+    if (!key || !/^- \[[xX]\] /m.test(block) || merged.includes(`\`${key}\``)) continue;
+    archived.push(
+      block
+        .replace(/^### \d+\. /, "### 已复核 · ")
+        .replace(/^### 既往已复核（本期未再出现）\n\n/, ""),
+    );
+  }
+  if (archived.length > 0)
+    merged = merged.replace(
+      /\n\n## 统计\n/,
+      `\n\n### 既往已复核（本期未再出现）\n\n${archived.join("\n\n")}\n\n## 统计\n`,
+    );
   return merged;
 }
 
@@ -166,6 +185,7 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
           sameDay.markdown,
           options.wlAnswers === undefined && hasSuggestions(sameDay.markdown),
         );
+  const pairsDoc = pairsDocument(pairs, options.pack, at);
   const counts: Record<string, number> = {};
   for (const f of findings) counts[f.code] = (counts[f.code] ?? 0) + 1;
   const linted = vault.pages.filter((p) => p.frontmatter.ok);
@@ -177,8 +197,7 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
     const current = readExisting(reportAbs, reportPath);
     if (current !== null && (sameDay === null || current !== sameDay.markdown))
       throw new WikiGeneratorError("wiki_write_conflict", reportPath);
-    if (options.pairsOut !== undefined)
-      writeOperatorFile(options.pairsOut, pairsDocument(pairs, options.pack, at));
+    if (options.pairsOut !== undefined) writeOperatorFile(options.pairsOut, pairsDoc);
     if (options.queueOut !== undefined && options.wlAnswers !== undefined)
       writeOperatorFile(options.queueOut, queueDocument(suggestions, at));
     const logLines: string[] = [];
@@ -209,6 +228,8 @@ export async function runWikiLint(options: LintRunOptions): Promise<LintRunResul
     report: reportPath,
     findings: counts,
     pairs: pairs.length,
+    pairs_exported: pairsDoc.pairs.length,
+    pairs_truncated: pairsDoc.truncated,
     suggestions: suggestions.length,
     linted_pages: linted.length,
     acceptance,

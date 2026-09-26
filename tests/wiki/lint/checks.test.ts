@@ -127,3 +127,14 @@ test("path-qualified wikilinks must match the path; only bare links fall back to
   const links = lintChecks(loadVault(root), pack).filter((f) => f.code === "broken_link");
   expect(links.map((f) => f.location)).toEqual(["themes/synthetic-company-1"]);
 });
+
+test("citations on their own line are still checked and count toward the declared sources", async () => {
+  const root = vault();
+  const { pack } = await generatedVault(root, 1);
+  // A valid standalone citation: no finding at all (it is declared in sources already).
+  edit(root, ENTITY, (s) => `${s}\n^[source:${sourceId(1)}@1#0-8]\n`);
+  expect(lintChecks(loadVault(root), pack)).toEqual([]);
+  // An out-of-range standalone citation is reported.
+  edit(root, ENTITY, (s) => `${s}\n^[source:${sourceId(1)}@1#900000-900010]\n`);
+  expect(codes(lintChecks(loadVault(root), pack))).toEqual(["citation_unresolved"]);
+});

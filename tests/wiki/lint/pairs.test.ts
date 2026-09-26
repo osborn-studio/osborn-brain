@@ -116,3 +116,18 @@ test("pair identity covers the judged evidence, and truncated snippets keep cons
   expect(snippet.text).toHaveLength(4000);
   expect(snippet.end).toBe(snippet.start + Buffer.byteLength(snippet.text, "utf8"));
 });
+
+test("the exported document is capped at the schema limit and reports the truncation", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1, [later(11, 1, 21), later(12, 1, 22)]);
+  const pairs = buildWlPairs(loadVault(root), pack, { maxNewSources: 5 });
+  expect(pairs).toHaveLength(6);
+  const doc = pairsDocument(pairs, pack, "2026-09-26T00:00:00.000Z", { maxPairs: 4 });
+  expect(doc.pairs).toHaveLength(4);
+  expect(doc.pairs.map((p) => p.pair_id)).toEqual(pairs.slice(0, 4).map((p) => p.pair_id));
+  expect(doc.truncated).toBe(2);
+  const full = pairsDocument(pairs, pack, "2026-09-26T00:00:00.000Z");
+  expect(full.pairs).toHaveLength(6);
+  expect(full.truncated).toBe(0);
+});

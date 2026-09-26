@@ -46,7 +46,10 @@ export interface WlPairsDocument {
   readonly generated_at: string;
   readonly pack_hash: string;
   readonly pairs: readonly WlPair[];
+  /** Pairs beyond the schema limit, dropped deterministically from the end. */
+  readonly truncated: number;
 }
+export const WL_PAIRS_MAX = 5000;
 
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 /** Truncate by characters without leaving a dangling high surrogate. */
@@ -142,12 +145,15 @@ export function pairsDocument(
   pairs: readonly WlPair[],
   pack: LoadedSourcePack,
   generatedAt: string,
+  options: { maxPairs?: number } = {},
 ): WlPairsDocument {
+  const max = options.maxPairs ?? WL_PAIRS_MAX;
   return {
     schema_name: WL_PAIRS_SCHEMA,
     schema_version: WL_PAIRS_VERSION,
     generated_at: generatedAt,
     pack_hash: pack.pack.pack_hash,
-    pairs,
+    pairs: pairs.slice(0, max),
+    truncated: Math.max(0, pairs.length - max),
   };
 }

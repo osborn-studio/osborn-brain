@@ -416,3 +416,71 @@ test("citation locations stay identifiable in the report", async () => {
   expect(report).toContain(`source:${sourceId(1)}@1#900000-900010`);
   expect(report).not.toMatch(/\^\[source:/);
 });
+
+test("reviewed suggestions that vanish from a rerun are archived in the report, not deleted", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1, [later(11, 1, 22)]);
+  const pairsOut = path.join(root, "pairs.json");
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    pairsOut,
+    maxNewSources: 5,
+  });
+  const pairs = JSON.parse(read(root, "pairs.json")).pairs as { pair_id: string }[];
+  const answersFor = (ids: string[]) => ({
+    schema_name: "alpha-wiki-wl-answers",
+    schema_version: "1.0",
+    generated_at: NOW,
+    pairs_hash: "a".repeat(64),
+    question_version: "wl/1.0",
+    answers: ids.map((id) => ({
+      pair_id: id,
+      selected: "contradicts",
+      confidence: 0.9,
+      distribution: { contradicts: 0.9, consistent: 0.1 },
+      abstained: false,
+      backend_model: "jev-1.13.0",
+      cost_micros: 10,
+    })),
+  });
+  const answersPath = path.join(root, "answers.json");
+  writeFileSync(answersPath, JSON.stringify(answersFor(pairs.map((p) => p.pair_id))));
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    wlAnswers: answersPath,
+    maxNewSources: 5,
+  });
+  const reportPath = path.join(root, "wiki/queries/lint-2026-09-26.md");
+  const keys = [
+    ...read(root, "wiki/queries/lint-2026-09-26.md").matchAll(/- \[ \] 接受 `([0-9a-f]{12})`/g),
+  ].map((m) => m[1]);
+  writeFileSync(
+    reportPath,
+    read(root, "wiki/queries/lint-2026-09-26.md").replace(
+      `- [ ] 误报 \`${keys[0]}\``,
+      `- [x] 误报 \`${keys[0]}\``,
+    ),
+  );
+  // A partial answer file drops the first pair from the fresh results.
+  writeFileSync(answersPath, JSON.stringify(answersFor(pairs.slice(1).map((p) => p.pair_id))));
+  const result = await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    wlAnswers: answersPath,
+    maxNewSources: 5,
+  });
+  const report = read(root, "wiki/queries/lint-2026-09-26.md");
+  expect(result.suggestions).toBe(2);
+  expect(report).toContain(`- [x] 误报 \`${keys[0]}\``);
+  expect(report).toContain("既往已复核");
+  expect(result.acceptance).toMatchObject({ false_positive: 1 });
+});

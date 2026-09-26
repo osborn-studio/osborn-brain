@@ -32,6 +32,8 @@ export interface WikiPage {
   /** Best-effort identity even when the rest of the frontmatter is invalid. */
   readonly id: string | null;
   readonly assertions: readonly LintAssertion[];
+  /** Every citation in the body, including ones on lines without assertion text. */
+  readonly citations: readonly Citation[];
   readonly wikilinks: readonly string[];
 }
 
@@ -121,6 +123,7 @@ export function loadVault(vaultRootInput: string): LoadedVault {
         frontmatter,
         id: pageIdOf(kind, frontmatter, markdown),
         assertions: parseAssertions(markdown),
+        citations: extractCitations(bodyOf(markdown).body),
         wikilinks: parseWikilinks(markdown),
       });
     }

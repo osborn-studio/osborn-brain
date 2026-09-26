@@ -81,8 +81,7 @@ export function lintChecks(vault: LoadedVault, pack: LoadedSourcePack): LintFind
     for (const link of page.wikilinks) inbound.add(link.split("/").pop() ?? link);
   const entityCited = new Set<string>();
   for (const page of vault.pages)
-    if (page.kind === "entities")
-      for (const a of page.assertions) for (const c of a.citations) entityCited.add(refOf(c));
+    if (page.kind === "entities") for (const c of page.citations) entityCited.add(refOf(c));
   const companies = new Set(pack.pack.companies.map((c) => c.entity_id));
 
   for (const page of vault.pages) {
@@ -90,23 +89,22 @@ export function lintChecks(vault: LoadedVault, pack: LoadedSourcePack): LintFind
     if (!fm.ok) push("frontmatter_invalid", page.path, null, fm.errors.join("; "));
     const generated = isGenerated(page);
     const cited = new Set<string>();
-    for (const assertion of page.assertions)
-      for (const citation of assertion.citations) {
-        const text = formatCitation(citation);
-        cited.add(refOf(citation));
-        const source = pack.source(citation.source_id, citation.source_version);
-        if (!source) {
-          push("citation_unresolved", page.path, text, "source or version not in pack");
-          continue;
-        }
-        if (resolveCitation(pack.text, citation) === null) {
-          push("citation_unresolved", page.path, text, "span out of range or splits a character");
-          continue;
-        }
-        const newest = newestVersion(pack, citation.source_id);
-        if (newest !== null && Number(newest) > Number(citation.source_version))
-          push("citation_source_changed", page.path, text, `newer version ${newest} available`);
+    for (const citation of page.citations) {
+      const text = formatCitation(citation);
+      cited.add(refOf(citation));
+      const source = pack.source(citation.source_id, citation.source_version);
+      if (!source) {
+        push("citation_unresolved", page.path, text, "source or version not in pack");
+        continue;
       }
+      if (resolveCitation(pack.text, citation) === null) {
+        push("citation_unresolved", page.path, text, "span out of range or splits a character");
+        continue;
+      }
+      const newest = newestVersion(pack, citation.source_id);
+      if (newest !== null && Number(newest) > Number(citation.source_version))
+        push("citation_source_changed", page.path, text, `newer version ${newest} available`);
+    }
     if (fm.ok) {
       const declared = stringArray(fm.frontmatter.sources);
       if (generated && declared.length === 0)

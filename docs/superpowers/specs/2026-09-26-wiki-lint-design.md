@@ -20,7 +20,7 @@
 2. **Alpha `judge-wl`**：读候选对文件，对每对问 Jev WL 问题；`--max-cost-usd` 封顶；写 `--out <answers.json>`。真实调用花钱，操作员执行。
 3. **Brain `wiki-lint --wl-answers <answers.json>`**：把 ≥ 阈值的「矛盾/被取代」答案变成修订建议，写入报告页与 `--queue-out` 队列文件。
 
-三步都幂等：同样输入再跑一次不产生新增（候选对按 `pair_id` 去重；答案按 `pair_id` 跳过已有；报告页按日期覆盖同一文件只在内容变化时重写）。同日重跑时既有报告里操作员已勾选的框按建议键带入新报告；重跑未带 `--wl-answers` 时保留旧报告的「修订建议」节而不清空。接受率统计包含当日既有报告。
+三步都幂等：同样输入再跑一次不产生新增（候选对按 `pair_id` 去重；答案按 `pair_id` 跳过已有；报告页按日期覆盖同一文件只在内容变化时重写）。同日重跑时既有报告里操作员已勾选的框按建议键带入新报告；已复核但本期不再出现的建议整块归档到「既往已复核（本期未再出现）」小节，不删除；重跑未带 `--wl-answers` 时保留旧报告的「修订建议」节而不清空。接受率统计包含当日既有报告。
 
 ## 确定性检查 / Deterministic checks
 
@@ -30,7 +30,7 @@
 |---|---|
 | `frontmatter_invalid` | `validateWikiFrontmatter` 不通过 |
 | `no_sources` | 生成页（`generated_by` 以 `brain-wiki-generator/` 开头）的 `sources` 为空 |
-| `citation_unresolved` | 正文引用无法在包中定位（源缺失、版本缺失、区间越界或切断字符） |
+| `citation_unresolved` | 正文任何位置的引用（含独立成行的）无法在包中定位（源缺失、版本缺失、区间越界或切断字符） |
 | `citation_source_changed` | 引用能定位，但该 Source 在包里已有更新版本（`source_version` 更大）——提示证据可能过期 |
 | `sources_mismatch` | frontmatter `sources` 与正文引用集合不一致 |
 | `broken_link` | 双方括号 wikilink 的目标不在 `wiki/` 内 |
@@ -44,6 +44,7 @@
 
 - 只对公司页；对每条断言（带引用的正文行），候选新 Source = 包中绑定该 `entity_id`、`available_at > 页面 generated_at`、且未被该页引用的 Source；按 `available_at` 取最新 **5** 条（`--max-new-sources`）。
 - 每对一条：`pair_id = sha256(page path | assertion index | assertion text | source_id@version | sha256(candidate.text) | 规范 JSON(cited_snippets))`——判定所见的全部证据都进身份，引用改动即新对，旧答案自然失配（计入 `unknown_pair`）；携带 `assertion_text`、`cited_snippets[]`（由引用解析出的原文字节）、`candidate: {source_id, source_version, title, available_at, text（≤ 8 000 字符，从头截断）}`、`entity_id`、`page`。
+- 候选对文件最多 5 000 对（schema 上限）：超出部分按确定顺序从尾部截掉，`truncated` 字段与 CLI 输出 `pairs_truncated` 报告数量。
 - 候选对文件 schema `config/wiki-wl-pairs.schema.json`（`brain-wiki-wl-pairs/1.0`）；答案文件 schema `config/wiki-wl-answers.schema.json`（`alpha-wiki-wl-answers/1.0`，每条：`pair_id`、`selected ∈ {contradicts, superseded, consistent, unrelated} | null`、`confidence`、`distribution`、`abstained`、`backend_model`、`cost_micros`）。
 - 包只含 public Source（B2 加载器再校验），所以候选对文件天然只含公开材料；Alpha 侧再按 id 回查 `permission='public'`，任何一条不满足则整份拒绝。
 
