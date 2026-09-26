@@ -86,7 +86,7 @@ export function initWikiLayer(options: { vaultRoot: string; now?: () => string }
     const target = path.join(wikiRoot, file);
     const stat = entry(target);
     if (stat) {
-      if (stat.isSymbolicLink()) throw new WikiLayerError("wiki_root_conflict");
+      if (stat.isSymbolicLink() || !stat.isFile()) throw new WikiLayerError("wiki_root_conflict");
       existing.push(relative(target));
       continue;
     }
@@ -108,6 +108,12 @@ export function initWikiLayer(options: { vaultRoot: string; now?: () => string }
 const CONFIDENCE = new Set(["high", "medium", "low"]);
 const SOURCE_REF = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}@[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const ISO_MS = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+// Shape plus round-trip: 2026-02-30 parses but re-serializes differently, so it is rejected.
+const isInstant = (value: unknown): value is string => {
+  if (typeof value !== "string" || !ISO_MS.test(value)) return false;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && new Date(parsed).toISOString() === value;
+};
 const isStringArray = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((item) => typeof item === "string");
 
@@ -152,14 +158,9 @@ export function validateWikiFrontmatter(
     errors.push("confidence: must be high, medium or low");
   if (typeof fm.generated_by !== "string" || fm.generated_by === "")
     errors.push("generated_by: required");
-  if (typeof fm.generated_at !== "string" || !ISO_MS.test(fm.generated_at))
+  if (!isInstant(fm.generated_at))
     errors.push("generated_at: must be a millisecond UTC ISO timestamp");
-  if (
-    !(
-      fm.last_lint_at === null ||
-      (typeof fm.last_lint_at === "string" && ISO_MS.test(fm.last_lint_at))
-    )
-  )
+  if (!(fm.last_lint_at === null || isInstant(fm.last_lint_at)))
     errors.push("last_lint_at: must be a millisecond UTC ISO timestamp or null");
   return errors.length ? { ok: false, errors } : { ok: true, frontmatter: fm };
 }

@@ -224,3 +224,44 @@ test("frontmatter validation survives YAML aliases and CRLF line endings", () =>
   const crlf = readFileSync(templatePath("themes/_template.md"), "utf8").replace(/\n/g, "\r\n");
   expect(validateWikiFrontmatter("themes", crlf)).toMatchObject({ ok: true });
 });
+
+test("a directory where a root file belongs is a conflict, not an existing file", () => {
+  const root = vault();
+  mkdirSync(path.join(root, "wiki"));
+  mkdirSync(path.join(root, "wiki", "index.md"));
+  expect(() => initWikiLayer({ vaultRoot: root, now })).toThrow(
+    new WikiLayerError("wiki_root_conflict"),
+  );
+});
+
+test("timestamps must be real instants, not just well-shaped strings", () => {
+  const page = (generatedAt: string, lastLintAt: string | null) =>
+    [
+      "---",
+      'page_id: "t"',
+      "sources: []",
+      'confidence: "low"',
+      'generated_by: "owner"',
+      `generated_at: "${generatedAt}"`,
+      `last_lint_at: ${lastLintAt === null ? "null" : `"${lastLintAt}"`}`,
+      "---",
+      "",
+    ].join("\n");
+  expect(validateWikiFrontmatter("themes", page("2026-99-99T99:99:99.999Z", null))).toEqual({
+    ok: false,
+    errors: ["generated_at: must be a millisecond UTC ISO timestamp"],
+  });
+  expect(validateWikiFrontmatter("themes", page("2026-02-30T00:00:00.000Z", null))).toEqual({
+    ok: false,
+    errors: ["generated_at: must be a millisecond UTC ISO timestamp"],
+  });
+  expect(
+    validateWikiFrontmatter("themes", page("2026-09-25T00:00:00.000Z", "2026-13-01T00:00:00.000Z")),
+  ).toEqual({
+    ok: false,
+    errors: ["last_lint_at: must be a millisecond UTC ISO timestamp or null"],
+  });
+  expect(
+    validateWikiFrontmatter("themes", page("2026-09-25T00:00:00.000Z", "2026-09-25T01:02:03.004Z")),
+  ).toMatchObject({ ok: true });
+});
