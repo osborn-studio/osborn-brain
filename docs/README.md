@@ -32,6 +32,7 @@ Read current status first, then the relevant operating guide and its dated evide
 - `releases/`：[初次 Studio 发布](releases/studio-preview-2026-09-07.md)及其来源记录，保留当时事实。
 - `300_Projects/`、`000_System/`：历史设计、决策与工程证据；不覆盖后续明确的运行边界。
 - `vendor/`：固定第三方或内部依赖，文档属于对应依赖，不作为 Brain 当前状态入口。
+- `wiki-templates/`（仓根）：Brain 拥有的 Obsidian `wiki/` 层契约与页面模板；`bun run scripts/wiki-init.ts --vault-root <绝对路径>` 在 vault 里幂等建出空结构，绝不覆盖已有文件。设计见 [Wiki 层规格](superpowers/specs/2026-09-25-wiki-layer-design.md)，契约见 `wiki-templates/SCHEMA.md`；页面生成属于后续 WP-B2。
 
 Local contracts, cloud deployment records, cross-project handoffs and historical evidence retain their own scopes. Do not rewrite old evidence into current claims or move files merely to make the tree look cleaner.
 
