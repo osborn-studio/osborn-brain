@@ -19,6 +19,10 @@ import {
   syntheticPack,
 } from "../fixtures/wiki-source-pack.ts";
 
+function required<T>(value: T | null | undefined): T {
+  if (value === undefined || value === null) throw new Error("missing_fixture");
+  return value;
+}
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -58,10 +62,10 @@ function parsePrompt(prompt: string): Page {
   const head = /^PAGE (entity|theme) (\S+)/.exec(prompt);
   if (!head) throw new Error("prompt without PAGE header");
   const ids = [...prompt.matchAll(/^SOURCE ([0-9a-f-]{36})@(\d+) \|/gm)].map((m) => ({
-    id: m[1]!,
-    version: m[2]!,
+    id: required(m[1]),
+    version: required(m[2]),
   }));
-  return { kind: head[1] as Page["kind"], key: head[2]!, sources: ids };
+  return { kind: head[1] as Page["kind"], key: required(head[2]), sources: ids };
 }
 
 class FakeProvider implements PipelineProvider {
@@ -186,7 +190,7 @@ test("first run writes every company page with sources plus the theme page, then
     for (const c of citations) {
       const resolved = resolveCitation(pack.text, c);
       expect(resolved).not.toBeNull();
-      expect(TEXT(1)).toContain(resolved!);
+      expect(TEXT(1)).toContain(required(resolved));
     }
   }
   const themeFm = validateWikiFrontmatter("themes", read(root, THEME_PATH));
@@ -226,7 +230,9 @@ test("changing one source regenerates only that company page and the theme page"
   ]);
   const lines = logLines(root);
   expect(lines.slice(-2).map((l) => l.split(" ")[2])).toEqual(["update", "update"]);
-  expect(read(root, result.pages.find((p) => p.key === companyId(1))!.path)).toContain(`@2#`);
+  expect(read(root, required(result.pages.find((p) => p.key === companyId(1))).path)).toContain(
+    `@2#`,
+  );
 });
 
 test("drops quotes that cannot be located, skips pages left without assertions and rejects unknown sections", async () => {
@@ -285,7 +291,7 @@ test("drops quotes that cannot be located, skips pages left without assertions a
     };
   });
   const result = await run(root, pack, provider);
-  const one = result.pages.find((p) => p.key === companyId(1))!;
+  const one = required(result.pages.find((p) => p.key === companyId(1)));
   expect(one.action).toBe("created");
   expect(one.assertions).toBe(1);
   expect(one.dropped_quotes).toBe(4);
@@ -294,7 +300,7 @@ test("drops quotes that cannot be located, skips pages left without assertions a
   expect(markdown).not.toContain("无据");
   expect(markdown).not.toContain("非法小节");
   expect(markdown).not.toContain("别家");
-  const two = result.pages.find((p) => p.key === companyId(2))!;
+  const two = required(result.pages.find((p) => p.key === companyId(2)));
   expect(two.action).toBe("skipped_no_assertions");
   expect(existsSync(path.join(root, two.path))).toBe(false);
   expect(logLines(root).filter((l) => l.includes(two.path))).toHaveLength(0);
@@ -333,11 +339,11 @@ test("theme page may only cite sources already cited by company pages", async ()
     return {};
   });
   const result = await run(root, pack, provider);
-  const theme = result.pages.find((p) => p.key === THEME_PAGE_ID)!;
+  const theme = required(result.pages.find((p) => p.key === THEME_PAGE_ID));
   expect(theme.action).toBe("created");
   const citations = extractCitations(read(root, THEME_PATH));
   expect(citations.map((c) => c.source_id)).toEqual([sourceId(1)]);
-  expect(parsePrompt(provider.requests.at(-1)!.prompt).sources.map((s) => s.id)).toEqual([
+  expect(parsePrompt(required(provider.requests.at(-1)).prompt).sources.map((s) => s.id)).toEqual([
     sourceId(1),
   ]);
 });
@@ -398,7 +404,7 @@ test("a manually edited page without input_hash is regenerated and logged as reg
   const pack = loaded({ companies: 1, sources: [{ n: 1, company: 1, text: TEXT(1) }] });
   const provider = new FakeProvider(pack);
   const first = await run(root, pack, provider);
-  const page = first.pages[0]!;
+  const page = required(first.pages[0]);
   const edited = read(root, page.path).replace(/^input_hash: .*\n/m, "");
   writeFileSync(path.join(root, page.path), edited);
   const second = await run(root, pack, provider);
@@ -428,7 +434,7 @@ test("refuses to write over a symlink inside wiki/", async () => {
   const pack = loaded({ companies: 1, sources: [{ n: 1, company: 1, text: TEXT(1) }] });
   const provider = new FakeProvider(pack);
   const plan = await run(root, pack, provider, { dryRun: true });
-  const target = path.join(root, plan.pages[0]!.path);
+  const target = path.join(root, required(plan.pages[0]).path);
   const outside = path.join(root, "outside.md");
   writeFileSync(outside, "keep");
   const { symlinkSync, mkdirSync } = await import("node:fs");

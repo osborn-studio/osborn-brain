@@ -336,19 +336,15 @@ export async function generateWiki(options: GenerateOptions): Promise<GenerateRe
       return result(plan, envelope.status === "blocked" ? "blocked" : "failed", {
         error_class: envelope.error_class ?? "unknown_outcome",
       });
-    if (
-      !validateOutput(envelope.output) ||
-      !CONFIDENCES.includes((envelope.output as ModelOutput).confidence)
-    )
+    const output = envelope.output as unknown;
+    if (!validateOutput(output)) return result(plan, "failed", { error_class: "invalid_schema" });
+    const modelOutput = output as unknown as ModelOutput;
+    if (!CONFIDENCES.includes(modelOutput.confidence))
       return result(plan, "failed", { error_class: "invalid_schema" });
-    const { assertions, dropped } = ground(
-      envelope.output as unknown as ModelOutput,
-      sections,
-      sourceFor,
-    );
+    const { assertions, dropped } = ground(modelOutput, sections, sourceFor);
     if (assertions.length === 0)
       return result(plan, "skipped_no_assertions", { dropped_quotes: dropped });
-    writePage(plan, render(assertions, (envelope.output as ModelOutput).confidence, plan.hash));
+    writePage(plan, render(assertions, modelOutput.confidence, plan.hash));
     appendFileSync(logPath, `- ${now()} ${LOG_VERB[plan.action]} ${plan.relPath}\n`, "utf8");
     return result(plan, plan.action, { assertions: assertions.length, dropped_quotes: dropped });
   }
