@@ -1,0 +1,198 @@
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { validateWikiFrontmatter } from "../../../src/wiki/layout.ts";
+import { runWikiLint } from "../../../src/wiki/lint/run.ts";
+import { temporaryDirectory } from "../../fixtures/temporary-directory.ts";
+import { sourceId } from "../../fixtures/wiki-source-pack.ts";
+import { fixturePack, generatedVault } from "../../fixtures/wiki-vault.ts";
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+const vault = () => {
+  const root = temporaryDirectory("brain-wiki-lint-run-");
+  roots.push(root);
+  return root;
+};
+const read = (root: string, rel: string) => readFileSync(path.join(root, rel), "utf8");
+const logLines = (root: string) =>
+  read(root, "wiki/log.md")
+    .split("\n")
+    .filter((l) => l.startsWith("- "));
+const body = (markdown: string) => markdown.slice(markdown.indexOf("\n---\n", 4) + 5);
+const NOW = "2026-09-26T03:00:00.000Z";
+const later = (n: number, company: number, day: number) => ({
+  n,
+  company,
+  text: `Later filing ${n}. The company discontinued the AI assistant.`,
+  available_at: `2026-09-${String(day).padStart(2, "0")}T00:00:00.000Z`,
+});
+
+test("a full run writes the report, touches only last_lint_at, exports pairs and logs; rerun changes nothing", async () => {
+  const root = vault();
+  await generatedVault(root, 2);
+  const pack = fixturePack(2, [later(11, 1, 22)]);
+  const before = Object.fromEntries(
+    readdirSync(path.join(root, "wiki/entities")).map((f) => [f, read(root, `wiki/entities/${f}`)]),
+  );
+  const pairsOut = path.join(root, "pairs.json");
+  const result = await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    pairsOut,
+    maxNewSources: 5,
+  });
+  expect(result.report).toBe("wiki/queries/lint-2026-09-26.md");
+  expect(result.findings).toEqual({ stale_page: 1 });
+  expect(result.pairs).toBe(3);
+  expect(result.suggestions).toBe(0);
+  expect(result.linted_pages).toBe(3);
+  const report = read(root, result.report);
+  expect(validateWikiFrontmatter("queries", report).ok).toBe(true);
+  expect(report).toContain("`stale_page`");
+  const pairsDoc = JSON.parse(read(root, "pairs.json"));
+  expect(pairsDoc.schema_name).toBe("brain-wiki-wl-pairs");
+  expect(pairsDoc.pairs).toHaveLength(3);
+  // Pages: body bytes identical, only last_lint_at changed.
+  for (const [file, content] of Object.entries(before)) {
+    const after = read(root, `wiki/entities/${file}`);
+    expect(body(after)).toBe(body(content));
+    expect(after).toContain(`last_lint_at: "${NOW}"`);
+    expect(content).toContain("last_lint_at: null");
+    expect(validateWikiFrontmatter("entities", after).ok).toBe(true);
+  }
+  const lines = logLines(root);
+  expect(lines.filter((l) => l.includes(" lint wiki/entities/"))).toHaveLength(2);
+  expect(lines.filter((l) => l.includes(" lint wiki/themes/"))).toHaveLength(1);
+  expect(
+    lines.filter((l) => l.includes(" lint-report wiki/queries/lint-2026-09-26.md")),
+  ).toHaveLength(1);
+
+  const snapshot = Object.fromEntries(
+    ["wiki/log.md", result.report, ...Object.keys(before).map((f) => `wiki/entities/${f}`)].map(
+      (f) => [f, read(root, f)],
+    ),
+  );
+  const again = await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    pairsOut,
+    maxNewSources: 5,
+  });
+  expect(again.pairs).toBe(3);
+  for (const [file, content] of Object.entries(snapshot)) expect(read(root, file)).toBe(content);
+});
+
+test("answers turn into suggestions in the report and the queue; earlier review marks feed the stats", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1, [later(11, 1, 22)]);
+  const pairsOut = path.join(root, "pairs.json");
+  await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => "2026-08-26T03:00:00.000Z",
+    today: "2026-08-26",
+    pairsOut,
+    maxNewSources: 5,
+  });
+  const pairs = JSON.parse(read(root, "pairs.json")).pairs as { pair_id: string }[];
+  const answers = {
+    schema_name: "alpha-wiki-wl-answers",
+    schema_version: "1.0",
+    generated_at: "2026-08-27T00:00:00.000Z",
+    pairs_hash: "a".repeat(64),
+    question_version: "wl/1.0",
+    answers: pairs.map((p, i) => ({
+      pair_id: p.pair_id,
+      selected: i === 0 ? "contradicts" : "consistent",
+      confidence: 0.9,
+      distribution: { contradicts: i === 0 ? 0.9 : 0.05, consistent: i === 0 ? 0.1 : 0.95 },
+      abstained: false,
+      backend_model: "jev-1.13.0",
+      cost_micros: 100,
+    })),
+  };
+  const answersPath = path.join(root, "answers.json");
+  writeFileSync(answersPath, JSON.stringify(answers));
+  const queueOut = path.join(root, "queue.json");
+  const first = await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => "2026-08-27T03:00:00.000Z",
+    today: "2026-08-27",
+    pairsOut,
+    wlAnswers: answersPath,
+    queueOut,
+    maxNewSources: 5,
+  });
+  expect(first.suggestions).toBe(1);
+  const report = read(root, "wiki/queries/lint-2026-08-27.md");
+  expect(report).toContain("相矛盾");
+  expect(report).toMatch(/- \[ \] 接受 `[0-9a-f]{12}`/);
+  const queue = JSON.parse(read(root, "queue.json"));
+  expect(queue.schema_name).toBe("brain-wiki-revision-queue");
+  expect(queue.suggestions).toHaveLength(1);
+  expect(queue.suggestions[0].dispute_scope).toBe("wiki/entities/synthetic-company-1.md");
+  expect(read(root, "wiki/entities/synthetic-company-1.md")).not.toContain("相矛盾");
+
+  // The owner accepts the suggestion; the next report carries the acceptance rate.
+  writeFileSync(
+    path.join(root, "wiki/queries/lint-2026-08-27.md"),
+    report.replace("- [ ] 接受", "- [x] 接受"),
+  );
+  const next = await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    pairsOut,
+    maxNewSources: 5,
+  });
+  expect(next.acceptance).toEqual({
+    accepted: 1,
+    false_positive: 0,
+    pending: 0,
+    conflicting: 0,
+    acceptance_rate: 1,
+    false_positive_rate: 0,
+  });
+  expect(read(root, "wiki/queries/lint-2026-09-26.md")).toContain("接受率 100%");
+  expect(existsSync(path.join(root, "wiki/queries/lint-2026-08-27.md"))).toBe(true);
+});
+
+test("dry run writes nothing and reports the plan; broken vaults fail by code", async () => {
+  const root = vault();
+  await generatedVault(root, 1);
+  const pack = fixturePack(1, [later(11, 1, 22)]);
+  const snapshot = read(root, "wiki/log.md");
+  const result = await runWikiLint({
+    vaultRoot: root,
+    pack,
+    now: () => NOW,
+    today: "2026-09-26",
+    dryRun: true,
+    maxNewSources: 5,
+  });
+  expect(result.dry_run).toBe(true);
+  expect(result.pairs).toBe(3);
+  expect(existsSync(path.join(root, "wiki/queries/lint-2026-09-26.md"))).toBe(false);
+  expect(read(root, "wiki/log.md")).toBe(snapshot);
+  expect(read(root, "wiki/entities/synthetic-company-1.md")).toContain("last_lint_at: null");
+  await expect(
+    runWikiLint({
+      vaultRoot: path.join(root, "nope"),
+      pack,
+      now: () => NOW,
+      today: "2026-09-26",
+      maxNewSources: 5,
+    }),
+  ).rejects.toThrow(/invalid_vault_root/);
+  void sourceId;
+});

@@ -1,0 +1,183 @@
+/** WP-B3 lint runner: deterministic checks, WL pair export, WL answer ingestion, report page and
+ * `last_lint_at` updates. The only page field it ever changes is `last_lint_at`; the report is a
+ * `queries` page; everything else goes to operator-chosen files. Spec:
+ * docs/superpowers/specs/2026-09-26-wiki-lint-design.md. */
+import { randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { assertOwnedPath, lstatOrNull, readExisting } from "../fs.ts";
+import { type LoadedSourcePack, WikiGeneratorError } from "../source-pack.ts";
+import { type LintFinding, lintChecks } from "./checks.ts";
+import { buildWlPairs, pairsDocument } from "./pairs.ts";
+import {
+  type AcceptanceStats,
+  acceptanceStats,
+  LINT_GENERATOR,
+  LINT_REPORT_PATTERN,
+  lintReportPath,
+  renderLintReport,
+} from "./report.ts";
+import {
+  buildSuggestions,
+  loadWlAnswers,
+  queueDocument,
+  type RevisionSuggestion,
+  type SuggestionStats,
+} from "./suggestions.ts";
+import { type LoadedVault, loadVault, type WikiPage } from "./vault.ts";
+
+export const WL_MIN_CONFIDENCE = 0.6;
+
+export interface LintRunOptions {
+  readonly vaultRoot: string;
+  readonly pack: LoadedSourcePack;
+  /** YYYY-MM-DD; names the report page. */
+  readonly today: string;
+  readonly now?: () => string;
+  readonly pairsOut?: string;
+  readonly wlAnswers?: string;
+  readonly queueOut?: string;
+  readonly maxNewSources?: number;
+  readonly dryRun?: boolean;
+}
+
+export interface LintRunResult {
+  readonly report: string;
+  readonly findings: Record<string, number>;
+  readonly pairs: number;
+  readonly suggestions: number;
+  readonly linted_pages: number;
+  readonly acceptance: AcceptanceStats;
+  readonly answers: SuggestionStats | null;
+  readonly pack_hash: string;
+  readonly dry_run: boolean;
+}
+
+const isLintReport = (page: WikiPage) =>
+  page.frontmatter.ok &&
+  typeof page.frontmatter.frontmatter.generated_by === "string" &&
+  page.frontmatter.frontmatter.generated_by.startsWith("brain-wiki-lint/");
+
+function writeAtomic(absPath: string, content: string): void {
+  const temporary = `${absPath}.${randomBytes(6).toString("hex")}.tmp`;
+  writeFileSync(temporary, content, { encoding: "utf8", flag: "wx" });
+  renameSync(temporary, absPath);
+}
+
+/** Write an operator file (pairs, queue): absolute path, parent created, never a symlink target. */
+function writeOperatorFile(file: string, value: unknown): void {
+  if (!path.isAbsolute(file)) throw new WikiGeneratorError("invalid_vault_root", file);
+  const stat = lstatOrNull(file);
+  if (stat !== null && (stat.isSymbolicLink() || !stat.isFile()))
+    throw new WikiGeneratorError("wiki_write_conflict", file);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeAtomic(file, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+/** Replace only the `last_lint_at` line inside the frontmatter block; body bytes untouched. */
+function withLastLintAt(markdown: string, at: string): string | null {
+  if (!markdown.startsWith("---\n")) return null;
+  const closing = markdown.indexOf("\n---\n", 4);
+  if (closing === -1) return null;
+  const head = markdown.slice(0, closing);
+  if (!/^last_lint_at: .*$/m.test(head)) return null;
+  const updated = head.replace(/^last_lint_at: .*$/m, `last_lint_at: "${at}"`);
+  return updated === head ? markdown : updated + markdown.slice(closing);
+}
+
+export async function runWikiLint(options: LintRunOptions): Promise<LintRunResult> {
+  const now = options.now ?? (() => new Date().toISOString());
+  const dryRun = options.dryRun === true;
+  const maxNewSources = options.maxNewSources ?? 5;
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(options.today) ||
+    !Number.isSafeInteger(maxNewSources) ||
+    maxNewSources <= 0
+  )
+    throw new WikiGeneratorError("pack_schema", "lint options");
+  const full = loadVault(options.vaultRoot);
+  const reports = full.pages.filter(isLintReport);
+  const vault: LoadedVault = { ...full, pages: full.pages.filter((p) => !isLintReport(p)) };
+  const findings: LintFinding[] = lintChecks(vault, options.pack);
+  const pairs = buildWlPairs(vault, options.pack, { maxNewSources });
+  const at = now();
+
+  let suggestions: RevisionSuggestion[] = [];
+  let answerStats: SuggestionStats | null = null;
+  if (options.wlAnswers !== undefined) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(readFileSync(options.wlAnswers, "utf8"));
+    } catch {
+      throw new WikiGeneratorError("answers_schema", "unreadable answers file");
+    }
+    const built = buildSuggestions(pairs, loadWlAnswers(parsed), {
+      minConfidence: WL_MIN_CONFIDENCE,
+    });
+    suggestions = built.suggestions;
+    answerStats = built.stats;
+  }
+
+  const reportPath = lintReportPath(options.today);
+  const previous = reports.filter(
+    (p) => p.path !== reportPath && LINT_REPORT_PATTERN.test(path.posix.basename(p.path)),
+  );
+  const acceptance = acceptanceStats(previous.map((p) => p.markdown));
+  const report = renderLintReport({
+    date: options.today,
+    generated_at: at,
+    pack_hash: options.pack.pack.pack_hash,
+    findings,
+    pairs: pairs.length,
+    suggestions,
+    stats: answerStats,
+    previous: acceptance,
+  });
+  const counts: Record<string, number> = {};
+  for (const f of findings) counts[f.code] = (counts[f.code] ?? 0) + 1;
+  const linted = vault.pages.filter((p) => p.frontmatter.ok);
+
+  if (!dryRun) {
+    if (options.pairsOut !== undefined)
+      writeOperatorFile(options.pairsOut, pairsDocument(pairs, options.pack, at));
+    if (options.queueOut !== undefined && options.wlAnswers !== undefined)
+      writeOperatorFile(options.queueOut, queueDocument(suggestions, at));
+    const logLines: string[] = [];
+    for (const page of linted) {
+      const updated = withLastLintAt(page.markdown, at);
+      if (updated === null || updated === page.markdown) continue;
+      const absPath = assertOwnedPath(vault.vaultRoot, page.path);
+      // Refuse if the page changed since it was read: never overwrite an owner edit.
+      if (readExisting(absPath, page.path) !== page.markdown)
+        throw new WikiGeneratorError("wiki_write_conflict", page.path);
+      writeAtomic(absPath, updated);
+      logLines.push(`- ${at} lint ${page.path}\n`);
+    }
+    const reportAbs = assertOwnedPath(vault.vaultRoot, reportPath);
+    if (readExisting(reportAbs, reportPath) !== report) {
+      writeAtomic(reportAbs, report);
+      logLines.push(`- ${at} lint-report ${reportPath}\n`);
+    }
+    if (logLines.length > 0) {
+      const logPath = assertOwnedPath(vault.vaultRoot, "wiki/log.md");
+      const stat = lstatOrNull(logPath);
+      if (stat === null || stat.isSymbolicLink() || !stat.isFile())
+        throw new WikiGeneratorError("wiki_write_conflict", "wiki/log.md");
+      writeFileSync(logPath, logLines.join(""), { encoding: "utf8", flag: "a" });
+    }
+  }
+
+  return {
+    report: reportPath,
+    findings: counts,
+    pairs: pairs.length,
+    suggestions: suggestions.length,
+    linted_pages: linted.length,
+    acceptance,
+    answers: answerStats,
+    pack_hash: options.pack.pack.pack_hash,
+    dry_run: dryRun,
+  };
+}
+
+export { LINT_GENERATOR };
