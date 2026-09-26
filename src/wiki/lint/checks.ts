@@ -65,15 +65,21 @@ function linkTargets(vault: LoadedVault): { paths: Set<string>; basenames: Set<s
 /** A path-qualified link must match that path; only a bare name may match any page's basename. */
 /** Normalize a wikilink target: strip `wiki/` and `.md`; resolve `./` and `../` against the
  * referring page's directory (wiki-root-relative), as Obsidian does for relative links. */
-function normalizeLink(link: string, fromRel: string | null): string {
+function normalizeLink(
+  link: string,
+  fromRel: string | null,
+): { target: string; qualified: boolean } {
   const stripped = link.replace(/^wiki\//, "").replace(/\.md$/, "");
+  // Any explicit path (a directory, `./` or `../`) must match exactly; only a bare name may
+  // fall back to matching a page basename.
+  const qualified = stripped.includes("/");
   if (stripped.startsWith("./") || stripped.startsWith("../")) {
     // Root files (index.md) live at the wiki root, so their relative links resolve from "".
     const base = fromRel === null ? "" : path.posix.dirname(fromRel);
     const resolved = path.posix.normalize(path.posix.join(base, stripped));
-    return resolved.startsWith("../") ? stripped : resolved;
+    return { target: resolved.startsWith("../") ? stripped : resolved, qualified };
   }
-  return stripped;
+  return { target: stripped, qualified };
 }
 
 function linkResolves(
@@ -81,9 +87,9 @@ function linkResolves(
   fromRel: string | null,
   targets: { paths: Set<string>; basenames: Set<string> },
 ): boolean {
-  const normalized = normalizeLink(link, fromRel);
-  if (normalized.includes("/")) return targets.paths.has(normalized);
-  return targets.paths.has(normalized) || targets.basenames.has(normalized);
+  const { target, qualified } = normalizeLink(link, fromRel);
+  if (qualified) return targets.paths.has(target);
+  return targets.paths.has(target) || targets.basenames.has(target);
 }
 
 export function lintChecks(
@@ -102,8 +108,8 @@ export function lintChecks(
   const inventory = options.linkTargetsFrom ?? vault;
   const relOf = (pagePath: string) => pagePath.replace(/^wiki\//, "").replace(/\.md$/, "");
   const addInbound = (link: string, from: string | null) => {
-    const normalized = normalizeLink(link, from);
-    if (normalized.includes("/")) {
+    const { target: normalized, qualified } = normalizeLink(link, from);
+    if (qualified) {
       if (normalized !== from) inbound.add(normalized);
       return;
     }

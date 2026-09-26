@@ -264,3 +264,19 @@ test("stale_page ignores older versions when the page already cites the newest o
   );
   expect(codes(lintChecks(loadVault(root), pack))).toEqual([]);
 });
+
+test("an explicit relative link that resolves to a missing root page is broken and rescues no orphan", async () => {
+  const root = vault();
+  const { pack } = await generatedVault(root, 1);
+  const { writeFileSync } = await import("node:fs");
+  const fm = `---\npage_id: "target"\nsources: []\nconfidence: "low"\ngenerated_by: "owner"\ngenerated_at: "2026-09-25T00:00:00.000Z"\nlast_lint_at: null\n---\n\n# Target\n`;
+  writeFileSync(path.join(root, "wiki/themes/target.md"), fm);
+  edit(root, ENTITY, (s) => `${s}\n见 [[../target]]。\n`);
+  const findings = lintChecks(loadVault(root), pack);
+  expect(findings.filter((f) => f.code === "broken_link").map((f) => f.location)).toEqual([
+    "../target",
+  ]);
+  expect(findings.filter((f) => f.code === "orphan_page").map((f) => f.page)).toEqual([
+    "wiki/themes/target.md",
+  ]);
+});
