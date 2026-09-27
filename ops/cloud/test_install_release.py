@@ -286,9 +286,47 @@ class StreamingFingerprint(unittest.TestCase):
             db.close()
             self.assertEqual(ir.fingerprint(db_path), ir.fingerprint(db_path))
             source = (HERE / "install_release.py").read_text()
-            body = source[source.index("def fingerprint("):source.index("def paused(")]
+            start = source.index("def fingerprint(")
+            body = source[start:source.index("\ndef ", start + 1)]
             self.assertNotIn("fetchall", body)
             self.assertNotIn("sorted(", body)
+
+
+class Lock(unittest.TestCase):
+    def test_only_one_installer_holds_the_deployment_lock(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "install.lock"
+            with ir.deployment_lock(path):
+                with self.assertRaisesRegex(ir.InstallError, "installer_already_running"), ir.deployment_lock(path):
+                    pass
+            with ir.deployment_lock(path):
+                pass
+
+
+class Restore(unittest.TestCase):
+    def test_streaming_restore_preserves_bytes_mode_and_refuses_to_overwrite(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as d:
+            src, dst = pathlib.Path(d) / "backup.sqlite", pathlib.Path(d) / "brain.sqlite"
+            src.write_bytes(bytes(range(256)) * 5000)
+            ir.restore_copy(src, dst, os.getuid(), os.getgid())
+            self.assertEqual(dst.read_bytes(), src.read_bytes())
+            self.assertEqual(dst.stat().st_mode & 0o777, 0o600)
+            with self.assertRaises(FileExistsError):
+                ir.restore_copy(src, dst, os.getuid(), os.getgid())
+            source = (HERE / "install_release.py").read_text()
+            start = source.index("def restore_copy(")
+            body = source[start:source.index("\ndef ", start + 1)]
+            self.assertNotIn("read_bytes", body)
+
+
+class CommandFailure(unittest.TestCase):
+    def test_a_failing_command_becomes_a_refusal_with_its_stderr(self):
+        with self.assertRaises(ir.InstallError) as caught:
+            ir.run("sh", "-c", "echo out; echo boom-detail >&2; exit 3")
+        self.assertEqual(caught.exception.args[0], "command_failed:sh")
+        self.assertIn("boom-detail", caught.exception.detail)
 
 
 class Identifiers(unittest.TestCase):

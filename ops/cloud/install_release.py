@@ -22,6 +22,7 @@ import argparse
 import hashlib
 import io
 import contextlib
+import fcntl
 import json
 import os
 import pathlib
@@ -44,6 +45,7 @@ STATE = DATA / "state"
 CONFIG = STATE / "config/runtime.json"
 UNIT_DIR = P("/etc/systemd/system")
 LOGROTATE = P("/etc/logrotate.d/osborn-brain")
+LOCK = P("/run/osborn-brain-install.lock")
 BRAIN_USER = "osborn-brain"
 EGRESS_USERS = ("osborn-brain-egress", "osborn-brain-pa-egress")
 HEALTH_URL = "http://127.0.0.1:43127/api/health"
@@ -90,7 +92,11 @@ HEADROOM_MARGIN_BYTES = 256 * 1024**2
 
 
 class InstallError(Exception):
-    """A refusal with a stable, secret-free code."""
+    """A refusal with a stable, secret-free code and an optional diagnostic tail."""
+
+    def __init__(self, code: str, detail: str = ""):
+        super().__init__(code)
+        self.detail = detail
 
 
 def fail(code: str) -> None:
@@ -278,7 +284,38 @@ def paused(db_path: P) -> bool:
 
 
 def run(*args: str, timeout: int = 310) -> str:
-    return subprocess.run(args, check=True, text=True, capture_output=True, timeout=timeout).stdout.strip()
+    try:
+        return subprocess.run(args, check=True, text=True, capture_output=True, timeout=timeout).stdout.strip()
+    except subprocess.CalledProcessError as error:
+        tail = f"{error.stdout or ''}\n{error.stderr or ''}".strip()[-800:]
+        raise InstallError(f"command_failed:{pathlib.PurePath(args[0]).name}", tail) from None
+    except subprocess.TimeoutExpired:
+        raise InstallError(f"command_timeout:{pathlib.PurePath(args[0]).name}") from None
+
+
+@contextlib.contextmanager
+def deployment_lock(path: P):
+    """Host-wide exclusive lock held for the whole run, so installations never interleave."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            fail("installer_already_running")
+        yield
+    finally:
+        os.close(fd)
+
+
+def restore_copy(source: P, target: P, uid: int, gid: int) -> None:
+    """Stream `source` to a new private file `target` (bounded memory, fsynced)."""
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as out, open(source, "rb") as src:
+        os.fchown(out.fileno(), uid, gid)
+        os.fchmod(out.fileno(), 0o600)
+        shutil.copyfileobj(src, out, 1024 * 1024)
+        out.flush()
+        os.fsync(out.fileno())
 
 
 def prop(unit: str, name: str) -> str:
@@ -523,6 +560,11 @@ def main(argv: list[str]) -> int:
     if os.geteuid() != 0:
         fail("root_required")
     os.umask(0o077)
+    with deployment_lock(LOCK):
+        return locked_main(a)
+
+
+def locked_main(a) -> int:
     check_label(a.label)
     check_release_id(a.release_id)
     account = pwd.getpwnam(BRAIN_USER)
@@ -607,6 +649,8 @@ def switch(release_id, release, rendered, live, old_bytes, config, cloud, work, 
             src.backup(dst)
         os.chmod(backup / "brain.sqlite", 0o600)
         # The exact data being migrated: the stopped database, not the earlier live copy.
+        if not paused(backup / "brain.sqlite"):
+            fail("pause_not_held")
         verify_compatibility(backup / "brain.sqlite", [release], work, uid, gid)
         changed = True
         replace_atomic(CONFIG, json.dumps(config).encode(), 0o600, (config_stat.st_uid, config_stat.st_gid))
@@ -636,7 +680,8 @@ def switch(release_id, release, rendered, live, old_bytes, config, cloud, work, 
     except BaseException as failure:
         status = rollback(changed, backup, live, old_bytes, config_stat, old_logrotate, uid, gid)
         code = failure.args[0] if isinstance(failure, InstallError) else type(failure).__name__
-        print(json.dumps({"status": status, "trigger": code, "backup": str(backup)}))
+        detail = failure.detail if isinstance(failure, InstallError) else ""
+        print(json.dumps({"status": status, "trigger": code, "detail": detail, "backup": str(backup)}))
         return 1
     print(json.dumps({
         "status": "installed_paused",
@@ -658,7 +703,7 @@ def rollback(changed, backup, live, old_bytes, config_stat, old_logrotate, uid, 
                 current = STATE / f"brain.sqlite{suffix}"
                 if current.exists():
                     os.replace(current, backup / f"failed-new.sqlite{suffix}")
-            write_new(STATE / "brain.sqlite", (backup / "brain.sqlite").read_bytes(), 0o600, (uid, gid))
+            restore_copy(backup / "brain.sqlite", STATE / "brain.sqlite", uid, gid)
             replace_atomic(CONFIG, old_bytes, 0o600, (config_stat.st_uid, config_stat.st_gid))
             for name in MANAGED_UNITS:
                 if live[name] is None:
@@ -681,5 +726,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
     except InstallError as refusal:
-        print(json.dumps({"status": "refused", "errors": [refusal.args[0]]}))
+        print(json.dumps({"status": "refused", "errors": [refusal.args[0]], "detail": refusal.detail}))
         sys.exit(2)
