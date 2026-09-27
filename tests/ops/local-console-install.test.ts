@@ -203,6 +203,17 @@ test("pre-reading dependency closure remains valid but incomplete reading closur
   );
 }, 30_000);
 
+test("a pre-article-search release remains a valid pinned Curator dependency but cannot activate", async () => {
+  // Every release built before article search lacks src/local-console/article-search.ts. Without this
+  // exception no existing install can upgrade: the installer re-validates the Curator-holding release.
+  const f = fixture();
+  const release = await build(f);
+  const { validateInstalledDependencyRelease } = await import("../../ops/local-console/release.ts");
+  const previous = await precedingRelease(f, release, ["article-search"]);
+  expect(validateInstalledDependencyRelease(previous.root, previous.id).id).toBe(previous.id);
+  expect(() => validateRelease(previous.root, previous.id)).toThrow("release_inventory_mismatch");
+}, 30_000);
+
 test("historical provider closures remain usable only as pinned Curator dependencies", async () => {
   const f = fixture();
   const release = await build(f);
