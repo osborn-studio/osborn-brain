@@ -275,6 +275,24 @@ class TatPolling(unittest.TestCase):
                 fetcher._run("echo")
 
 
+class BundledVerifier(unittest.TestCase):
+    def test_a_bundled_verifier_is_used_when_given(self):
+        import shutil
+
+        if not shutil.which("bun"):
+            self.skipTest("bun not on PATH")
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            good = root / "good.js"
+            good.write_text('console.log(JSON.stringify({backup_id: process.argv[3], argv: process.argv.slice(2)}))')
+            result = bp.bun_verify(root / "manifest.json", verifier=good)
+            self.assertEqual(result["argv"], ["verify", str(root / "manifest.json")])
+            bad = root / "bad.js"
+            bad.write_text('console.log(JSON.stringify({status: "refused", error: "integrity_mismatch"})); process.exit(1)')
+            with self.assertRaisesRegex(bp.PullError, "verify_backup_failed"):
+                bp.bun_verify(root / "manifest.json", verifier=bad)
+
+
 class DrillVerdict(unittest.TestCase):
     def test_every_stated_check_decides_the_verdict(self):
         good = {"integrity": "ok", "count_mismatches": [], "store_opens": True, "store_left_db_unchanged": True, "paused": True}
