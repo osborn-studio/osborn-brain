@@ -202,6 +202,8 @@ def unpack(cipher: bytes, meta: dict, key: P, cert: P, work: P) -> P:
 
 
 def pull(fetcher, dest: P, key: P, cert: P, keep: int = 30, verify=bun_verify) -> dict:
+    if keep < 1:
+        fail("invalid_keep")
     dest.mkdir(mode=0o700, parents=True, exist_ok=True)
     remote = fetcher.list()
     name = newest_export(remote)
@@ -256,6 +258,26 @@ def drill_verdict(report: dict) -> str:
     return "restore_verified" if ok else "restore_failed"
 
 
+def logical_fingerprint(db_path: P) -> str:
+    """Schema, stable headers and every row, streamed. The journal mode is deliberately excluded:
+    opening Brain's store switches a backup's rollback-journal image to WAL without changing data."""
+    digest = hashlib.sha256()
+    with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as db:
+        for key in ("user_version", "application_id", "page_size", "auto_vacuum"):
+            digest.update(repr(db.execute(f"pragma {key}").fetchone()).encode())
+        tables = list(db.execute("select type, name, tbl_name, sql from sqlite_master order by type, name"))
+        for row in tables:
+            digest.update(repr(row).encode())
+        for kind, name, _, _ in tables:
+            if kind != "table":
+                continue
+            quoted = '"' + name.replace('"', '""') + '"'
+            for row in db.execute(f"select * from {quoted}"):
+                digest.update(repr(row).encode())
+                digest.update(b"\n")
+    return digest.hexdigest()
+
+
 def table_counts(db_path: P) -> dict[str, int]:
     with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as db:
         names = [r[0] for r in db.execute("select name from sqlite_master where type='table'")]
@@ -290,7 +312,7 @@ def drill(export: P, key: P, cert: P, work: P, repo: P = REPO) -> dict:
     # The current Brain store must open the restored data without changing it (on a copy).
     probe = work / "probe.sqlite"
     shutil.copyfile(db, probe)
-    before = hashlib.sha256(probe.read_bytes()).hexdigest()
+    before = logical_fingerprint(probe)
     code = (f'import {{LocalConsoleStore}} from "{repo}/src/local-console/store.ts";'
             f'const s=new LocalConsoleStore({{path:{json.dumps(str(probe))},snapshots:{json.dumps(str(work / "snapshots"))}}});s.close();console.log("opened")')
     opened = subprocess.run(["bun", "--no-env-file", "-e", code], capture_output=True, text=True, timeout=300)
@@ -298,7 +320,7 @@ def drill(export: P, key: P, cert: P, work: P, repo: P = REPO) -> dict:
         "backup_id": meta["backup_id"], "captured_at": meta["captured_at"],
         "integrity": integrity, "tables_checked": len(expected), "count_mismatches": mismatched,
         "paused": paused, "store_opens": opened.returncode == 0,
-        "store_left_db_unchanged": opened.returncode == 0 and hashlib.sha256(probe.read_bytes()).hexdigest() == before,
+        "store_left_db_unchanged": opened.returncode == 0 and logical_fingerprint(probe) == before,
         "restored_to": str(restored), "seconds": round(time.monotonic() - started, 1),
     }
     return {"status": drill_verdict(report), **report}

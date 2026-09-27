@@ -161,6 +161,40 @@ class RoundTrip(unittest.TestCase):
             self.assertFalse((dest / name).exists())
 
 
+class LogicalFingerprint(unittest.TestCase):
+    def test_journal_mode_changes_are_not_data_changes(self):
+        import sqlite3
+
+        with tempfile.TemporaryDirectory() as t:
+            db_path = pathlib.Path(t) / "brain.sqlite"
+            db = sqlite3.connect(db_path)
+            db.execute("pragma journal_mode = delete")
+            db.execute("create table t (id integer primary key, v text)")
+            db.executemany("insert into t values (?, ?)", [(i, f"v{i}") for i in range(100)])
+            db.commit()
+            db.close()
+            before = bp.logical_fingerprint(db_path)
+            db = sqlite3.connect(db_path)
+            db.execute("pragma journal_mode = wal")
+            db.close()
+            self.assertEqual(bp.logical_fingerprint(db_path), before)
+            db = sqlite3.connect(db_path)
+            db.execute("update t set v = 'changed' where id = 7")
+            db.commit()
+            db.close()
+            self.assertNotEqual(bp.logical_fingerprint(db_path), before)
+
+
+class Retention(unittest.TestCase):
+    def test_nonpositive_keep_is_refused_before_any_write(self):
+        with tempfile.TemporaryDirectory() as t:
+            dest = pathlib.Path(t) / "dest"
+            for keep in (0, -1):
+                with self.subTest(keep=keep), self.assertRaisesRegex(bp.PullError, "invalid_keep"):
+                    bp.pull(bp.LocalFetcher(pathlib.Path(t)), dest, pathlib.Path("k"), pathlib.Path("c"), keep=keep, verify=lambda m: {})
+            self.assertFalse(dest.exists())
+
+
 class DrillVerdict(unittest.TestCase):
     def test_every_stated_check_decides_the_verdict(self):
         good = {"integrity": "ok", "count_mismatches": [], "store_opens": True, "store_left_db_unchanged": True, "paused": True}
