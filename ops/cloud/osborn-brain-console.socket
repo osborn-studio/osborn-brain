@@ -1,0 +1,13 @@
+# Host-loopback entry to Brain's console, reached only through an SSH local forward.
+# Brain's own listener lives inside its PrivateNetwork namespace; see osborn-brain-console.service.
+[Unit]
+Description=Brain console bridge (host loopback)
+
+[Socket]
+ListenStream=127.0.0.1:43127
+FreeBind=no
+Accept=no
+MaxConnections=16
+
+[Install]
+WantedBy=sockets.target

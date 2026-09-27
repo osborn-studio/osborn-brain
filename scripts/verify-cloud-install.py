@@ -240,6 +240,28 @@ def main(argv: list[str]) -> int:
     with sqlite3.connect(f"file:{STATE / 'brain.sqlite'}?mode=ro", uri=True) as db:
         expect(db.execute("pragma integrity_check").fetchone()[0] == "ok", "database integrity after all steps")
     expect(not list(DATA.glob("install-*")), "no installer scratch data left on the Brain volume")
+
+    step("5. console bridge: host loopback reaches the private console; it never starts Brain")
+    for name in ("osborn-brain-console.socket", "osborn-brain-console.service"):
+        shutil.copy2(CLOUD / name, UNITS / name)
+    analyze = run("systemd-analyze", "verify", str(UNITS / "osborn-brain-console.socket"), str(UNITS / "osborn-brain-console.service"), check=False)
+    expect(analyze.returncode == 0, f"systemd-analyze accepts the bridge units ({analyze.stderr.strip()[:300]})")
+    run("systemctl", "daemon-reload")
+    run("systemctl", "start", "osborn-brain-console.socket")
+
+    def bridge() -> str:
+        return run("curl", "-sS", "--max-time", "5", "-o", "/dev/null", "-w", "%{http_code}", "-H", "Host: localhost:43127",
+                   "http://127.0.0.1:43127/api/health", check=False).stdout.strip()
+
+    expect(bridge() == "200", "host loopback 127.0.0.1:43127 reaches Brain's console")
+    listeners = run("ss", "-ltnH").stdout.split("\n")
+    expect(not [l for l in listeners if ":43127" in l and "127.0.0.1:43127" not in l], "the bridge listens on host loopback only")
+    run("systemctl", "stop", "osborn-brain")
+    expect(bridge() != "200", "with Brain stopped the bridge refuses")
+    time.sleep(2)
+    expect(run("systemctl", "is-active", "osborn-brain", check=False).stdout.strip() != "active", "a console connection did not start Brain")
+    run("systemctl", "start", "osborn-brain")
+    expect(wait_healthy() and bridge() == "200", "after Brain restarts the bridge works again")
     print("PASS cloud install verification")
     return 0
 
