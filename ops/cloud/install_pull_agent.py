@@ -54,11 +54,18 @@ def sha256(path: P) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--import-from", help="copy existing ciphertexts and sidecars from this directory")
-    a = parser.parse_args(argv)
-    home = P.home()
+def bun_bundle(out: P) -> None:
+    built = subprocess.run(["bun", "build", str(HERE / "backup-verifier.ts"), "--target=bun", "--outfile", str(out)],
+                           capture_output=True, text=True, timeout=300)
+    if built.returncode != 0:
+        raise InstallError("bundle_failed")
+
+
+def run_launchctl(*args: str) -> int:
+    return subprocess.run(["launchctl", *args], capture_output=True, text=True).returncode
+
+
+def install(home: P, import_from: P | None = None, bundle=bun_bundle, launchctl=run_launchctl) -> dict:
     base = home / ".osborn/brain-cloud-backup"
     require_internal(base)
     for needed in ("recipient-key.pem", "recipient-cert.pem"):
@@ -68,31 +75,36 @@ def main(argv: list[str]) -> int:
     for d in (base, bin_dir, exports):
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(d, 0o700)
-    built = subprocess.run(["bun", "build", str(HERE / "backup-verifier.ts"), "--target=bun",
-                            "--outfile", str(bin_dir / "backup-verifier.js")], capture_output=True, text=True, timeout=300)
-    if built.returncode != 0:
-        raise InstallError("bundle_failed")
+    bundle(bin_dir / "backup-verifier.js")
     shutil.copyfile(HERE / "backup_pull.py", bin_dir / "backup_pull.py")
     for f in (bin_dir / "backup-verifier.js", bin_dir / "backup_pull.py"):
         os.chmod(f, 0o600)
     imported = []
-    if a.import_from:
-        for f in sorted(P(a.import_from).iterdir()):
+    if import_from is not None:
+        for f in sorted(import_from.iterdir()):
             if f.suffix in (".cms", ".json") and f.name.startswith("brain-") and not (exports / f.name).exists():
                 shutil.copyfile(f, exports / f.name)
                 os.chmod(exports / f.name, 0o600)
                 imported.append(f.name)
-    plist = home / "Library/LaunchAgents" / f"{LABEL}.plist"
+    agents = home / "Library/LaunchAgents"
+    agents.mkdir(parents=True, exist_ok=True)  # absent on a fresh account
+    plist = agents / f"{LABEL}.plist"
     plist.write_text(render_plist((REPO / "ops/launchd" / f"{LABEL}.plist.in").read_text(), home))
     os.chmod(plist, 0o644)
     domain = f"gui/{os.getuid()}"
-    subprocess.run(["launchctl", "bootout", f"{domain}/{LABEL}"], capture_output=True)
-    loaded = subprocess.run(["launchctl", "bootstrap", domain, str(plist)], capture_output=True, text=True)
-    if loaded.returncode != 0:
+    launchctl("bootout", f"{domain}/{LABEL}")
+    if launchctl("bootstrap", domain, str(plist)) != 0:
         raise InstallError("launchctl_bootstrap_failed")
-    print(json.dumps({"status": "installed", "label": LABEL, "imported": imported,
-                      "backup_pull.py": sha256(bin_dir / "backup_pull.py")[:16],
-                      "backup-verifier.js": sha256(bin_dir / "backup-verifier.js")[:16]}))
+    return {"status": "installed", "label": LABEL, "imported": imported,
+            "backup_pull.py": sha256(bin_dir / "backup_pull.py")[:16],
+            "backup-verifier.js": sha256(bin_dir / "backup-verifier.js")[:16]}
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--import-from", help="copy existing ciphertexts and sidecars from this directory")
+    a = parser.parse_args(argv)
+    print(json.dumps(install(P.home(), P(a.import_from) if a.import_from else None)))
     return 0
 
 
