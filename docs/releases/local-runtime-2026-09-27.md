@@ -2,7 +2,7 @@
 
 目标：本机 launchd 服务 `com.osborn.brain-local`（控制台 `http://127.0.0.1:43127/`）。
 依据：用户 2026-09-27 对 OSBORN Brain 生产部署的明确授权（备份先行、逐步回执、失败即停并回滚）。
-不包含 PA 侧桥接生产端 `cloud_machine`，见文末。
+腾讯云上的桥接生产端 `cloud_machine` 本次未改动，现状见文末。
 
 ## 版本
 
@@ -42,8 +42,19 @@ Curator 固定依赖仍由 `3efa5bd3fc50…` 持有；claude 依赖为 2.1.261�
 `current-release` 指回 `f4c91ffa12dd…`，恢复 `runtime.json.before`，`launchctl kickstart -k`
 重启服务；数据库 schema 未变，无需恢复 sqlite（必要时用 `brain.pre-install.sqlite`）。
 
-## 未部署：桥接生产端 `cloud_machine`
+## 桥接生产端 `cloud_machine`：已在腾讯云运行（本次未改动）
 
-`cloud_machine` 要求 `provider.transport: "unix-egress"`、恰好一个 source root 且不得配置
-IMA inbox，因此不能与本机 IMA 收件服务同机运行；还需要 DeepSeek 预算（持续成本）。
-需要用户决定独立沙箱主机与预算后另行部署。
+本次升级只涉及本机服务。桥接生产端早已部署在腾讯云新加坡轻量服务器 Daoplatform
+（`osborn-brain.service`，`PrivateNetwork=yes`，DeepSeek 与 PA 各自的固定 Unix 出网 socket），
+2026-09-27 只读核对：
+
+- 运行 release `release-scale-1b137206e7fa`，2026-09-25 14:49 CST 启动，未重启；
+  `deepseek-flash`，`unix-egress`，`max_jobs=22`。
+- 2026-09-25 之后 `src/cloud-machine`、`src/pa-bridge`、`src/pipeline`、DeepSeek 出网与
+  `ops/cloud` 无改动，桥接功能与 `main` 一致；之后的 Wiki lint、阅读分拣与安装器修复是本机工具。
+- PA 侧：22 次执行（已达上限），17 篇 published，3 篇 validation 失败，1 篇 outcome_unknown，
+  1 篇 revoked；owner 反馈 0。
+
+`cloud_machine` 不能与 IMA inbox 同机的约束只针对本机运行时，不影响腾讯云部署。
+继续处理更多文章需要提高 `max_jobs`（DeepSeek 付费调用）并单独处理失败/未知结果（不自动重跑），
+属于成本决定，需 owner 确认。
