@@ -43,6 +43,8 @@ LOCK = P("/run/osborn-brain-backup.lock")
 BACKUP_ID = re.compile(r"^backup-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 EXPORT = re.compile(r"^brain-\d{8}T\d{6}Z-[0-9a-f]{8}\.cms$")
 FORMAT = "tar+xz, CMS enveloped (AES-256-CBC, RSA recipient), DER"
+# xz preset 6 compresses with ~94 MiB; preset 9 needs ~674 MiB, above the service's MemoryMax=256M.
+XZ_PRESET = 6
 
 
 class ExportError(Exception):
@@ -78,8 +80,8 @@ def wait_for_backup(read_status, previous: str | None, timeout: float, sleep=tim
     raise AssertionError  # unreachable
 
 
-def build_archive(backup_dir: P) -> bytes:
-    """Deterministic tar.xz of one backup directory, rooted at its name."""
+def build_archive(backup_dir: P, out: P) -> None:
+    """Stream a deterministic tar.xz of one backup directory, rooted at its name, into `out`."""
     entries: list[tuple[str, P | None]] = [(backup_dir.name, None)]
     for dirpath, dirnames, filenames in os.walk(backup_dir):
         dirnames.sort()
@@ -93,8 +95,9 @@ def build_archive(backup_dir: P) -> bytes:
                 entries.append((rel, path))
             else:
                 fail("backup_member_type")
-    raw = io.BytesIO()
-    with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tf:
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as raw, lzma.LZMAFile(raw, "wb", preset=XZ_PRESET) as xz, \
+            tarfile.open(fileobj=xz, mode="w", format=tarfile.PAX_FORMAT) as tf:
         for name, path in sorted(entries):
             member = tarfile.TarInfo(name)
             member.uid = member.gid = 0
@@ -104,10 +107,18 @@ def build_archive(backup_dir: P) -> bytes:
                 member.type, member.mode = tarfile.DIRTYPE, 0o700
                 tf.addfile(member)
             else:
-                body = path.read_bytes()
-                member.mode, member.size = 0o600, len(body)
-                tf.addfile(member, io.BytesIO(body))
-    return lzma.compress(raw.getvalue(), preset=9)
+                with open(path, "rb") as body:
+                    member.mode, member.size = 0o600, os.fstat(body.fileno()).st_size
+                    tf.addfile(member, body)
+
+
+def file_sha256(path: P) -> tuple[str, int]:
+    digest, size = hashlib.sha256(), 0
+    with open(path, "rb") as f:
+        while chunk := f.read(1024 * 1024):
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
 
 
 def prune_plan(items: list[tuple[str, str]], keep: int) -> list[str]:
@@ -182,13 +193,14 @@ def write_atomic(path: P, body: bytes) -> None:
     os.replace(temp, path)
 
 
-def encrypt(plaintext: bytes, recipient: P) -> bytes:
+def encrypt_file(source: P, target: P, recipient: P) -> None:
+    """Streamed CMS encryption (indefinite-length DER), so memory stays flat as backups grow."""
     result = subprocess.run(
-        ["openssl", "cms", "-encrypt", "-binary", "-aes-256-cbc", "-outform", "DER", "-recip", str(recipient)],
-        input=plaintext, capture_output=True, timeout=300)
-    if result.returncode != 0 or not result.stdout:
+        ["openssl", "cms", "-encrypt", "-binary", "-stream", "-aes-256-cbc", "-outform", "DER",
+         "-in", str(source), "-out", str(target), "-recip", str(recipient)],
+        capture_output=True, timeout=900)
+    if result.returncode != 0 or not target.is_file() or target.stat().st_size == 0:
         fail("encrypt_failed")
-    return result.stdout
 
 
 def prune_internal(keep: int) -> list[str]:
@@ -233,13 +245,26 @@ def main(argv: list[str]) -> int:
         backup_id = wait_for_backup(lambda: console.get("/api/backup/status"), previous, a.timeout)
         directory = INTERNAL / backup_id
         manifest = json.loads((directory / "manifest.json").read_text())
-        plaintext = build_archive(directory)
-        cipher = encrypt(plaintext, RECIPIENT)
-        meta = sidecar_for(backup_id, manifest["captured_at"], plaintext, cipher,
-                           hashlib.sha256(RECIPIENT.read_bytes()).hexdigest())
         name = export_name(backup_id, manifest["captured_at"])
-        write_atomic(OUT / name, cipher)
-        write_atomic(OUT / (name[:-4] + ".json"), json.dumps(meta, sort_keys=True).encode())
+        plain, sealed = OUT / f".work-{os.getpid()}.tar.xz", OUT / f".work-{os.getpid()}.cms"
+        try:
+            build_archive(directory, plain)
+            encrypt_file(plain, sealed, RECIPIENT)
+            plaintext_sha256, plaintext_bytes = file_sha256(plain)
+            cipher_sha256, cipher_bytes = file_sha256(sealed)
+            meta = {
+                "backup_id": backup_id, "captured_at": manifest["captured_at"], "format": FORMAT,
+                "plaintext_bytes": plaintext_bytes, "plaintext_sha256": plaintext_sha256,
+                "cipher_bytes": cipher_bytes, "cipher_sha256": cipher_sha256,
+                "recipient_sha256": hashlib.sha256(RECIPIENT.read_bytes()).hexdigest(),
+            }
+            with open(sealed, "rb") as f:
+                os.fsync(f.fileno())
+            os.replace(sealed, OUT / name)
+            write_atomic(OUT / (name[:-4] + ".json"), json.dumps(meta, sort_keys=True).encode())
+        finally:
+            plain.unlink(missing_ok=True)
+            sealed.unlink(missing_ok=True)
         removed_exports = prune_exports(a.keep)
         removed_internal = prune_internal(a.keep_internal)
     print(json.dumps({"status": "exported", "export": name, **meta,

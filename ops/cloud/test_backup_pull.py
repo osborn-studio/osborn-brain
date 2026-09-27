@@ -41,6 +41,19 @@ def backup_dir(root: pathlib.Path) -> pathlib.Path:
     return d
 
 
+def archive_bytes(root: pathlib.Path) -> bytes:
+    out = root / "archive.tar.xz"
+    be.build_archive(backup_dir(root), out)
+    return out.read_bytes()
+
+
+def encrypt_bytes(plaintext: bytes, cert: pathlib.Path, root: pathlib.Path) -> bytes:
+    source, target = root / "plain.bin", root / "cipher.cms"
+    source.write_bytes(plaintext)
+    be.encrypt_file(source, target, cert)
+    return target.read_bytes()
+
+
 class Planning(unittest.TestCase):
     def test_chunks_fit_the_tat_output_limit(self):
         self.assertLessEqual(4 * ((bp.CHUNK + 2) // 3), 24576)
@@ -65,7 +78,7 @@ class Extraction(unittest.TestCase):
     def test_extracts_one_backup_root_with_private_modes(self):
         with tempfile.TemporaryDirectory() as t:
             root = pathlib.Path(t)
-            archive = lzma.decompress(be.build_archive(backup_dir(root)))
+            archive = lzma.decompress(archive_bytes(root))
             target = root / "out"
             target.mkdir(mode=0o700)
             extracted = bp.safe_extract(archive, target)
@@ -104,8 +117,8 @@ class RoundTrip(unittest.TestCase):
             key, cert = keypair(root)
             remote = root / "remote"
             remote.mkdir()
-            plaintext = be.build_archive(backup_dir(root))
-            cipher = be.encrypt(plaintext, cert)
+            plaintext = archive_bytes(root)
+            cipher = encrypt_bytes(plaintext, cert, root)
             name = be.export_name(BID, "2026-09-27T19:30:00.000Z")
             (remote / name).write_bytes(cipher)
             meta = be.sidecar_for(BID, "2026-09-27T19:30:00.000Z", plaintext, cipher, "ab" * 32)
@@ -125,6 +138,11 @@ class RoundTrip(unittest.TestCase):
             self.assertFalse(list(dest.glob("work-*")), "decrypted plaintext must not stay on disk")
             again = bp.pull(bp.LocalFetcher(remote), dest, key, cert, keep=30, verify=verifier)
             self.assertEqual(again["status"], "up_to_date")
+            # An interrupted earlier run left the ciphertext without its sidecar: repair it.
+            (dest / (name[:-4] + ".json")).unlink()
+            repaired = bp.pull(bp.LocalFetcher(remote), dest, key, cert, keep=30, verify=verifier)
+            self.assertEqual(repaired["status"], "up_to_date")
+            self.assertEqual(json.loads((dest / (name[:-4] + ".json")).read_text()), meta)
 
     def test_a_tampered_cipher_is_refused_and_not_kept(self):
         with tempfile.TemporaryDirectory() as t:
@@ -132,8 +150,8 @@ class RoundTrip(unittest.TestCase):
             key, cert = keypair(root)
             remote = root / "remote"
             remote.mkdir()
-            plaintext = be.build_archive(backup_dir(root))
-            cipher = be.encrypt(plaintext, cert)
+            plaintext = archive_bytes(root)
+            cipher = encrypt_bytes(plaintext, cert, root)
             name = be.export_name(BID, "2026-09-27T19:30:00.000Z")
             (remote / name).write_bytes(cipher[:-1] + bytes([cipher[-1] ^ 1]))
             (remote / (name[:-4] + ".json")).write_text(json.dumps(be.sidecar_for(BID, "2026-09-27T19:30:00.000Z", plaintext, cipher, "ab" * 32)))
@@ -141,6 +159,16 @@ class RoundTrip(unittest.TestCase):
             with self.assertRaisesRegex(bp.PullError, "cipher_sha256"):
                 bp.pull(bp.LocalFetcher(remote), dest, key, cert, keep=30, verify=lambda m: {})
             self.assertFalse((dest / name).exists())
+
+
+class DrillVerdict(unittest.TestCase):
+    def test_every_stated_check_decides_the_verdict(self):
+        good = {"integrity": "ok", "count_mismatches": [], "store_opens": True, "store_left_db_unchanged": True, "paused": True}
+        self.assertEqual(bp.drill_verdict(good), "restore_verified")
+        for key, value in (("integrity", "bad"), ("count_mismatches", ["jobs"]), ("store_opens", False),
+                           ("store_left_db_unchanged", False), ("paused", False)):
+            with self.subTest(key=key):
+                self.assertEqual(bp.drill_verdict({**good, key: value}), "restore_failed")
 
 
 if __name__ == "__main__":

@@ -67,7 +67,10 @@ class Archive(unittest.TestCase):
     def test_archive_is_deterministic_and_rooted_at_the_backup_id(self):
         with tempfile.TemporaryDirectory() as t:
             d = self.make(pathlib.Path(t))
-            first, second = be.build_archive(d), be.build_archive(d)
+            one, two = pathlib.Path(t) / "one.tar.xz", pathlib.Path(t) / "two.tar.xz"
+            be.build_archive(d, one)
+            be.build_archive(d, two)
+            first, second = one.read_bytes(), two.read_bytes()
             self.assertEqual(first, second)
             with tarfile.open(fileobj=io.BytesIO(lzma.decompress(first))) as tf:
                 names = [m.name for m in tf.getmembers()]
@@ -83,7 +86,16 @@ class Archive(unittest.TestCase):
             d = self.make(pathlib.Path(t))
             (d / "link").symlink_to("manifest.json")
             with self.assertRaisesRegex(be.ExportError, "backup_member_type"):
-                be.build_archive(d)
+                be.build_archive(d, pathlib.Path(t) / "out.tar.xz")
+
+    def test_archive_is_streamed_with_bounded_compression_memory(self):
+        # Preset 9 needs ~674 MiB to compress; the export service allows 256 MiB with no swap.
+        self.assertLessEqual(be.XZ_PRESET, 6)
+        source = (HERE / "backup_export.py").read_text()
+        start = source.index("def build_archive(")
+        body = source[start:source.index("\ndef ", start + 1)]
+        for buffered in ("read_bytes", "lzma.compress", "BytesIO"):
+            self.assertNotIn(buffered, body)
 
 
 class Retention(unittest.TestCase):

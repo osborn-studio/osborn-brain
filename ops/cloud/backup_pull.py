@@ -214,6 +214,14 @@ def pull(fetcher, dest: P, key: P, cert: P, keep: int = 30, verify=bun_verify) -
     validate_sidecar(meta)
     local = dest / name
     if local.exists() and hashlib.sha256(local.read_bytes()).hexdigest() == meta["cipher_sha256"]:
+        # A run interrupted between the two writes leaves the ciphertext without its sidecar; repair it.
+        sidecar = dest / sidecar_name
+        try:
+            current = json.loads(sidecar.read_text())
+        except (OSError, ValueError):
+            current = None
+        if current != meta:
+            write_private(sidecar, json.dumps(meta, sort_keys=True).encode())
         return {"status": "up_to_date", "export": name, "backup_id": meta["backup_id"]}
     started = time.monotonic()
     cipher = b"".join(fetcher.read_chunk(name, offset, length) for offset, length in chunk_plan(meta["cipher_bytes"]))
@@ -239,6 +247,13 @@ def pull(fetcher, dest: P, key: P, cert: P, keep: int = 30, verify=bun_verify) -
     with open(dest / "receipts.jsonl", "a") as log:
         log.write(json.dumps({**receipt, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}) + "\n")
     return receipt
+
+
+def drill_verdict(report: dict) -> str:
+    """Every stated check decides the verdict; an unpaused restore could resume paid work on start."""
+    ok = (report["integrity"] == "ok" and not report["count_mismatches"] and report["store_opens"]
+          and report["store_left_db_unchanged"] and report["paused"])
+    return "restore_verified" if ok else "restore_failed"
 
 
 def table_counts(db_path: P) -> dict[str, int]:
@@ -280,14 +295,13 @@ def drill(export: P, key: P, cert: P, work: P, repo: P = REPO) -> dict:
             f'const s=new LocalConsoleStore({{path:{json.dumps(str(probe))},snapshots:{json.dumps(str(work / "snapshots"))}}});s.close();console.log("opened")')
     opened = subprocess.run(["bun", "--no-env-file", "-e", code], capture_output=True, text=True, timeout=300)
     report = {
-        "status": "restore_verified" if integrity == "ok" and not mismatched and opened.returncode == 0 else "restore_failed",
         "backup_id": meta["backup_id"], "captured_at": meta["captured_at"],
         "integrity": integrity, "tables_checked": len(expected), "count_mismatches": mismatched,
         "paused": paused, "store_opens": opened.returncode == 0,
         "store_left_db_unchanged": opened.returncode == 0 and hashlib.sha256(probe.read_bytes()).hexdigest() == before,
         "restored_to": str(restored), "seconds": round(time.monotonic() - started, 1),
     }
-    return report
+    return {"status": drill_verdict(report), **report}
 
 
 def main(argv: list[str]) -> int:
