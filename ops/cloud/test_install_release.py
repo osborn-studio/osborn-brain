@@ -158,7 +158,8 @@ class Preflight(unittest.TestCase):
         return {
             "systemd_version_ok": True, "brain_active": True, "private_network": "yes", "memory_max": "2147483648",
             "cpu_quota": "600ms", "loop_backed": True, "daemon_reload_clean": True, "config_private": True, "paused": True,
-            "users_distinct": True, "logrotate_available": True, "root_free_bytes": 34 * 10**9, "root_inode_use": 0.10,
+            "users_distinct": True, "logrotate_available": True, "release_parent_safe": True,
+            "root_free_bytes": 34 * 10**9, "root_inode_use": 0.10,
             "brain_volume_use": 0.11, "mem_available_bytes": 5 * 1024**3, "largest_state_file_bytes": 4 * 1024**2,
         }
 
@@ -327,6 +328,21 @@ class CommandFailure(unittest.TestCase):
             ir.run("sh", "-c", "echo out; echo boom-detail >&2; exit 3")
         self.assertEqual(caught.exception.args[0], "command_failed:sh")
         self.assertIn("boom-detail", caught.exception.detail)
+
+
+class Ancestors(unittest.TestCase):
+    def test_writable_ancestors_are_refused_except_sticky_root_directories(self):
+        import stat as st
+
+        self.assertTrue(ir.ancestor_safe(st.S_IFDIR | 0o755, 0))
+        self.assertFalse(ir.ancestor_safe(st.S_IFDIR | 0o777, 0))
+        self.assertFalse(ir.ancestor_safe(st.S_IFDIR | 0o775, 1000))
+        self.assertTrue(ir.ancestor_safe(st.S_IFDIR | 0o1777, 0))
+        self.assertFalse(ir.ancestor_safe(st.S_IFDIR | 0o1777, 1000))
+
+    def test_preflight_names_an_unsafe_release_parent(self):
+        good = Preflight().good()
+        self.assertIn("preflight_release_parent_safe", ir.preflight_errors({**good, "release_parent_safe": False}))
 
 
 class Identifiers(unittest.TestCase):

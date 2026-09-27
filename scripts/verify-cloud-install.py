@@ -105,6 +105,8 @@ def provision(archive: pathlib.Path, sha256: str, release_id: str) -> pathlib.Pa
         run("useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", user)
     account = pwd.getpwnam(ir.BRAIN_USER)
     uid, gid = account.pw_uid, account.pw_gid
+    # GitHub runners ship a world-writable /opt; Daoplatform's is 0755, which the release validator requires.
+    os.chmod("/opt", 0o755)
     for directory in (BASE, BASE / "bin", BASE / "egress", pathlib.Path("/etc/osborn-brain")):
         directory.mkdir(mode=0o755, parents=True, exist_ok=True)
     shutil.copy2(os.path.realpath(shutil.which("bun")), BASE / "bin/bun")

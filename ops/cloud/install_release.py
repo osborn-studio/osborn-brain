@@ -220,6 +220,7 @@ def preflight_errors(obs: dict) -> list[str]:
         "paused": True,
         "users_distinct": True,
         "logrotate_available": True,
+        "release_parent_safe": True,
     }
     for key, value in expect.items():
         if obs.get(key) != value:
@@ -235,6 +236,11 @@ def preflight_errors(obs: dict) -> list[str]:
     if obs.get("largest_state_file_bytes", FILE_SIZE_LIMIT) >= FILE_SIZE_LIMIT:
         errors.append("state_file_over_limit")
     return errors
+
+
+def ancestor_safe(mode: int, uid: int) -> bool:
+    """The release validator's ancestor rule: no group/other write unless a root-owned sticky directory."""
+    return not (mode & 0o022) or (uid == 0 and bool(mode & stat.S_ISVTX))
 
 
 def drift(rendered: dict[str, str], live: dict[str, str | None]) -> list[str]:
@@ -400,6 +406,7 @@ def observe(uid: int) -> dict:
         "paused": paused(STATE / "brain.sqlite"),
         "users_distinct": uid not in egress_uids and len(egress_uids) == len(EGRESS_USERS),
         "logrotate_available": P("/usr/sbin/logrotate").is_file() and P("/etc/logrotate.d").is_dir(),
+        "release_parent_safe": all(ancestor_safe(p.stat().st_mode, p.stat().st_uid) for p in (P("/"), *reversed(BASE.parents), BASE)),
         "root_free_bytes": root.f_bavail * root.f_frsize,
         "root_inode_use": 1 - root.f_favail / root.f_files if root.f_files else 1,
         "brain_volume_use": 1 - brain.f_bavail / brain.f_blocks if brain.f_blocks else 1,
