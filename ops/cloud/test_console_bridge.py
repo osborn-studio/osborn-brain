@@ -48,5 +48,32 @@ class ConsoleBridge(unittest.TestCase):
         self.assertEqual(rest, "@PUBLIC_KEY@ osborn-brain-console-tunnel")
 
 
+class TunnelAccount(unittest.TestCase):
+    def test_sshd_enforces_local_only_forwarding_to_the_console(self):
+        text = (HERE / "sshd-osborn-brain-console.conf").read_text()
+        body = [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith("#")]
+        self.assertEqual(body[0], "Match User brain-console")
+        self.assertEqual(body[-1], "Match all", "the block must not swallow later global directives")
+        for line in (
+            "AuthorizedKeysFile /etc/ssh/osborn-brain-console/authorized_keys",
+            "AllowTcpForwarding local",
+            "PermitOpen 127.0.0.1:43127",
+            "PermitListen none",
+            "AllowStreamLocalForwarding no",
+            "AllowAgentForwarding no",
+            "X11Forwarding no",
+            "PermitTTY no",
+            "PermitUserRC no",
+            "GatewayPorts no",
+            "ForceCommand /usr/sbin/nologin",
+        ):
+            self.assertIn(line, body)
+
+    def test_cloud_console_url_is_distinct_from_the_local_one(self):
+        script = (HERE.parent.parent / "scripts/cloud-console-tunnel.sh").read_text()
+        self.assertIn("brain-cloud.localhost:43127", script)
+        self.assertIn("-L '[::1]:43127:127.0.0.1:43127'", script)
+
+
 if __name__ == "__main__":
     unittest.main()

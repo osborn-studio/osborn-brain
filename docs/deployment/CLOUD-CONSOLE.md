@@ -4,8 +4,8 @@
 连主机的回环地址都访问不到。M3 用两段连接把它接到 Mac 上，公网不新增任何入口：
 
 ```text
-Mac 浏览器 http://localhost:43127
-  └─ SSH 本地转发 [::1]:43127 → 主机 127.0.0.1:43127   （专用钥匙，只能转发这一个端口）
+Mac 浏览器 http://brain-cloud.localhost:43127
+  └─ SSH 本地转发 [::1]:43127 → 主机 127.0.0.1:43127   （账号 brain-console，只能转发这一个端口）
        └─ osborn-brain-console.socket（主机回环）
             └─ osborn-brain-console.service：systemd-socket-proxyd，加入 Brain 的网络命名空间
                  └─ Brain 控制台 127.0.0.1:43127
@@ -16,22 +16,36 @@ Mac 浏览器 http://localhost:43127
 - **不开公网端口。** 桥只监听主机回环，SSH 用的是本来就开放的 22 端口（只接受公钥登录）。
 - **连接不会拉起 Brain。** 代理用 `Requisite=` 而不是 `Requires=`：Brain 停着的时候（包括被阈值检查停掉），
   连接直接失败；`PartOf=` 让 Brain 停止或重启时代理也跟着停。
-- **钥匙只能做一件事。** 主机上的授权行（`ops/cloud/console-tunnel.authorized_keys.in`）是
-  `restrict,port-forwarding,permitopen="127.0.0.1:43127",command="/usr/sbin/nologin"`：
-  不能开 shell、不能转发其他地址、不能用 agent/X11/pty。私钥只在 owner 的 Mac 上。
-- **不和本机 Brain 冲突。** 控制台只接受 Host 为 `127.0.0.1:43127` 或 `localhost:43127` 的请求；
-  本机 Brain 占用 IPv4 的 `127.0.0.1:43127`，隧道监听 IPv6 的 `[::1]:43127`，浏览器用
-  `http://localhost:43127` 访问云端，`http://127.0.0.1:43127` 仍是本机。
+- **钥匙只能做一件事，由服务端强制。** 专用系统账号 `brain-console`（shell 为 nologin、无密码），
+  sshd 片段 `ops/cloud/sshd-osborn-brain-console.conf` 对它 `Match User`：只允许本地转发
+  （`AllowTcpForwarding local`、`PermitOpen 127.0.0.1:43127`），`PermitListen none` 禁止远程转发，
+  禁止 Unix socket 转发、agent、X11、pty，强制命令 nologin；片段以 `Match all` 结束，不影响其后的全局配置。
+  授权行（`ops/cloud/console-tunnel.authorized_keys.in`）另加 `restrict` 等选项作为第二道限制。
+  只写 authorized_keys 选项是不够的：`port-forwarding` 会同时放开远程转发，`permitopen` 只约束本地转发。
+  私钥只在 owner 的 Mac 上。
+- **云端与本机用不同主机名，走错即拒绝。** 云端 Brain（unix-egress 沙箱）只接受
+  `brain-cloud.localhost:43127` 和 `127.0.0.1:43127`，不接受普通 `localhost`；本机 Brain 永远不接受
+  `brain-cloud.localhost`。浏览器把 `*.localhost` 解析到回环地址；隧道监听 IPv6 `[::1]:43127`，
+  本机 Brain 占用 IPv4 `127.0.0.1:43127`。隧道断开时若浏览器退回 IPv4，请求到达本机 Brain 会得到 403，
+  不会误操作本机实例；`http://127.0.0.1:43127` 始终是本机。
 - **主机指纹固定。** Mac 的 `known_hosts` 写入经 TAT 从主机读出的 ed25519 主机公钥，不走首次连接信任。
 
 ## 使用
 
 ```sh
 scripts/cloud-console-tunnel.sh      # 保持运行；Ctrl-C 关闭
-open http://localhost:43127/
+open http://brain-cloud.localhost:43127/
 ```
 
 控制台里的暂停、恢复、停止领取、预算对账都是对云端生产的真实操作。
+
+## 主机侧安装（root，经 TAT）
+
+1. `useradd --system --no-create-home --shell /usr/sbin/nologin brain-console`，`usermod -p '*' brain-console`。
+2. `/etc/ssh/osborn-brain-console/authorized_keys`（root，0644）写入渲染后的授权行。
+3. 把 sshd 片段放到 `/etc/ssh/sshd_config.d/60-osborn-brain-console.conf`；`sshd -t` 通过、
+   `sshd -T -C user=brain-console,...` 核对生效策略后再 `systemctl reload ssh`（已有会话不受影响）。
+4. 安装两个桥单元，`systemctl enable --now osborn-brain-console.socket`。
 
 ## 本机私有配置（不入库）
 
@@ -40,7 +54,7 @@ open http://localhost:43127/
 ```text
 Host daoplatform-console
     HostName <Daoplatform 公网 IP>
-    User ubuntu
+    User brain-console
     IdentityFile ~/.ssh/osborn_brain_console_ed25519
     IdentitiesOnly yes
     StrictHostKeyChecking yes
@@ -49,5 +63,6 @@ Host daoplatform-console
 
 ## 撤销
 
-- 删除主机 `/home/ubuntu/.ssh/authorized_keys` 中注释为 `osborn-brain-console-tunnel` 的那一行，钥匙即失效。
+- 清空主机 `/etc/ssh/osborn-brain-console/authorized_keys`，钥匙即失效；
+  再删除 `/etc/ssh/sshd_config.d/60-osborn-brain-console.conf`、`sshd -t` 后 reload，并删除 `brain-console` 账号。
 - `systemctl disable --now osborn-brain-console.socket` 并删除两个单元，桥即移除；Brain 本身不受影响。

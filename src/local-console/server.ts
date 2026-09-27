@@ -12,8 +12,17 @@ export interface ConsoleExtension {
   handle(request: Request, url: URL, sessions: SessionManager): Promise<Response | null>;
 }
 
+/**
+ * The cloud console's own loopback hostname. Browsers resolve *.localhost to loopback; the local
+ * console never accepts it and the cloud console never accepts plain `localhost`, so a request
+ * that reaches the wrong instance (e.g. a closed tunnel falling back to IPv4) fails closed.
+ */
+export const CLOUD_CONSOLE_HOSTNAME = "brain-cloud.localhost";
+
 export interface ConsoleOptions extends HealthOptions {
   port?: number;
+  /** Serve as the cloud console: accept 127.0.0.1 and CLOUD_CONSOLE_HOSTNAME, never `localhost`. */
+  cloudConsole?: boolean;
   control?: ConsoleControl;
   backupControl?: FixedBackupControl;
   sessions?: SessionManager;
@@ -43,11 +52,12 @@ export function readConsoleOptions(env: Record<string, string | undefined>): Con
   };
 }
 
-function validHost(host: string | null, port: number | undefined): boolean {
+function validHost(host: string | null, port: number | undefined, cloud = false): boolean {
+  const name = cloud ? CLOUD_CONSOLE_HOSTNAME : "localhost";
   return (
     host === `127.0.0.1:${port}` ||
-    host === `localhost:${port}` ||
-    (port === 80 && (host === "127.0.0.1" || host === "localhost"))
+    host === `${name}:${port}` ||
+    (port === 80 && (host === "127.0.0.1" || host === name))
   );
 }
 
@@ -85,7 +95,8 @@ export async function handleConsoleRequest(
 ): Promise<Response> {
   const host = request.headers.get("host");
   // Bun can derive request.url from Host, including malformed authorities.
-  if (port === undefined || !validHost(host, port)) {
+  const cloud = healthOptions.cloudConsole === true;
+  if (port === undefined || !validHost(host, port, cloud)) {
     return secured(apiJson({ error: { code: "invalid_host" } }, 403));
   }
   let url: URL;
@@ -98,7 +109,7 @@ export async function handleConsoleRequest(
     url.protocol !== "http:" ||
     url.username ||
     url.password ||
-    !validHost(url.host, port) ||
+    !validHost(url.host, port, cloud) ||
     url.host !== host
   ) {
     return secured(apiJson({ error: { code: "invalid_url" } }, 403));
