@@ -1,6 +1,7 @@
 """Unit tests for guard.py threshold evaluation (no host access)."""
 
 import importlib.util
+import json
 import pathlib
 import unittest
 
@@ -148,6 +149,44 @@ class Host(unittest.TestCase):
         self.assertEqual(breaches, ["monitoring_gap:cpu", "monitoring_gap:io", "keycloak_not_healthy"])
 
 
+class Baseline(unittest.TestCase):
+    def collectors(self):
+        return {"mem_available_bytes": lambda: 5 * GIB, "cpu_used_percent": lambda: [1.0, 1.0, 1.0],
+                "root": lambda: (34 * 10**9, 0.1), "brain_volume_use": lambda: 0.1, "io_await_ms": lambda: 0.1,
+                "containers": lambda: dict(CONTAINERS), "keycloak_health": lambda: "healthy"}
+
+    def test_unreadable_or_invalid_baselines_are_breaches_that_reach_the_stop_path(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            root = pathlib.Path(d)
+            (root / "bad.json").write_text("{not json")
+            (root / "wrong.json").write_text(json.dumps(["not", "a", "map"]))
+            for name in ("missing.json", "bad.json", "wrong.json"):
+                stops = []
+                with self.subTest(name=name):
+                    code, result = guard.run_host(root / name, self.collectors(), stop=lambda: stops.append(1) or True)
+                    self.assertEqual(code, 3)
+                    self.assertIn("monitoring_gap:baseline", result["breaches"])
+                    self.assertEqual(stops, [1])
+                    self.assertTrue(result["brain_stopped"])
+
+    def test_valid_baseline_passes_without_stopping(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "baseline.json"
+            path.write_text(json.dumps(CONTAINERS))
+            stops = []
+            code, result = guard.run_host(path, self.collectors(), stop=lambda: stops.append(1) or True)
+            self.assertEqual((code, result["breaches"], stops), (0, [], []))
+
+    def test_without_stop_on_breach_nothing_is_stopped(self):
+        code, result = guard.run_host(pathlib.Path("/nonexistent/baseline.json"), self.collectors(), stop=None)
+        self.assertEqual(code, 3)
+        self.assertNotIn("brain_stopped", result)
+
+
 class Portal(unittest.TestCase):
     def ok(self, seconds=1.13):
         return {"status": 200, "seconds": seconds}
@@ -181,6 +220,45 @@ class Portal(unittest.TestCase):
         entry = guard.portal_probe("https://daoplatform.ai/", opener=timing_out)
         self.assertIsNone(entry["status"])
         self.assertIsInstance(entry["seconds"], float)
+
+    def test_probe_reads_the_whole_page_and_a_stalled_transfer_fails(self):
+        import socket
+
+        class Response:
+            status = 200
+
+            def __init__(self, chunks):
+                self.chunks = list(chunks)
+
+            def read(self, size):
+                item = self.chunks.pop(0) if self.chunks else b""
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        whole = guard.portal_probe("https://x/", opener=lambda r, timeout: Response([b"a" * 10, b"b" * 10, b""]))
+        self.assertEqual(whole["status"], 200)
+        stalled = guard.portal_probe("https://x/", opener=lambda r, timeout: Response([b"a", socket.timeout("stall")]))
+        self.assertIsNone(stalled["status"])
+        self.assertIsInstance(stalled["seconds"], float)
+
+    def test_malformed_http_is_an_unavailable_sample(self):
+        import http.client
+
+        for error in (http.client.BadStatusLine("garbage"), http.client.IncompleteRead(b"x")):
+            def broken(request, timeout, error=error):
+                raise error
+
+            with self.subTest(error=type(error).__name__):
+                entry = guard.portal_probe("https://x/", opener=broken)
+                self.assertIsNone(entry["status"])
+                self.assertIsInstance(entry["seconds"], float)
 
     def test_redirects_count_as_available(self):
         self.assertEqual(guard.evaluate_portal([{"status": 308, "seconds": 0.3}] * 10), [])

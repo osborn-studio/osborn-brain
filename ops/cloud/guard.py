@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import http.client
 import json
 import math
 import os
@@ -34,6 +35,8 @@ MAX_BRAIN_VOLUME_USE = 0.80
 MAX_IO_AWAIT_MS = 20.0
 PORTAL_LATENCY_LIMIT_S = 2.3  # 2x the 2026-09-27 p95 from the Mac
 PORTAL_WINDOW = 10
+PORTAL_TIMEOUT_S = 15
+PORTAL_MAX_BYTES = 4 * 1024**2
 KEYCLOAK = "public-zone-keycloak-db-1"
 BRAIN_DATA = "/var/lib/osborn-brain"
 
@@ -273,17 +276,57 @@ def host_sample(collectors: dict = HOST_COLLECTORS) -> dict:
 
 
 def portal_probe(url: str, opener=urllib.request.urlopen) -> dict:
-    """One GET. A failed or timed-out request keeps its elapsed time so it counts toward latency."""
+    """One GET of the whole page (bounded), comparable to the total-request baseline.
+
+    A failed, malformed, stalled or timed-out request is an unavailable sample that keeps
+    its elapsed time, so it counts toward both the availability and the latency checks.
+    """
     started = time.monotonic()
     elapsed = lambda: round(time.monotonic() - started, 3)  # noqa: E731
     try:
-        with opener(urllib.request.Request(url, method="GET"), timeout=15) as response:
-            response.read(1)
+        with opener(urllib.request.Request(url, method="GET"), timeout=PORTAL_TIMEOUT_S) as response:
+            received = 0
+            while chunk := response.read(64 * 1024):
+                received += len(chunk)
+                if received > PORTAL_MAX_BYTES or time.monotonic() - started > PORTAL_TIMEOUT_S:
+                    raise TimeoutError("portal_transfer_bound")
             return {"status": response.status, "seconds": elapsed()}
     except urllib.error.HTTPError as error:
         return {"status": error.code, "seconds": elapsed()}
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return {"status": None, "seconds": elapsed()}
+
+
+def _stop_brain() -> bool:
+    try:
+        subprocess.run(["systemctl", "stop", "osborn-brain"], check=False, timeout=320)
+        return _run("systemctl", "show", "osborn-brain", "--value", "-p", "MainPID").strip() == "0"
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _load_baseline(path: pathlib.Path) -> dict[str, str] | None:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in data.items()):
+        return None
+    return data
+
+
+def run_host(baseline_path: pathlib.Path, collectors: dict = HOST_COLLECTORS, stop=None) -> tuple[int, dict]:
+    """Evaluate the host; an unreadable baseline is itself a breach. `stop` runs on any breach."""
+    baseline = _load_baseline(baseline_path)
+    sample = host_sample(collectors)
+    breaches = evaluate_host(baseline or {}, sample)
+    if baseline is None:
+        breaches.insert(0, "monitoring_gap:baseline")
+    result = {"status": "breach" if breaches else "ok", "breaches": breaches,
+              "sample": {k: v for k, v in sample.items() if k != "containers"}}
+    if breaches and stop is not None:
+        result["brain_stopped"] = stop()
+    return (3 if breaches else 0), result
 
 
 def main(argv: list[str]) -> int:
@@ -307,18 +350,9 @@ def main(argv: list[str]) -> int:
                 json.dump(identities, f, sort_keys=True)
             print(json.dumps({"status": "baseline_written", "containers": sorted(identities)}))
             return 0
-        baseline = json.loads(baseline_path.read_text())
-        sample = host_sample()
-        breaches = evaluate_host(baseline, sample)
-        result = {"status": "breach" if breaches else "ok", "breaches": breaches, "sample": {k: v for k, v in sample.items() if k != "containers"}}
-        if breaches and a.stop_on_breach:
-            try:
-                subprocess.run(["systemctl", "stop", "osborn-brain"], check=False, timeout=320)
-                result["brain_stopped"] = _run("systemctl", "show", "osborn-brain", "--value", "-p", "MainPID").strip() == "0"
-            except (OSError, subprocess.SubprocessError):
-                result["brain_stopped"] = False
+        code, result = run_host(baseline_path, stop=_stop_brain if a.stop_on_breach else None)
         print(json.dumps(result))
-        return 3 if breaches else 0
+        return code
 
     state = pathlib.Path(a.state)
     history = json.loads(state.read_text()) if state.exists() else []
