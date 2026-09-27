@@ -139,6 +139,8 @@ function validateInventory(root: string, id: string, installedDependency: boolea
     installedDependency && !Object.hasOwn(m.files, "src/local-console/source-quality.ts");
   const precedingQuotes =
     installedDependency && !Object.hasOwn(m.files, "src/local-console/quote-references.ts");
+  const precedingArticleSearch =
+    installedDependency && !Object.hasOwn(m.files, "src/local-console/article-search.ts");
   const readingFiles = ["reading-plan", "reading-types"].map(
     (name) => `src/local-console/${name}.ts`,
   );
@@ -185,6 +187,7 @@ function validateInventory(root: string, id: string, installedDependency: boolea
         (!precedingPaShadow || !paShadowFiles.includes(file)) &&
         (!precedingClosure || !inboxFiles.includes(file)) &&
         (!precedingQuotes || file !== "src/local-console/quote-references.ts") &&
+        (!precedingArticleSearch || file !== "src/local-console/article-search.ts") &&
         (!precedingSourceQuality || file !== "src/local-console/source-quality.ts") &&
         (!precedingReading || !readingFiles.includes(file)) &&
         (!precedingProvider || !providerFiles.includes(file)) &&
