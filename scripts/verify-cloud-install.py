@@ -50,8 +50,20 @@ def step(message: str) -> None:
     print(f"== {message}", flush=True)
 
 
+def diagnostics() -> None:
+    """Service state and Brain's own stderr, printed only when a check fails."""
+    for command in (("systemctl", "status", "--no-pager", "osborn-brain"),
+                    ("journalctl", "--no-pager", "-n", "40", "-u", "osborn-brain", "-u", "osborn-brain-check-*")):
+        print(run(*command, check=False).stdout[-4000:], flush=True)
+    for name in ("service.stderr.log", "service.stdout.log"):
+        log = STATE / "logs" / name
+        if log.is_file():
+            print(f"-- {name}", log.read_text()[-4000:], sep="\n", flush=True)
+
+
 def expect(condition: bool, message: str) -> None:
     if not condition:
+        diagnostics()
         raise SystemExit(f"FAILED: {message}")
     print(f"   ok: {message}", flush=True)
 
