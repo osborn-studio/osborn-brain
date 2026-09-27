@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Daily pull + verify of the cloud Brain's encrypted export (docs/deployment/CLOUD-BACKUP.md).
+     Rendered with @HOME@, @REPO@ and @DEST@; installed to ~/Library/LaunchAgents/. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.osborn.brain-cloud-backup-pull</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/python3</string>
+    <string>@REPO@/ops/cloud/backup_pull.py</string>
+    <string>pull</string>
+    <string>--dest</string>
+    <string>@DEST@</string>
+    <string>--key</string>
+    <string>@HOME@/.osborn/brain-cloud-backup/recipient-key.pem</string>
+    <string>--cert</string>
+    <string>@HOME@/.osborn/brain-cloud-backup/recipient-cert.pem</string>
+    <string>--repo</string>
+    <string>@REPO@</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>@HOME@/.local/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>13</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>@HOME@/Library/Logs/osborn-brain-cloud-backup-pull.log</string>
+  <key>StandardErrorPath</key>
+  <string>@HOME@/Library/Logs/osborn-brain-cloud-backup-pull.log</string>
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>

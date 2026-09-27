@@ -1,0 +1,12 @@
+# Host time is Asia/Shanghai; missed runs (host down) run at the next boot.
+[Unit]
+Description=Daily Brain encrypted backup export
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+RandomizedDelaySec=10min
+Unit=osborn-brain-backup.service
+
+[Install]
+WantedBy=timers.target

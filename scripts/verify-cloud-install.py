@@ -192,6 +192,44 @@ def provision(archive: pathlib.Path, sha256: str, release_id: str) -> pathlib.Pa
     return release_a
 
 
+def verify_backup_cycle() -> None:
+    work = pathlib.Path(tempfile.mkdtemp(prefix="ci-backup-"))
+    os.chmod(work, 0o700)
+    key, cert = work / "key.pem", work / "cert.pem"
+    run("openssl", "req", "-x509", "-newkey", "rsa:3072", "-nodes", "-keyout", str(key), "-out", str(cert),
+        "-days", "2", "-subj", "/CN=ci-brain-backup")
+    shutil.copy2(cert, "/etc/osborn-brain/backup-recipient.pem")
+    os.chmod("/etc/osborn-brain/backup-recipient.pem", 0o644)
+    pathlib.Path("/var/backups/osborn-brain").mkdir(mode=0o700, parents=True, exist_ok=True)
+    (BASE / "backup").mkdir(mode=0o755, exist_ok=True)
+    shutil.copy2(CLOUD / "backup_export.py", BASE / "backup/backup_export.py")
+    for name in ("osborn-brain-backup.service", "osborn-brain-backup.timer"):
+        shutil.copy2(CLOUD / name, UNITS / name)
+    analyze = run("systemd-analyze", "verify", str(UNITS / "osborn-brain-backup.service"), str(UNITS / "osborn-brain-backup.timer"), check=False)
+    expect(analyze.returncode == 0, f"systemd-analyze accepts the backup units ({analyze.stderr.strip()[:300]})")
+    run("systemctl", "daemon-reload")
+    started = run("systemctl", "start", "osborn-brain-backup.service", check=False, timeout=900)
+    result = run("systemctl", "show", "osborn-brain-backup.service", "--value", "-p", "Result").stdout.strip()
+    log = run("journalctl", "--no-pager", "-o", "cat", "-u", "osborn-brain-backup.service").stdout
+    receipts = [json.loads(line) for line in log.splitlines() if line.startswith("{")]
+    expect(started.returncode == 0 and result == "success" and receipts and receipts[-1]["status"] == "exported",
+           f"the backup service exported an encrypted backup ({result}; {log[-500:]})")
+    expect(prop("MainPID") != "0" and ir.paused(STATE / "brain.sqlite"), "Brain kept running and paused during the export")
+    spec = importlib.util.spec_from_file_location("backup_pull", CLOUD / "backup_pull.py")
+    bp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bp)
+    dest = work / "pulled"
+    pulled = bp.pull(bp.LocalFetcher(pathlib.Path("/var/backups/osborn-brain")), dest, key, cert, keep=30,
+                     verify=lambda manifest: bp.bun_verify(manifest, REPO))
+    expect(pulled["status"] == "pulled_verified" and pulled["backup_id"] == receipts[-1]["backup_id"],
+           f"the export was pulled, decrypted and passed Brain's verifyBackup ({pulled})")
+    report = bp.drill(dest / pulled["export"], key, cert, work / "drill", REPO)
+    expect(report["status"] == "restore_verified" and report["store_left_db_unchanged"] and report["paused"],
+           f"restore drill: integrity, per-table counts, pause state, current store opens it unchanged ({report})")
+    expect(run("systemctl", "enable", "--now", "osborn-brain-backup.timer", check=False).returncode == 0
+           and run("systemctl", "is-active", "osborn-brain-backup.timer").stdout.strip() == "active", "the daily timer is armed")
+
+
 def verify_tunnel_account() -> None:
     """A real sshd with the repository's Match block, included first as on Ubuntu, on 127.0.0.1:2222."""
     run("useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", "brain-console")
@@ -385,6 +423,9 @@ def main(argv: list[str]) -> int:
 
     step("6. tunnel account: sshd allows only a local forward to the console bridge")
     verify_tunnel_account()
+
+    step("7. backup: daily export through the bridge, pull, Brain verifyBackup, restore drill")
+    verify_backup_cycle()
     print("PASS cloud install verification")
     return 0
 

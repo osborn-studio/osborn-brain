@@ -1,0 +1,147 @@
+"""Unit tests for backup_pull.py: chunking, selection, safe extraction and a full local round trip."""
+
+import importlib.util
+import io
+import json
+import lzma
+import pathlib
+import subprocess
+import tarfile
+import tempfile
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, HERE / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+bp = load("backup_pull")
+be = load("backup_export")
+BID = "backup-22222222-2222-4222-8222-222222222222"
+
+
+def keypair(root: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
+    key, cert = root / "key.pem", root / "cert.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(cert),
+                    "-days", "1", "-subj", "/CN=test-backup"], check=True, capture_output=True)
+    return key, cert
+
+
+def backup_dir(root: pathlib.Path) -> pathlib.Path:
+    d = root / "src" / BID
+    (d / "snapshots").mkdir(parents=True)
+    (d / "manifest.json").write_text(json.dumps({"backup_id": BID}))
+    (d / "brain.sqlite").write_bytes(b"sqlite-bytes" * 5000)
+    (d / "snapshots" / "a.md").write_text("body")
+    return d
+
+
+class Planning(unittest.TestCase):
+    def test_chunks_fit_the_tat_output_limit(self):
+        self.assertLessEqual(4 * ((bp.CHUNK + 2) // 3), 24576)
+        self.assertEqual(bp.chunk_plan(0), [])
+        self.assertEqual(bp.chunk_plan(bp.CHUNK * 2 + 5), [(0, bp.CHUNK), (bp.CHUNK, bp.CHUNK), (2 * bp.CHUNK, 5)])
+
+    def test_newest_export_is_chosen_by_timestamped_name(self):
+        names = ["brain-20260926T193000Z-aaaaaaaa.cms", "brain-20260927T193000Z-bbbbbbbb.cms", "other.txt",
+                 "brain-20260927T193000Z-bbbbbbbb.json"]
+        self.assertEqual(bp.newest_export(names), "brain-20260927T193000Z-bbbbbbbb.cms")
+        self.assertIsNone(bp.newest_export(["x.cms"]))
+
+    def test_sidecar_is_validated(self):
+        good = be.sidecar_for(BID, "2026-09-27T19:30:00.000Z", b"p", b"c", "ab" * 32)
+        bp.validate_sidecar(good)
+        for key, value in (("cipher_sha256", "zz"), ("cipher_bytes", bp.MAX_CIPHER + 1), ("backup_id", "../x"), ("format", "zip")):
+            with self.subTest(key=key), self.assertRaisesRegex(bp.PullError, "sidecar_invalid"):
+                bp.validate_sidecar({**good, key: value})
+
+
+class Extraction(unittest.TestCase):
+    def test_extracts_one_backup_root_with_private_modes(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            archive = lzma.decompress(be.build_archive(backup_dir(root)))
+            target = root / "out"
+            target.mkdir(mode=0o700)
+            extracted = bp.safe_extract(archive, target)
+            self.assertEqual(extracted, target / BID)
+            self.assertEqual((extracted / "snapshots" / "a.md").read_text(), "body")
+            self.assertEqual((extracted / "brain.sqlite").stat().st_mode & 0o777, 0o600)
+            self.assertEqual((extracted / "snapshots").stat().st_mode & 0o777, 0o700)
+
+    def test_refuses_escapes_links_and_multiple_roots(self):
+        def tar_with(*members):
+            raw = io.BytesIO()
+            with tarfile.open(fileobj=raw, mode="w") as tf:
+                for name, kind in members:
+                    info = tarfile.TarInfo(name)
+                    info.type = kind
+                    tf.addfile(info, io.BytesIO(b"") if kind == tarfile.REGTYPE else None)
+            return raw.getvalue()
+
+        cases = [
+            tar_with((BID, tarfile.DIRTYPE), (f"{BID}/../evil", tarfile.REGTYPE)),
+            tar_with((BID, tarfile.DIRTYPE), (f"{BID}/link", tarfile.SYMTYPE)),
+            tar_with((BID, tarfile.DIRTYPE), ("backup-other/x", tarfile.REGTYPE)),
+            tar_with(("/abs", tarfile.REGTYPE)),
+        ]
+        for archive in cases:
+            with tempfile.TemporaryDirectory() as t, self.subTest(), self.assertRaisesRegex(bp.PullError, "archive_member"):
+                target = pathlib.Path(t) / "out"
+                target.mkdir(mode=0o700)
+                bp.safe_extract(archive, target)
+
+
+class RoundTrip(unittest.TestCase):
+    def test_pull_decrypts_verifies_and_keeps_the_newest(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            key, cert = keypair(root)
+            remote = root / "remote"
+            remote.mkdir()
+            plaintext = be.build_archive(backup_dir(root))
+            cipher = be.encrypt(plaintext, cert)
+            name = be.export_name(BID, "2026-09-27T19:30:00.000Z")
+            (remote / name).write_bytes(cipher)
+            meta = be.sidecar_for(BID, "2026-09-27T19:30:00.000Z", plaintext, cipher, "ab" * 32)
+            (remote / (name[:-4] + ".json")).write_text(json.dumps(meta))
+            dest = root / "dest"
+            verified = []
+
+            def verifier(manifest: pathlib.Path) -> dict:
+                verified.append(manifest)
+                return {"backup_id": BID, "completeness": {"complete": True}}
+
+            receipt = bp.pull(bp.LocalFetcher(remote), dest, key, cert, keep=30, verify=verifier)
+            self.assertEqual((receipt["status"], receipt["export"], receipt["backup_id"]), ("pulled_verified", name, BID))
+            self.assertEqual((dest / name).read_bytes(), cipher)
+            self.assertEqual((dest / name).stat().st_mode & 0o777, 0o600)
+            self.assertEqual(len(verified), 1)
+            self.assertFalse(list(dest.glob("work-*")), "decrypted plaintext must not stay on disk")
+            again = bp.pull(bp.LocalFetcher(remote), dest, key, cert, keep=30, verify=verifier)
+            self.assertEqual(again["status"], "up_to_date")
+
+    def test_a_tampered_cipher_is_refused_and_not_kept(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            key, cert = keypair(root)
+            remote = root / "remote"
+            remote.mkdir()
+            plaintext = be.build_archive(backup_dir(root))
+            cipher = be.encrypt(plaintext, cert)
+            name = be.export_name(BID, "2026-09-27T19:30:00.000Z")
+            (remote / name).write_bytes(cipher[:-1] + bytes([cipher[-1] ^ 1]))
+            (remote / (name[:-4] + ".json")).write_text(json.dumps(be.sidecar_for(BID, "2026-09-27T19:30:00.000Z", plaintext, cipher, "ab" * 32)))
+            dest = root / "dest"
+            with self.assertRaisesRegex(bp.PullError, "cipher_sha256"):
+                bp.pull(bp.LocalFetcher(remote), dest, key, cert, keep=30, verify=lambda m: {})
+            self.assertFalse((dest / name).exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
