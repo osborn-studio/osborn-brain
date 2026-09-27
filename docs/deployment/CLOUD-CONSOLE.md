@@ -14,9 +14,10 @@ Mac 浏览器 http://brain-cloud.localhost:43127
 ## 为什么这样设计
 
 - **不开公网端口。** 桥只监听主机回环，SSH 用的是本来就开放的 22 端口（只接受公钥登录）。
-- **连接不会拉起 Brain。** 代理用 `Requisite=` 而不是 `Requires=`；socket 自身 `PartOf=` 并被
-  `WantedBy=osborn-brain.service`：只有 Brain 运行时主机回环上才有监听，Brain 停止（包括被阈值检查停掉）
-  时连接被直接拒绝，Brain 启动或重启时桥随之恢复。若让 socket 常驻，Brain 停着时的一次连接会使代理
+- **连接不会拉起 Brain。** 代理用 `Requisite=` 而不是 `Requires=`；socket 自身 `BindsTo=` 并被
+  `WantedBy=osborn-brain.service`：只有 Brain 处于运行状态时主机回环上才有监听，Brain 停止、崩溃或被
+  OOM 杀掉（包括被阈值检查停掉）时 socket 与代理一起退出，连接被直接拒绝；Brain 启动或重启时桥随之恢复，
+  并加入 Brain 新的网络命名空间。`PartOf=` 只传递显式的停止/重启，覆盖不了崩溃。若让 socket 常驻，Brain 停着时的一次连接会使代理
   启动失败，进而把 `Accept=no` 的 socket 置为 failed，Brain 恢复后桥也不再可用（CI 已复现）。
 - **钥匙只能做一件事，由服务端强制。** 专用系统账号 `brain-console`（shell 为 nologin、无密码），
   sshd 片段 `ops/cloud/sshd-osborn-brain-console.conf` 对它 `Match User`：只允许本地转发

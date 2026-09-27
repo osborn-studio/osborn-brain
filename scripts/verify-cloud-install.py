@@ -374,6 +374,14 @@ def main(argv: list[str]) -> int:
     expect(wait_healthy() and bridge() == "200", "starting Brain brings the bridge back")
     run("systemctl", "restart", "osborn-brain")
     expect(wait_healthy() and bridge() == "200", "the bridge survives a Brain restart")
+    run("systemctl", "kill", "--signal=SIGKILL", "osborn-brain")
+    time.sleep(2)
+    expect(run("systemctl", "is-active", "osborn-brain-console.socket", check=False).stdout.strip() != "active"
+           and run("systemctl", "is-active", "osborn-brain-console.service", check=False).stdout.strip() != "active",
+           "a crashed Brain takes the bridge down with it")
+    expect(bridge() != "200", "with Brain crashed the bridge refuses")
+    run("systemctl", "start", "osborn-brain")
+    expect(wait_healthy() and bridge() == "200", "after a crash, starting Brain restores the bridge in its new namespace")
 
     step("6. tunnel account: sshd allows only a local forward to the console bridge")
     verify_tunnel_account()

@@ -1,11 +1,13 @@
 # Relays host-loopback console connections into Brain's private network namespace.
-# Requisite (not Requires): a connection never starts a stopped Brain.
+# Requisite (not Requires): a connection never starts a stopped Brain. PartOf the socket, which is bound
+# to Brain's active state, so the proxy never outlives Brain's network namespace (crash included).
 [Unit]
 Description=Brain console bridge proxy
 Requires=osborn-brain-console.socket
 After=osborn-brain-console.socket
 Requisite=osborn-brain.service
 PartOf=osborn-brain.service
+PartOf=osborn-brain-console.socket
 After=osborn-brain.service
 JoinsNamespaceOf=osborn-brain.service
 

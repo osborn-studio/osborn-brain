@@ -20,8 +20,9 @@ class ConsoleBridge(unittest.TestCase):
     def test_socket_lives_and_dies_with_brain(self):
         # A connection while Brain is down would fail the Requisite proxy and leave an Accept=no socket
         # failed for good; instead the listener only exists while Brain runs.
+        # BindsTo (not PartOf) also covers a crash or OOM kill, not only explicit stop/restart jobs.
         lines = directives("osborn-brain-console.socket")
-        self.assertIn("PartOf=osborn-brain.service", lines)
+        self.assertIn("BindsTo=osborn-brain.service", lines)
         self.assertIn("After=osborn-brain.service", lines)
         self.assertIn("WantedBy=osborn-brain.service", lines)
         self.assertNotIn("WantedBy=sockets.target", lines)
@@ -31,6 +32,7 @@ class ConsoleBridge(unittest.TestCase):
         for line in (
             "Requisite=osborn-brain.service",
             "PartOf=osborn-brain.service",
+            "PartOf=osborn-brain-console.socket",
             "After=osborn-brain.service",
             "JoinsNamespaceOf=osborn-brain.service",
             "PrivateNetwork=yes",
