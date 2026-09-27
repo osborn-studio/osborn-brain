@@ -1,0 +1,18 @@
+# Host-loopback entry to Brain's console, reached only through an SSH local forward.
+# Brain's own listener lives inside its PrivateNetwork namespace; see osborn-brain-console.service.
+# The listener exists only while Brain is active (BindsTo + WantedBy): a stop, crash or OOM kill of
+# Brain removes it, so a connection while Brain is down is refused outright instead of failing the
+# Requisite proxy (which would leave this socket failed); every Brain start brings it back.
+[Unit]
+Description=Brain console bridge (host loopback)
+BindsTo=osborn-brain.service
+After=osborn-brain.service
+
+[Socket]
+ListenStream=127.0.0.1:43127
+FreeBind=no
+Accept=no
+MaxConnections=16
+
+[Install]
+WantedBy=osborn-brain.service

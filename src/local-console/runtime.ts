@@ -636,6 +636,8 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
     scanner = inbox;
     server = (options.listen ?? startConsole)({
       port: config.service.port,
+      // The unix-egress sandbox is the cloud runtime: serve on the cloud console hostname.
+      cloudConsole: config.provider?.transport === "unix-egress",
       runtimeDir: config.runtime_root,
       sourceDir: config.source_roots[0] ?? "",
       production: true,

@@ -29,6 +29,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -52,8 +53,9 @@ def step(message: str) -> None:
 
 def diagnostics() -> None:
     """Service state and Brain's own stderr, printed only when a check fails."""
-    for command in (("systemctl", "status", "--no-pager", "osborn-brain"),
-                    ("journalctl", "--no-pager", "-n", "40", "-u", "osborn-brain", "-u", "osborn-brain-check-*")):
+    for command in (("systemctl", "status", "--no-pager", "osborn-brain", "osborn-brain-console.socket", "osborn-brain-console.service"),
+                    ("journalctl", "--no-pager", "-n", "60", "-u", "osborn-brain", "-u", "osborn-brain-check-*",
+                     "-u", "osborn-brain-console.socket", "-u", "osborn-brain-console.service")):
         print(run(*command, check=False).stdout[-4000:], flush=True)
     for name in ("service.stderr.log", "service.stdout.log"):
         log = STATE / "logs" / name
@@ -190,6 +192,109 @@ def provision(archive: pathlib.Path, sha256: str, release_id: str) -> pathlib.Pa
     return release_a
 
 
+def verify_tunnel_account() -> None:
+    """A real sshd with the repository's Match block, included first as on Ubuntu, on 127.0.0.1:2222."""
+    run("useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", "brain-console")
+    run("usermod", "-p", "*", "brain-console")
+    if not pathlib.Path("/usr/sbin/sshd").exists():
+        run("apt-get", "update", "-qq")
+        run("apt-get", "install", "-y", "-qq", "openssh-server")
+    work = pathlib.Path(tempfile.mkdtemp(prefix="ci-sshd-"))
+    run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(work / "client"))
+    run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(work / "hostkey"))
+    keys = pathlib.Path("/etc/ssh/osborn-brain-console")
+    keys.mkdir(mode=0o755, exist_ok=True)
+    public = " ".join((work / "client.pub").read_text().split()[:2])
+    (keys / "authorized_keys").write_text((CLOUD / "console-tunnel.authorized_keys.in").read_text().replace("@PUBLIC_KEY@", public))
+    os.chmod(keys / "authorized_keys", 0o644)
+    config = work / "sshd_config"
+    config.write_text(
+        f"Include {CLOUD / 'sshd-osborn-brain-console.conf'}\n"
+        f"Port 2222\nListenAddress 127.0.0.1\nHostKey {work / 'hostkey'}\nPidFile {work / 'sshd.pid'}\n"
+        "UsePAM yes\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\n"
+        "AllowTcpForwarding yes\n"
+    )
+    pathlib.Path("/run/sshd").mkdir(mode=0o755, exist_ok=True)
+    checked = run("/usr/sbin/sshd", "-t", "-f", str(config), check=False)
+    expect(checked.returncode == 0, f"sshd accepts the configuration ({checked.stderr.strip()[:300]})")
+    effective = run("/usr/sbin/sshd", "-T", "-f", str(config), "-C", "user=brain-console,host=ci,addr=127.0.0.1").stdout
+    for line in ("allowtcpforwarding local", "permitopen 127.0.0.1:43127", "permitlisten none", "permittty no",
+                 "allowstreamlocalforwarding no", "forcecommand /usr/sbin/nologin"):
+        expect(line in effective.splitlines(), f"effective policy for brain-console: {line}")
+    others = run("/usr/sbin/sshd", "-T", "-f", str(config), "-C", "user=root,host=ci,addr=127.0.0.1").stdout
+    expect("allowtcpforwarding yes" in others.splitlines(), "Match all keeps later global directives global")
+    sshd_log = open(work / "sshd.log", "wb")
+    daemon = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", str(config)], stderr=sshd_log)
+
+    def expect_ssh(condition: bool, message: str, result=None) -> None:
+        if not condition:
+            if result is not None:
+                print("ssh rc", result.returncode, (result.stderr or b"")[-600:], flush=True)
+            sshd_log.flush()
+            print("-- sshd log", (work / "sshd.log").read_text()[-3000:], sep="\n", flush=True)
+        expect(condition, message)
+
+    try:
+        time.sleep(1.5)
+        base = ["ssh", "-F", "/dev/null", "-i", str(work / "client"), "-p", "2222", "-o", "BatchMode=yes",
+                "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                "-o", "ConnectTimeout=10", "brain-console@127.0.0.1"]
+        def through(local_port: int, target: str) -> str:
+            tunnel = subprocess.Popen([*base, "-N", "-L", f"127.0.0.1:{local_port}:{target}"],
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            try:
+                for _ in range(50):
+                    if run("ss", "-ltnH", f"sport = :{local_port}", check=False).stdout.strip():
+                        break
+                    time.sleep(0.2)
+                return run("curl", "-sS", "--max-time", "8", "-o", "/dev/null", "-w", "%{http_code}",
+                           "-H", "Host: brain-cloud.localhost:43127", f"http://127.0.0.1:{local_port}/api/health",
+                           check=False).stdout.strip()
+            finally:
+                tunnel.terminate()
+                tunnel.wait(timeout=10)
+
+        code = through(43131, "127.0.0.1:43127")
+        expect_ssh(code == "200", f"local forward to 127.0.0.1:43127 reaches the console (got {code})")
+        code = through(43132, "127.0.0.1:22")
+        expect_ssh(code in ("000", ""), f"local forward to any other port is refused (got {code})")
+        other = subprocess.run([*base, "-W", "127.0.0.1:22"], input=b"", capture_output=True, timeout=30)
+        expect_ssh(other.returncode != 0 and not other.stdout.startswith(b"SSH-"), "stdio forward to another port is refused", other)
+        remote = subprocess.run([*base, "-N", "-o", "ExitOnForwardFailure=yes", "-R", "127.0.0.1:45000:127.0.0.1:22"],
+                                capture_output=True, timeout=30)
+        expect_ssh(remote.returncode != 0, "remote forwarding is refused", remote)
+        shell = subprocess.run([*base, "id"], capture_output=True, timeout=30)
+        expect_ssh(shell.returncode != 0 and b"uid=" not in shell.stdout, "no command or shell runs for the tunnel account", shell)
+        socket_path = work / "fwd.sock"
+        local_unix = subprocess.Popen([*base, "-N", "-L", f"{socket_path}:/run/osborn-brain-egress/deepseek.sock"],
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        try:
+            for _ in range(50):
+                if socket_path.exists():
+                    break
+                time.sleep(0.2)
+            import socket as sockets
+
+            received = b""
+            if socket_path.exists():
+                with sockets.socket(sockets.AF_UNIX, sockets.SOCK_STREAM) as client:
+                    client.settimeout(5)
+                    client.connect(str(socket_path))
+                    client.sendall(b"{}")
+                    try:
+                        received = client.recv(64)
+                    except OSError:
+                        received = b""
+            expect_ssh(received == b"", "Unix socket forwarding to the egress relays is refused")
+        finally:
+            local_unix.terminate()
+            local_unix.wait(timeout=10)
+    finally:
+        daemon.terminate()
+        daemon.wait(timeout=10)
+        sshd_log.close()
+
+
 def main(argv: list[str]) -> int:
     if os.geteuid() != 0 or os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("refusing: CI-only script (root on a GitHub Actions runner)")
@@ -240,6 +345,46 @@ def main(argv: list[str]) -> int:
     with sqlite3.connect(f"file:{STATE / 'brain.sqlite'}?mode=ro", uri=True) as db:
         expect(db.execute("pragma integrity_check").fetchone()[0] == "ok", "database integrity after all steps")
     expect(not list(DATA.glob("install-*")), "no installer scratch data left on the Brain volume")
+
+    step("5. console bridge: host loopback reaches the private console; it never starts Brain")
+    for name in ("osborn-brain-console.socket", "osborn-brain-console.service"):
+        shutil.copy2(CLOUD / name, UNITS / name)
+    analyze = run("systemd-analyze", "verify", str(UNITS / "osborn-brain-console.socket"), str(UNITS / "osborn-brain-console.service"), check=False)
+    expect(analyze.returncode == 0, f"systemd-analyze accepts the bridge units ({analyze.stderr.strip()[:300]})")
+    run("systemctl", "daemon-reload")
+    run("systemctl", "enable", "--now", "osborn-brain-console.socket")
+
+    def bridge() -> str:
+        return run("curl", "-sS", "--max-time", "5", "-o", "/dev/null", "-w", "%{http_code}", "-H", "Host: brain-cloud.localhost:43127",
+                   "http://127.0.0.1:43127/api/health", check=False).stdout.strip()
+
+    expect(bridge() == "200", "host loopback 127.0.0.1:43127 reaches Brain's console as brain-cloud.localhost")
+    plain = run("curl", "-sS", "--max-time", "5", "-o", "/dev/null", "-w", "%{http_code}", "-H", "Host: localhost:43127",
+                "http://127.0.0.1:43127/api/health", check=False).stdout.strip()
+    expect(plain == "403", "the cloud console refuses the local console's hostname")
+    listeners = run("ss", "-ltnH").stdout.split("\n")
+    expect(not [l for l in listeners if ":43127" in l and "127.0.0.1:43127" not in l], "the bridge listens on host loopback only")
+    run("systemctl", "stop", "osborn-brain")
+    expect(run("systemctl", "is-active", "osborn-brain-console.socket", check=False).stdout.strip() != "active",
+           "the bridge listener goes away with Brain")
+    expect(bridge() != "200", "with Brain stopped the bridge refuses")
+    time.sleep(2)
+    expect(run("systemctl", "is-active", "osborn-brain", check=False).stdout.strip() != "active", "a console connection did not start Brain")
+    run("systemctl", "start", "osborn-brain")
+    expect(wait_healthy() and bridge() == "200", "starting Brain brings the bridge back")
+    run("systemctl", "restart", "osborn-brain")
+    expect(wait_healthy() and bridge() == "200", "the bridge survives a Brain restart")
+    run("systemctl", "kill", "--signal=SIGKILL", "osborn-brain")
+    time.sleep(2)
+    expect(run("systemctl", "is-active", "osborn-brain-console.socket", check=False).stdout.strip() != "active"
+           and run("systemctl", "is-active", "osborn-brain-console.service", check=False).stdout.strip() != "active",
+           "a crashed Brain takes the bridge down with it")
+    expect(bridge() != "200", "with Brain crashed the bridge refuses")
+    run("systemctl", "start", "osborn-brain")
+    expect(wait_healthy() and bridge() == "200", "after a crash, starting Brain restores the bridge in its new namespace")
+
+    step("6. tunnel account: sshd allows only a local forward to the console bridge")
+    verify_tunnel_account()
     print("PASS cloud install verification")
     return 0
 

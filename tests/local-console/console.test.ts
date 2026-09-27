@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { type ConsoleHealth, collectHealth } from "../../src/local-console/health.ts";
 import { renderPage } from "../../src/local-console/page.ts";
 import {
+  CLOUD_CONSOLE_HOSTNAME,
   handleConsoleRequest,
   readConsoleOptions,
   startConsole,
@@ -163,6 +164,23 @@ describe("T01 request handler", () => {
       }
     }
     expect(await readdir(root)).toEqual([]);
+  });
+
+  it("keeps the local and cloud consoles on distinct hostnames so a misrouted request fails closed", async () => {
+    const request = (authority: string) =>
+      new Request(`http://${authority}/api/health`, { headers: { Host: authority } });
+    const cloudHost = `${CLOUD_CONSOLE_HOSTNAME}:${port}`;
+    expect(CLOUD_CONSOLE_HOSTNAME).toBe("brain-cloud.localhost");
+    expect((await handleConsoleRequest(request(cloudHost), port, {})).status).toBe(403);
+    expect((await handleConsoleRequest(request(host), port, {})).status).toBe(200);
+    const cloud = { cloudConsole: true };
+    expect((await handleConsoleRequest(request(cloudHost), port, cloud)).status).toBe(200);
+    expect((await handleConsoleRequest(request(`localhost:${port}`), port, cloud)).status).toBe(
+      403,
+    );
+    expect((await handleConsoleRequest(request(`127.0.0.1:${port}`), port, cloud)).status).toBe(
+      200,
+    );
   });
 
   it("rejects raw malformed Host before reading URL and rejects malformed URLs safely", async () => {
