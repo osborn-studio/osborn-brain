@@ -204,6 +204,8 @@ def unpack(cipher: bytes, meta: dict, key: P, cert: P, work: P) -> P:
 def pull(fetcher, dest: P, key: P, cert: P, keep: int = 30, verify=bun_verify) -> dict:
     if keep < 1:
         fail("invalid_keep")
+    # Brain's verifyBackup/restoreBackup require absolute paths; normalize before any download.
+    dest, key, cert = dest.absolute(), key.absolute(), cert.absolute()
     dest.mkdir(mode=0o700, parents=True, exist_ok=True)
     remote = fetcher.list()
     name = newest_export(remote)
@@ -287,6 +289,7 @@ def table_counts(db_path: P) -> dict[str, int]:
 def drill(export: P, key: P, cert: P, work: P, repo: P = REPO) -> dict:
     """Restore an export into `work` (must not exist) and check it end to end."""
     started = time.monotonic()
+    export, key, cert, work, repo = export.absolute(), key.absolute(), cert.absolute(), work.absolute(), repo.absolute()
     meta = json.loads(export.with_suffix(".json").read_text())
     validate_sidecar(meta)
     cipher = export.read_bytes()

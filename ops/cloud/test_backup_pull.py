@@ -195,6 +195,36 @@ class Retention(unittest.TestCase):
             self.assertFalse(dest.exists())
 
 
+class RelativePaths(unittest.TestCase):
+    def test_a_relative_destination_reaches_brain_as_an_absolute_manifest_path(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            key, cert = keypair(root)
+            remote = root / "remote"
+            remote.mkdir()
+            plaintext = archive_bytes(root)
+            cipher = encrypt_bytes(plaintext, cert, root)
+            name = be.export_name(BID, "2026-09-27T19:30:00.000Z")
+            (remote / name).write_bytes(cipher)
+            (remote / (name[:-4] + ".json")).write_text(json.dumps(be.sidecar_for(BID, "2026-09-27T19:30:00.000Z", plaintext, cipher, "ab" * 32)))
+            seen = []
+
+            def verifier(manifest):
+                seen.append(manifest)
+                return {"backup_id": BID, "completeness": {"complete": True}}
+
+            previous = os.getcwd()
+            os.chdir(root)
+            try:
+                receipt = bp.pull(bp.LocalFetcher(remote), pathlib.Path("relative-dest"), key, cert, keep=30, verify=verifier)
+            finally:
+                os.chdir(previous)
+            self.assertEqual(receipt["status"], "pulled_verified")
+            self.assertTrue(seen[0].is_absolute())
+
+
 class DrillVerdict(unittest.TestCase):
     def test_every_stated_check_decides_the_verdict(self):
         good = {"integrity": "ok", "count_mismatches": [], "store_opens": True, "store_left_db_unchanged": True, "paused": True}

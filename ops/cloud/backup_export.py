@@ -27,6 +27,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -203,6 +204,16 @@ def encrypt_file(source: P, target: P, recipient: P) -> None:
         fail("encrypt_failed")
 
 
+def reclaim_work(out: P) -> list[str]:
+    """Remove temp files a terminated run left behind (called under the export lock)."""
+    removed = []
+    for p in out.iterdir():
+        if p.name.startswith(".work-") and p.is_file() and not p.is_symlink():
+            p.unlink()
+            removed.append(p.name)
+    return removed
+
+
 def prune_internal(keep: int) -> list[str]:
     items = []
     for d in INTERNAL.iterdir():
@@ -238,7 +249,10 @@ def main(argv: list[str]) -> int:
     OUT.mkdir(mode=0o700, parents=True, exist_ok=True)
     if not RECIPIENT.is_file():
         fail("recipient_missing")
+    # systemd stops a timed-out run with SIGTERM; turn it into SystemExit so `finally` removes plaintext.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     with exclusive(LOCK):
+        reclaimed = reclaim_work(OUT)
         console = Console()
         previous = console.get("/api/backup/status")["internal"].get("latest_backup_id")
         console.post("/api/backup/internal/create")
@@ -267,7 +281,7 @@ def main(argv: list[str]) -> int:
             sealed.unlink(missing_ok=True)
         removed_exports = prune_exports(a.keep)
         removed_internal = prune_internal(a.keep_internal)
-    print(json.dumps({"status": "exported", "export": name, **meta,
+    print(json.dumps({"status": "exported", "export": name, **meta, "reclaimed_work": reclaimed,
                       "pruned_exports": removed_exports, "pruned_internal": removed_internal}))
     return 0
 

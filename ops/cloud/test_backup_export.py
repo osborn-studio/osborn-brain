@@ -107,6 +107,24 @@ class Retention(unittest.TestCase):
             be.prune_plan(items, keep=0)
 
 
+class AbandonedWork(unittest.TestCase):
+    def test_leftover_plaintext_and_partial_cipher_are_reclaimed_but_exports_stay(self):
+        with tempfile.TemporaryDirectory() as t:
+            out = pathlib.Path(t)
+            for name in (".work-123.tar.xz", ".work-123.cms", ".work-9.tar.xz", "brain-20260927T193000Z-22222222.cms",
+                         "brain-20260927T193000Z-22222222.json"):
+                (out / name).write_bytes(b"x")
+            self.assertEqual(sorted(be.reclaim_work(out)), [".work-123.cms", ".work-123.tar.xz", ".work-9.tar.xz"])
+            self.assertEqual(sorted(p.name for p in out.iterdir()),
+                             ["brain-20260927T193000Z-22222222.cms", "brain-20260927T193000Z-22222222.json"])
+
+    def test_sigterm_runs_the_cleanup(self):
+        source = (HERE / "backup_export.py").read_text()
+        self.assertIn("signal.signal(signal.SIGTERM", source)
+        start = source.index("def main(")
+        self.assertIn("reclaim_work(OUT)", source[start:])
+
+
 class Sidecar(unittest.TestCase):
     def test_sidecar_records_both_hashes_and_the_recipient(self):
         meta = be.sidecar_for(NEW, "2026-09-27T19:30:00.000Z", b"plain", b"cipher", "ab" * 32)
