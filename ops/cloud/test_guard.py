@@ -59,6 +59,63 @@ class Parse(unittest.TestCase):
         self.assertEqual(guard.parse_sar_cpu("", 3), [])
 
 
+SAR_ISO = """Linux 6.8.0-124-generic (VM-4-7-ubuntu) 	2026-09-27 	_x86_64_	(2 CPU)
+
+11:40:01        CPU     %user     %nice   %system   %iowait    %steal     %idle
+11:50:01        all      0.93      0.24      0.78      0.14      0.00     90.00
+12:00:01        all      0.91      0.23      0.78      0.13      0.00     80.00
+12:10:01        all      0.91      0.23      0.78      0.13      0.00     70.00
+Average:        all      0.96      0.25      0.79      0.15      0.00     80.00
+"""
+
+
+class Freshness(unittest.TestCase):
+    NOW = guard.datetime.datetime(2026, 9, 27, 12, 15)
+
+    def test_samples_carry_the_header_date(self):
+        samples = guard.parse_sar_cpu_samples(SAR_ISO)
+        self.assertEqual(samples[-1], (guard.datetime.datetime(2026, 9, 27, 12, 10, 1), 30.0))
+        self.assertEqual(guard.parse_sar_cpu_samples(SAR_CPU.format(a="90", b="80", c="70"))[0][0].date(), guard.datetime.date(2026, 9, 27))
+
+    def test_current_contiguous_samples_are_used(self):
+        self.assertEqual(guard.recent(guard.parse_sar_cpu_samples(SAR_ISO), self.NOW, 3), [10.0, 20.0, 30.0])
+
+    def test_stale_samples_are_a_gap(self):
+        later = self.NOW + guard.datetime.timedelta(hours=2)
+        self.assertEqual(guard.recent(guard.parse_sar_cpu_samples(SAR_ISO), later, 3), [])
+
+    def test_a_hole_in_the_samples_is_a_gap(self):
+        holed = SAR_ISO.replace("12:00:01        all      0.91      0.23      0.78      0.13      0.00     80.00\n", "")
+        self.assertEqual(guard.recent(guard.parse_sar_cpu_samples(holed), self.NOW, 3), [])
+
+    def test_only_yesterday_is_a_gap(self):
+        yesterday = SAR_ISO.replace("2026-09-27", "2026-09-26")
+        self.assertEqual(guard.recent(guard.parse_sar_cpu_samples(yesterday), self.NOW, 3), [])
+
+    def test_await_uses_the_newest_fresh_sample(self):
+        disk = SAR_DISK.format(w="25.50")
+        samples = guard.parse_sar_await_samples(disk, "vda")
+        self.assertEqual(guard.recent(samples, guard.datetime.datetime(2026, 9, 27, 12, 15), 1), [25.5])
+        self.assertEqual(guard.recent(samples, guard.datetime.datetime(2026, 9, 27, 13, 15), 1), [])
+
+
+class Collection(unittest.TestCase):
+    def test_a_failing_collector_becomes_a_monitoring_gap_breach(self):
+        def boom():
+            raise OSError("docker: timeout")
+
+        collectors = dict(guard.HOST_COLLECTORS, containers=boom, keycloak_health=lambda: "healthy",
+                          mem_available_bytes=lambda: 5 * GIB, cpu_used_percent=lambda: [1.0, 1.0, 1.0],
+                          root=lambda: (34 * 10**9, 0.1), brain_volume_use=lambda: 0.1, io_await_ms=lambda: 0.1)
+        sample = guard.host_sample(collectors)
+        self.assertIsNone(sample["containers"])
+        self.assertEqual(guard.evaluate_host(CONTAINERS, sample), ["monitoring_gap:containers"])
+
+    def test_every_missing_measurement_is_named(self):
+        self.assertEqual(guard.evaluate_host({}, {"cpu_used_percent": [1.0, 1.0, 1.0], "io_await_ms": 0.1, "keycloak_health": "healthy", "containers": {}}),
+                         ["monitoring_gap:memory", "monitoring_gap:root", "monitoring_gap:brain_volume"])
+
+
 class Host(unittest.TestCase):
     def test_healthy_sample_passes(self):
         self.assertEqual(guard.evaluate_host(CONTAINERS, sample()), [])

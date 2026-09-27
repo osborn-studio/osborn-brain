@@ -21,10 +21,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import io
+import contextlib
 import json
 import os
 import pathlib
 import pwd
+import shutil
 import signal
 import sqlite3
 import stat
@@ -415,6 +417,18 @@ def stage_release(data: bytes, members: list[tarfile.TarInfo], target: P, uid: i
         raise
 
 
+@contextlib.contextmanager
+def scratch(base: P, uid: int, gid: int):
+    """A private working directory for checks; always removed (deployment backups live elsewhere)."""
+    work = base / f"install-{uuid.uuid4().hex}"
+    work.mkdir(mode=0o700)
+    try:
+        os.chown(work, uid, gid)
+        yield work
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def verify_release(release: P, release_id: str, scratch: P) -> None:
     code = (
         f'import {{validateRelease}} from "{release}/ops/local-console/release.ts";'
@@ -516,9 +530,11 @@ def main(argv: list[str]) -> int:
     reused = reusable_release(release, uid)
     if not reused:
         stage_release(data, members, release, uid, gid)
-    work = DATA / f"install-{uuid.uuid4().hex}"
-    work.mkdir(mode=0o700)
-    os.chown(work, uid, gid)
+    with scratch(DATA, uid, gid) as work:
+        return verify_and_switch(a, release, rendered, live, cloud, current_release, reused, work, uid, gid)
+
+
+def verify_and_switch(a, release, rendered, live, cloud, current_release, reused, work, uid, gid) -> int:
     verify_release(release, a.release_id, work)
     old_bytes = CONFIG.read_bytes()
     config = plan_config(json.loads(old_bytes), str(release))

@@ -219,6 +219,7 @@ def main(argv: list[str]) -> int:
     expect(code == 2 and out["errors"] == ["release_already_current"], "re-installing the current release is refused")
     with sqlite3.connect(f"file:{STATE / 'brain.sqlite'}?mode=ro", uri=True) as db:
         expect(db.execute("pragma integrity_check").fetchone()[0] == "ok", "database integrity after all steps")
+    expect(not list(DATA.glob("install-*")), "no installer scratch data left on the Brain volume")
     print("PASS cloud install verification")
     return 0
 

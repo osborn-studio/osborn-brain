@@ -248,6 +248,25 @@ class Reuse(unittest.TestCase):
             target.chmod(0o700)
 
 
+class Scratch(unittest.TestCase):
+    def test_scratch_is_removed_on_success_and_failure(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as d:
+            base = pathlib.Path(d)
+            with ir.scratch(base, os.getuid(), os.getgid()) as work:
+                (work / "brain.sqlite").write_bytes(b"x" * 1024)
+                kept = work
+            self.assertFalse(kept.exists())
+            with self.assertRaises(RuntimeError), ir.scratch(base, os.getuid(), os.getgid()) as work:
+                (work / "nested").mkdir()
+                (work / "nested" / "copy.sqlite").write_bytes(b"x")
+                failed = work
+                raise RuntimeError("boom")
+            self.assertFalse(failed.exists())
+            self.assertEqual(list(base.iterdir()), [])
+
+
 class Identifiers(unittest.TestCase):
     def test_label_and_release_id(self):
         ir.check_label("m2-2026-09")

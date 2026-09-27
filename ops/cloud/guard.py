@@ -41,57 +41,111 @@ BRAIN_DATA = "/var/lib/osborn-brain"
 # ---------------------------------------------------------------- pure functions
 
 
-def _sample_rows(text: str):
-    for line in text.splitlines():
-        parts = line.split()
-        if len(parts) < 3 or ":" not in parts[0] or not parts[0][0].isdigit():
-            continue
-        if parts[1] in ("AM", "PM"):
-            parts = [parts[0], *parts[2:]]
-        yield parts
+SAMPLE_MAX_AGE = datetime.timedelta(minutes=15)  # sysstat collects every 10 minutes
+SAMPLE_MAX_GAP = datetime.timedelta(minutes=11)
 
 
-def parse_sar_cpu(text: str, count: int) -> list[float]:
-    """Used CPU percent (100 - %idle) of the newest `count` `sar -u` samples, oldest first."""
-    used = []
-    for parts in _sample_rows(text):
-        if parts[1] == "all":
+def _header_date(parts: list[str]) -> datetime.date | None:
+    for token in parts:
+        for fmt in ("%Y-%m-%d", "%m/%d/%y", "%m/%d/%Y"):
             try:
-                used.append(round(100.0 - float(parts[-1]), 2))
+                return datetime.datetime.strptime(token, fmt).date()
             except ValueError:
                 continue
-    return used[-count:]
+    return None
 
 
-def parse_sar_await(text: str, device: str) -> float | None:
-    """Newest `await` (ms) for `device` in `sar -d -p` output."""
+def _sample_rows(text: str):
+    """(timestamp, fields) for each sample row; the date comes from the preceding sar header."""
+    day = None
+    for line in text.splitlines():
+        parts = line.split()
+        if parts and parts[0] == "Linux":
+            day = _header_date(parts)
+            continue
+        if day is None or len(parts) < 3 or ":" not in parts[0] or not parts[0][0].isdigit():
+            continue
+        clock = parts[0]
+        if parts[1] in ("AM", "PM"):
+            clock = f"{clock} {parts[1]}"
+            parts = [parts[0], *parts[2:]]
+        try:
+            moment = datetime.datetime.strptime(clock, "%I:%M:%S %p" if clock.endswith("M") else "%H:%M:%S").time()
+        except ValueError:
+            continue
+        yield datetime.datetime.combine(day, moment), parts
+
+
+def parse_sar_cpu_samples(text: str) -> list[tuple[datetime.datetime, float]]:
+    """(timestamp, used CPU percent = 100 - %idle) for every `sar -u` sample."""
+    samples = []
+    for moment, parts in _sample_rows(text):
+        if parts[1] == "all":
+            try:
+                samples.append((moment, round(100.0 - float(parts[-1]), 2)))
+            except ValueError:
+                continue
+    return samples
+
+
+def parse_sar_await_samples(text: str, device: str) -> list[tuple[datetime.datetime, float]]:
+    """(timestamp, await ms) for `device` in `sar -d -p` output."""
     column = None
-    value = None
-    for parts in _sample_rows(text):
+    samples = []
+    for moment, parts in _sample_rows(text):
         if parts[1] == "DEV" and "await" in parts:
             column = parts.index("await")
         elif column is not None and parts[1] == device and len(parts) > column:
             try:
-                value = float(parts[column])
+                samples.append((moment, float(parts[column])))
             except ValueError:
                 continue
-    return value
+    return samples
+
+
+def parse_sar_cpu(text: str, count: int) -> list[float]:
+    return [value for _, value in parse_sar_cpu_samples(text)][-count:]
+
+
+def parse_sar_await(text: str, device: str) -> float | None:
+    samples = parse_sar_await_samples(text, device)
+    return samples[-1][1] if samples else None
+
+
+def recent(samples: list[tuple[datetime.datetime, float]], now: datetime.datetime, count: int) -> list[float]:
+    """The newest `count` values if they are current and contiguous; otherwise [] (a monitoring gap)."""
+    window = sorted(samples)[-count:]
+    if len(window) < count or now - window[-1][0] > SAMPLE_MAX_AGE or window[-1][0] > now + SAMPLE_MAX_GAP:
+        return []
+    if any(later[0] - earlier[0] > SAMPLE_MAX_GAP for earlier, later in zip(window, window[1:])):
+        return []
+    return [value for _, value in window]
 
 
 def evaluate_host(baseline: dict[str, str], sample: dict) -> list[str]:
     breaches = []
-    if sample.get("mem_available_bytes", 0) < MIN_MEM_AVAILABLE_BYTES:
+    memory = sample.get("mem_available_bytes")
+    if memory is None:
+        breaches.append("monitoring_gap:memory")
+    elif memory < MIN_MEM_AVAILABLE_BYTES:
         breaches.append("memory_below_3gib")
     cpu = sample.get("cpu_used_percent") or []
     if len(cpu) < CPU_SAMPLES:
         breaches.append("monitoring_gap:cpu")
     elif all(value > CPU_LIMIT_PERCENT for value in cpu[-CPU_SAMPLES:]):
         breaches.append("cpu_over_60_for_30_minutes")
-    if sample.get("root_free_bytes", 0) < MIN_ROOT_FREE_BYTES:
-        breaches.append("root_free_below_20gb")
-    if sample.get("root_inode_use", 1.0) > MAX_INODE_USE:
-        breaches.append("root_inodes_over_50")
-    if sample.get("brain_volume_use", 1.0) > MAX_BRAIN_VOLUME_USE:
+    free, inodes = sample.get("root_free_bytes"), sample.get("root_inode_use")
+    if free is None or inodes is None:
+        breaches.append("monitoring_gap:root")
+    else:
+        if free < MIN_ROOT_FREE_BYTES:
+            breaches.append("root_free_below_20gb")
+        if inodes > MAX_INODE_USE:
+            breaches.append("root_inodes_over_50")
+    volume = sample.get("brain_volume_use")
+    if volume is None:
+        breaches.append("monitoring_gap:brain_volume")
+    elif volume > MAX_BRAIN_VOLUME_USE:
         breaches.append("brain_volume_over_80")
     io = sample.get("io_await_ms")
     if io is None:
@@ -100,7 +154,10 @@ def evaluate_host(baseline: dict[str, str], sample: dict) -> list[str]:
         breaches.append("io_await_over_20ms")
     if sample.get("keycloak_health") != "healthy":
         breaches.append("keycloak_not_healthy")
-    containers = sample.get("containers") or {}
+    containers = sample.get("containers")
+    if containers is None:
+        breaches.append("monitoring_gap:containers")
+        return breaches
     for name, identity in sorted(baseline.items()):
         if containers.get(name) != identity:
             breaches.append(f"container_changed:{name}")
@@ -129,20 +186,20 @@ def evaluate_portal(history: list[dict]) -> list[str]:
 
 def _run(*args: str) -> str:
     env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
-    return subprocess.run(args, check=True, text=True, capture_output=True, timeout=60, env=env).stdout
+    return subprocess.run(args, check=True, text=True, capture_output=True, timeout=60, env={**env, "S_TIME_FORMAT": "ISO"}).stdout
 
 
 def _sar(*flags: str) -> str:
-    """Yesterday's then today's samples, so a window crossing midnight is complete."""
+    """Yesterday's and today's files, each with its own dated header; freshness is checked later."""
     text = ""
-    yesterday = datetime.date.today() - datetime.timedelta(days=1)
-    old = pathlib.Path(f"/var/log/sysstat/sa{yesterday:%d}")
-    try:
-        if old.is_file():
-            text += _run("sar", *flags, "-f", str(old))
-        text += _run("sar", *flags)
-    except (OSError, subprocess.SubprocessError):
-        pass
+    today = datetime.date.today()
+    for day in (today - datetime.timedelta(days=1), today):
+        path = pathlib.Path(f"/var/log/sysstat/sa{day:%d}")
+        if path.is_file():
+            try:
+                text += _run("sar", *flags, "-f", str(path))
+            except (OSError, subprocess.SubprocessError):
+                continue
     return text
 
 
@@ -165,20 +222,54 @@ def keycloak_health() -> str | None:
         return None
 
 
-def host_sample() -> dict:
+def _memory() -> int:
     meminfo = dict(line.split(":", 1) for line in pathlib.Path("/proc/meminfo").read_text().splitlines() if ":" in line)
+    return int(meminfo["MemAvailable"].split()[0]) * 1024
+
+
+def _root() -> tuple[int, float]:
     root = os.statvfs("/")
+    return root.f_bavail * root.f_frsize, round(1 - root.f_favail / root.f_files, 4) if root.f_files else 1.0
+
+
+def _brain_volume() -> float:
     brain = os.statvfs(BRAIN_DATA)
-    return {
-        "mem_available_bytes": int(meminfo["MemAvailable"].split()[0]) * 1024,
-        "cpu_used_percent": parse_sar_cpu(_sar("-u"), CPU_SAMPLES),
-        "root_free_bytes": root.f_bavail * root.f_frsize,
-        "root_inode_use": round(1 - root.f_favail / root.f_files, 4) if root.f_files else 1.0,
-        "brain_volume_use": round(1 - brain.f_bavail / brain.f_blocks, 4) if brain.f_blocks else 1.0,
-        "io_await_ms": parse_sar_await(_sar("-d", "-p"), "vda"),
-        "containers": container_identities(),
-        "keycloak_health": keycloak_health(),
-    }
+    return round(1 - brain.f_bavail / brain.f_blocks, 4) if brain.f_blocks else 1.0
+
+
+def _cpu() -> list[float]:
+    return recent(parse_sar_cpu_samples(_sar("-u")), datetime.datetime.now(), CPU_SAMPLES)
+
+
+def _io() -> float | None:
+    values = recent(parse_sar_await_samples(_sar("-d", "-p"), "vda"), datetime.datetime.now(), 1)
+    return values[0] if values else None
+
+
+HOST_COLLECTORS = {
+    "mem_available_bytes": _memory,
+    "cpu_used_percent": _cpu,
+    "root": _root,
+    "brain_volume_use": _brain_volume,
+    "io_await_ms": _io,
+    "containers": container_identities,
+    "keycloak_health": keycloak_health,
+}
+
+
+def host_sample(collectors: dict = HOST_COLLECTORS) -> dict:
+    """Every collector runs independently; a failure becomes None, which evaluates as a monitoring gap."""
+    sample: dict = {}
+    for key, collect in collectors.items():
+        try:
+            value = collect()
+        except Exception:
+            value = None
+        if key == "root":
+            sample["root_free_bytes"], sample["root_inode_use"] = value if value else (None, None)
+        else:
+            sample[key] = value
+    return sample
 
 
 def portal_probe(url: str) -> dict:
@@ -219,8 +310,11 @@ def main(argv: list[str]) -> int:
         breaches = evaluate_host(baseline, sample)
         result = {"status": "breach" if breaches else "ok", "breaches": breaches, "sample": {k: v for k, v in sample.items() if k != "containers"}}
         if breaches and a.stop_on_breach:
-            subprocess.run(["systemctl", "stop", "osborn-brain"], check=False, timeout=320)
-            result["brain_stopped"] = _run("systemctl", "show", "osborn-brain", "--value", "-p", "MainPID").strip() == "0"
+            try:
+                subprocess.run(["systemctl", "stop", "osborn-brain"], check=False, timeout=320)
+                result["brain_stopped"] = _run("systemctl", "show", "osborn-brain", "--value", "-p", "MainPID").strip() == "0"
+            except (OSError, subprocess.SubprocessError):
+                result["brain_stopped"] = False
         print(json.dumps(result))
         return 3 if breaches else 0
 
