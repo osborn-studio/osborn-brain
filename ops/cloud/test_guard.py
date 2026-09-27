@@ -248,5 +248,35 @@ class Portal(unittest.TestCase):
         self.assertIsInstance(entry["at"], float)
 
 
+class PortalState(unittest.TestCase):
+    def probe(self):
+        return lambda url: {"status": 200, "seconds": 1.1, "at": 2_000_000.0}
+
+    def test_unreadable_history_is_a_gap_and_is_replaced(self):
+        import tempfile
+
+        for broken in ("{truncated", json.dumps({"not": "a list"}), json.dumps([1, 2])):
+            with tempfile.TemporaryDirectory() as d, self.subTest(broken=broken):
+                state = pathlib.Path(d) / "portal.json"
+                state.write_text(broken)
+                code, result = guard.run_portal("https://x/", state, probe=self.probe())
+                self.assertEqual((code, result["breaches"]), (3, ["monitoring_gap:portal"]))
+                self.assertEqual(json.loads(state.read_text()), [{"status": 200, "seconds": 1.1, "at": 2_000_000.0}])
+
+    def test_history_is_written_atomically(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            state = pathlib.Path(d) / "portal.json"
+            code, _ = guard.run_portal("https://x/", state, probe=self.probe())
+            self.assertEqual(code, 0)
+            self.assertEqual(sorted(p.name for p in pathlib.Path(d).iterdir()), ["portal.json"])
+            source = (HERE / "guard.py").read_text()
+            start = source.index("def run_portal(")
+            body = source[start:source.index("\ndef ", start + 1)]
+            self.assertIn("os.replace", body)
+            self.assertNotIn("write_text", body)
+
+
 if __name__ == "__main__":
     unittest.main()

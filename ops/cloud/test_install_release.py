@@ -345,6 +345,27 @@ class Ancestors(unittest.TestCase):
         self.assertIn("preflight_release_parent_safe", ir.preflight_errors({**good, "release_parent_safe": False}))
 
 
+class Sidecars(unittest.TestCase):
+    def test_sidecars_are_returned_to_the_brain_user_before_any_restart(self):
+        import os
+
+        with tempfile.TemporaryDirectory() as d:
+            state = pathlib.Path(d)
+            (state / "brain.sqlite-wal").write_bytes(b"")
+            (state / "brain.sqlite-wal").chmod(0o644)
+            ir.normalize_sidecars(state, os.getuid(), os.getgid())
+            self.assertEqual((state / "brain.sqlite-wal").stat().st_mode & 0o777, 0o600)
+            self.assertFalse((state / "brain.sqlite-shm").exists())
+        source = (HERE / "install_release.py").read_text()
+        for function in ("def switch(", "def rollback("):
+            start = source.index(function)
+            ends = [i for i in (source.find("\ndef ", start + 1), source.find("\nif __name__", start + 1)) if i != -1]
+            body = source[start:min(ends)]
+            with self.subTest(function=function):
+                self.assertIn("normalize_sidecars(", body)
+                self.assertLess(body.index("normalize_sidecars("), body.index('"systemctl", "start"'))
+
+
 class Identifiers(unittest.TestCase):
     def test_label_and_release_id(self):
         ir.check_label("m2-2026-09")
