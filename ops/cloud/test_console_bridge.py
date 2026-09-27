@@ -17,6 +17,15 @@ class ConsoleBridge(unittest.TestCase):
         self.assertEqual(listens, ["ListenStream=127.0.0.1:43127"])
         self.assertIn("FreeBind=no", lines)
 
+    def test_socket_lives_and_dies_with_brain(self):
+        # A connection while Brain is down would fail the Requisite proxy and leave an Accept=no socket
+        # failed for good; instead the listener only exists while Brain runs.
+        lines = directives("osborn-brain-console.socket")
+        self.assertIn("PartOf=osborn-brain.service", lines)
+        self.assertIn("After=osborn-brain.service", lines)
+        self.assertIn("WantedBy=osborn-brain.service", lines)
+        self.assertNotIn("WantedBy=sockets.target", lines)
+
     def test_proxy_joins_brains_private_network_and_is_confined(self):
         lines = directives("osborn-brain-console.service")
         for line in (

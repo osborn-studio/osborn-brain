@@ -14,8 +14,10 @@ Mac 浏览器 http://brain-cloud.localhost:43127
 ## 为什么这样设计
 
 - **不开公网端口。** 桥只监听主机回环，SSH 用的是本来就开放的 22 端口（只接受公钥登录）。
-- **连接不会拉起 Brain。** 代理用 `Requisite=` 而不是 `Requires=`：Brain 停着的时候（包括被阈值检查停掉），
-  连接直接失败；`PartOf=` 让 Brain 停止或重启时代理也跟着停。
+- **连接不会拉起 Brain。** 代理用 `Requisite=` 而不是 `Requires=`；socket 自身 `PartOf=` 并被
+  `WantedBy=osborn-brain.service`：只有 Brain 运行时主机回环上才有监听，Brain 停止（包括被阈值检查停掉）
+  时连接被直接拒绝，Brain 启动或重启时桥随之恢复。若让 socket 常驻，Brain 停着时的一次连接会使代理
+  启动失败，进而把 `Accept=no` 的 socket 置为 failed，Brain 恢复后桥也不再可用（CI 已复现）。
 - **钥匙只能做一件事，由服务端强制。** 专用系统账号 `brain-console`（shell 为 nologin、无密码），
   sshd 片段 `ops/cloud/sshd-osborn-brain-console.conf` 对它 `Match User`：只允许本地转发
   （`AllowTcpForwarding local`、`PermitOpen 127.0.0.1:43127`），`PermitListen none` 禁止远程转发，
@@ -45,7 +47,7 @@ open http://brain-cloud.localhost:43127/
 2. `/etc/ssh/osborn-brain-console/authorized_keys`（root，0644）写入渲染后的授权行。
 3. 把 sshd 片段放到 `/etc/ssh/sshd_config.d/60-osborn-brain-console.conf`；`sshd -t` 通过、
    `sshd -T -C user=brain-console,...` 核对生效策略后再 `systemctl reload ssh`（已有会话不受影响）。
-4. 安装两个桥单元，`systemctl enable --now osborn-brain-console.socket`。
+4. 安装两个桥单元，`systemctl enable --now osborn-brain-console.socket`（enable 挂在 `osborn-brain.service` 上）。
 
 ## 本机私有配置（不入库）
 

@@ -53,8 +53,9 @@ def step(message: str) -> None:
 
 def diagnostics() -> None:
     """Service state and Brain's own stderr, printed only when a check fails."""
-    for command in (("systemctl", "status", "--no-pager", "osborn-brain"),
-                    ("journalctl", "--no-pager", "-n", "40", "-u", "osborn-brain", "-u", "osborn-brain-check-*")):
+    for command in (("systemctl", "status", "--no-pager", "osborn-brain", "osborn-brain-console.socket", "osborn-brain-console.service"),
+                    ("journalctl", "--no-pager", "-n", "60", "-u", "osborn-brain", "-u", "osborn-brain-check-*",
+                     "-u", "osborn-brain-console.socket", "-u", "osborn-brain-console.service")):
         print(run(*command, check=False).stdout[-4000:], flush=True)
     for name in ("service.stderr.log", "service.stdout.log"):
         log = STATE / "logs" / name
@@ -324,7 +325,7 @@ def main(argv: list[str]) -> int:
     analyze = run("systemd-analyze", "verify", str(UNITS / "osborn-brain-console.socket"), str(UNITS / "osborn-brain-console.service"), check=False)
     expect(analyze.returncode == 0, f"systemd-analyze accepts the bridge units ({analyze.stderr.strip()[:300]})")
     run("systemctl", "daemon-reload")
-    run("systemctl", "start", "osborn-brain-console.socket")
+    run("systemctl", "enable", "--now", "osborn-brain-console.socket")
 
     def bridge() -> str:
         return run("curl", "-sS", "--max-time", "5", "-o", "/dev/null", "-w", "%{http_code}", "-H", "Host: brain-cloud.localhost:43127",
@@ -337,11 +338,15 @@ def main(argv: list[str]) -> int:
     listeners = run("ss", "-ltnH").stdout.split("\n")
     expect(not [l for l in listeners if ":43127" in l and "127.0.0.1:43127" not in l], "the bridge listens on host loopback only")
     run("systemctl", "stop", "osborn-brain")
+    expect(run("systemctl", "is-active", "osborn-brain-console.socket", check=False).stdout.strip() != "active",
+           "the bridge listener goes away with Brain")
     expect(bridge() != "200", "with Brain stopped the bridge refuses")
     time.sleep(2)
     expect(run("systemctl", "is-active", "osborn-brain", check=False).stdout.strip() != "active", "a console connection did not start Brain")
     run("systemctl", "start", "osborn-brain")
-    expect(wait_healthy() and bridge() == "200", "after Brain restarts the bridge works again")
+    expect(wait_healthy() and bridge() == "200", "starting Brain brings the bridge back")
+    run("systemctl", "restart", "osborn-brain")
+    expect(wait_healthy() and bridge() == "200", "the bridge survives a Brain restart")
 
     step("6. tunnel account: sshd allows only a local forward to the console bridge")
     verify_tunnel_account()
