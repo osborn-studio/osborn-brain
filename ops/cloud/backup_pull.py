@@ -125,13 +125,20 @@ class LocalFetcher:
             return f.read(length)
 
 
+# TAT task states that are not final yet (DELIVER_DELAYED is a documented, recoverable delivery delay).
+TAT_PENDING = frozenset({"PENDING", "DELIVERING", "DELIVER_DELAYED", "RUNNING", "START_FAILED_RETRY"})
+
+
 class TatFetcher:
     """Reads exports from the Daoplatform host through Tencent TAT (read-only commands)."""
 
-    def __init__(self, instance: str = "lhins-cafjip8t", region: str = "ap-singapore") -> None:
+    def __init__(self, instance: str = "lhins-cafjip8t", region: str = "ap-singapore", tccli=None, sleep=time.sleep) -> None:
         self.instance, self.region = instance, region
+        self._call, self._sleep = tccli, sleep
 
     def _tccli(self, *args: str) -> dict:
+        if self._call is not None:
+            return self._call(*args)
         out = subprocess.run(["tccli", *args, "--region", self.region], check=True, capture_output=True, text=True, timeout=120)
         return json.loads(out.stdout)
 
@@ -140,10 +147,10 @@ class TatFetcher:
         invocation = self._tccli("tat", "RunCommand", "--InstanceIds", json.dumps([self.instance]), "--Content", content,
                                  "--CommandType", "SHELL", "--Timeout", "120", "--SaveCommand", "false")["InvocationId"]
         for _ in range(120):
-            time.sleep(2)
+            self._sleep(2)
             tasks = self._tccli("tat", "DescribeInvocationTasks", "--Filters",
                                 json.dumps([{"Name": "invocation-id", "Values": [invocation]}]), "--HideOutput", "false")["InvocationTaskSet"]
-            if tasks and tasks[0]["TaskStatus"] not in ("PENDING", "DELIVERING", "RUNNING", "START_FAILED_RETRY"):
+            if tasks and tasks[0]["TaskStatus"] not in TAT_PENDING:
                 result = tasks[0].get("TaskResult", {})
                 if tasks[0]["TaskStatus"] != "SUCCESS" or result.get("ExitCode") != 0:
                     fail("tat_command_failed")

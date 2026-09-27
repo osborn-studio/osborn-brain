@@ -247,6 +247,34 @@ class AbandonedPullWork(unittest.TestCase):
         self.assertIn("reclaim_pull_work(dest)", body)
 
 
+class TatPolling(unittest.TestCase):
+    def fake(self, states, output=b"hello"):
+        import base64
+
+        calls = {"describe": 0}
+
+        def tccli(*args):
+            if args[1] == "RunCommand":
+                return {"InvocationId": "inv-1"}
+            state = states[min(calls["describe"], len(states) - 1)]
+            calls["describe"] += 1
+            result = {"ExitCode": 0, "Output": base64.b64encode(output).decode()} if state == "SUCCESS" else {}
+            return {"InvocationTaskSet": [{"TaskStatus": state, "TaskResult": result}]}
+
+        return bp.TatFetcher(tccli=tccli, sleep=lambda _: None), calls
+
+    def test_delayed_delivery_keeps_polling_until_success(self):
+        fetcher, calls = self.fake(["DELIVER_DELAYED", "DELIVERING", "RUNNING", "SUCCESS"])
+        self.assertEqual(fetcher._run("echo hello"), "hello")
+        self.assertEqual(calls["describe"], 4)
+
+    def test_terminal_failures_stop(self):
+        for state in ("FAILED", "TIMEOUT", "CANCELLED"):
+            fetcher, _ = self.fake([state])
+            with self.subTest(state=state), self.assertRaisesRegex(bp.PullError, "tat_command_failed"):
+                fetcher._run("echo")
+
+
 class DrillVerdict(unittest.TestCase):
     def test_every_stated_check_decides_the_verdict(self):
         good = {"integrity": "ok", "count_mismatches": [], "store_opens": True, "store_left_db_unchanged": True, "paused": True}
