@@ -168,6 +168,20 @@ class Portal(unittest.TestCase):
         self.assertEqual(guard.evaluate_portal([self.ok()] * 9 + [self.ok(9.0)]), ["portal_latency"])
         self.assertEqual(guard.evaluate_portal([self.ok()] * 5 + [self.ok(9.0)] + [self.ok()] * 10), [])
 
+    def test_a_timeout_counts_toward_latency(self):
+        timeout = {"status": None, "seconds": 15.0}
+        self.assertEqual(guard.evaluate_portal([self.ok()] * 9 + [timeout]), ["portal_latency"])
+
+    def test_probe_keeps_elapsed_time_when_the_request_fails(self):
+        import socket
+
+        def timing_out(request, timeout):
+            raise socket.timeout("timed out")
+
+        entry = guard.portal_probe("https://daoplatform.ai/", opener=timing_out)
+        self.assertIsNone(entry["status"])
+        self.assertIsInstance(entry["seconds"], float)
+
     def test_redirects_count_as_available(self):
         self.assertEqual(guard.evaluate_portal([{"status": 308, "seconds": 0.3}] * 10), [])
 

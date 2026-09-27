@@ -272,16 +272,18 @@ def host_sample(collectors: dict = HOST_COLLECTORS) -> dict:
     return sample
 
 
-def portal_probe(url: str) -> dict:
+def portal_probe(url: str, opener=urllib.request.urlopen) -> dict:
+    """One GET. A failed or timed-out request keeps its elapsed time so it counts toward latency."""
     started = time.monotonic()
+    elapsed = lambda: round(time.monotonic() - started, 3)  # noqa: E731
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, method="GET"), timeout=15) as response:
+        with opener(urllib.request.Request(url, method="GET"), timeout=15) as response:
             response.read(1)
-            return {"status": response.status, "seconds": round(time.monotonic() - started, 3)}
+            return {"status": response.status, "seconds": elapsed()}
     except urllib.error.HTTPError as error:
-        return {"status": error.code, "seconds": round(time.monotonic() - started, 3)}
+        return {"status": error.code, "seconds": elapsed()}
     except (OSError, ValueError):
-        return {"status": None, "seconds": None}
+        return {"status": None, "seconds": elapsed()}
 
 
 def main(argv: list[str]) -> int:
