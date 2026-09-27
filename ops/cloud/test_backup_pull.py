@@ -225,6 +225,28 @@ class RelativePaths(unittest.TestCase):
             self.assertTrue(seen[0].is_absolute())
 
 
+class AbandonedPullWork(unittest.TestCase):
+    def test_leftover_decrypted_work_is_reclaimed_under_the_pull_lock(self):
+        with tempfile.TemporaryDirectory() as t:
+            dest = pathlib.Path(t)
+            (dest / "work-123" / BID).mkdir(parents=True)
+            (dest / "work-123" / BID / "brain.sqlite").write_bytes(b"plaintext")
+            (dest / "brain-20260927T193000Z-22222222.cms").write_bytes(b"c")
+            with bp.pull_lock(dest):
+                self.assertEqual(bp.reclaim_pull_work(dest), ["work-123"])
+                with self.assertRaisesRegex(bp.PullError, "pull_already_running"), bp.pull_lock(dest):
+                    pass
+            self.assertEqual(sorted(p.name for p in dest.iterdir()), [".pull.lock", "brain-20260927T193000Z-22222222.cms"])
+
+    def test_sigterm_runs_the_cleanup(self):
+        source = (HERE / "backup_pull.py").read_text()
+        self.assertIn("signal.signal(signal.SIGTERM", source)
+        start = source.index("def pull(")
+        body = source[start:source.index("\ndef ", start + 1)]
+        self.assertIn("pull_lock(dest)", body)
+        self.assertIn("reclaim_pull_work(dest)", body)
+
+
 class DrillVerdict(unittest.TestCase):
     def test_every_stated_check_decides_the_verdict(self):
         good = {"integrity": "ok", "count_mismatches": [], "store_opens": True, "store_left_db_unchanged": True, "paused": True}

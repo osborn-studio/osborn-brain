@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
+import fcntl
 import hashlib
 import io
 import json
@@ -25,6 +27,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -191,6 +194,29 @@ def write_private(path: P, body: bytes) -> None:
     os.replace(temp, path)
 
 
+@contextlib.contextmanager
+def pull_lock(dest: P):
+    fd = os.open(dest / ".pull.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            fail("pull_already_running")
+        yield
+    finally:
+        os.close(fd)
+
+
+def reclaim_pull_work(dest: P) -> list[str]:
+    """Remove decrypted work a terminated pull left behind (called under the pull lock)."""
+    removed = []
+    for p in dest.iterdir():
+        if re.match(r"^work-\d+$", p.name) and p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p)
+            removed.append(p.name)
+    return removed
+
+
 def unpack(cipher: bytes, meta: dict, key: P, cert: P, work: P) -> P:
     plaintext = decrypt(cipher, key, cert)
     if hashlib.sha256(plaintext).hexdigest() != meta["plaintext_sha256"]:
@@ -207,6 +233,12 @@ def pull(fetcher, dest: P, key: P, cert: P, keep: int = 30, verify=bun_verify) -
     # Brain's verifyBackup/restoreBackup require absolute paths; normalize before any download.
     dest, key, cert = dest.absolute(), key.absolute(), cert.absolute()
     dest.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with pull_lock(dest):
+        reclaim_pull_work(dest)
+        return _pull_locked(fetcher, dest, key, cert, keep, verify)
+
+
+def _pull_locked(fetcher, dest: P, key: P, cert: P, keep: int, verify) -> dict:
     remote = fetcher.list()
     name = newest_export(remote)
     if name is None:
@@ -342,6 +374,8 @@ def main(argv: list[str]) -> int:
     sub.choices["drill"].add_argument("--export", required=True)
     sub.choices["drill"].add_argument("--work", required=True)
     a = parser.parse_args(argv)
+    # launchd stops jobs with SIGTERM (logout, shutdown); turn it into SystemExit so decrypted work is removed.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         if a.mode == "pull":
             result = pull(TatFetcher(), P(a.dest), P(a.key), P(a.cert), a.keep, verify=lambda m: bun_verify(m, P(a.repo)))
