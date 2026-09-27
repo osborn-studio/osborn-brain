@@ -1,0 +1,53 @@
+[Unit]
+Description=Brain fixed PA machine transport egress (one bounded request)
+Requires=osborn-brain-pa-egress.socket
+After=osborn-brain-pa-egress.socket
+StartLimitIntervalSec=0
+[Service]
+Slice=osbornbrain.slice
+Type=exec
+User=osborn-brain-pa-egress
+Group=osborn-brain-pa-egress
+LoadCredential=pa-machine.json:/etc/osborn-brain/pa-machine.json
+# Provisioning substitutes the actual existing Brain UID for 996.
+ExecStart=/usr/bin/python3 -I /opt/osborn-brain/egress/deepseek-egress.py --credential %d/pa-machine.json --worker-uid 996 --purpose pa-machine
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0077
+Restart=no
+RuntimeMaxSec=45
+TimeoutStopSec=5
+KillMode=control-group
+CPUQuota=5%
+MemoryMax=96M
+MemorySwapMax=0
+TasksMax=16
+LimitNOFILE=64
+LimitFSIZE=1M
+Nice=10
+IOWeight=10
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+RestrictRealtime=yes
+ProtectClock=yes
+ProtectHostname=yes
+PrivateIPC=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SocketBindDeny=any
+InaccessiblePaths=-/var/lib/docker -/run/docker.sock -/var/lib/osborn-brain
+StandardOutput=null
+StandardError=journal

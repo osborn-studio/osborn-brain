@@ -1,0 +1,10 @@
+# Installed as /etc/logrotate.d/osborn-brain. Brain-owned logs only; no shared configuration.
+/var/lib/osborn-brain/state/logs/service.stdout.log /var/lib/osborn-brain/state/logs/service.stderr.log {
+	su osborn-brain osborn-brain
+	size 8M
+	rotate 5
+	compress
+	missingok
+	notifempty
+	copytruncate
+}

@@ -1,0 +1,263 @@
+"""Unit tests for the pure parts of install_release.py (no host access)."""
+
+import importlib.util
+import io
+import json
+import pathlib
+import sqlite3
+import tarfile
+import tempfile
+import unittest
+
+HERE = pathlib.Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("install_release", HERE / "install_release.py")
+ir = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ir)
+
+RELEASE = "/opt/osborn-brain/release-scale-1b137206e7fa"
+
+
+def cloud_files() -> dict:
+    return {name: (HERE / name).read_text() for name in ir.CLOUD_FILES}
+
+
+LIVE = HERE / "fixtures/live-2026-09-27"
+
+
+def member(name: str, kind=tarfile.REGTYPE, size=1, mode=0o400) -> tarfile.TarInfo:
+    info = tarfile.TarInfo(name)
+    info.type = kind
+    info.size = size if kind == tarfile.REGTYPE else 0
+    info.mode = mode if kind == tarfile.REGTYPE else 0o500
+    return info
+
+
+def valid_members() -> list:
+    members = [member("release", tarfile.DIRTYPE), member("release/release-manifest.json"), member("cloud", tarfile.DIRTYPE),
+               member("cloud/osborn-brain.service.d", tarfile.DIRTYPE)]
+    members += [member(f"cloud/{f}", mode=0o644) for f in ir.CLOUD_FILES]
+    return members
+
+
+def config() -> dict:
+    return {
+        "schema_version": 1,
+        "runtime_root": "/var/lib/osborn-brain/state",
+        "provider": {"kind": "deepseek-api", "model": "deepseek-flash", "transport": "unix-egress"},
+        "cloud_machine": {"owner": "o", "producer_commit": "c", "max_jobs": 22, "pending_feedback": False},
+        "dependencies": {
+            "bun": {"path": "/opt/osborn-brain/bin/bun", "version": "1.3.13"},
+            "curator": {"package_root": "/opt/osborn-brain/release-old/curator",
+                        "release_manifest": "/opt/osborn-brain/release-old/curator-release/release.json",
+                        "version": "v", "release_digest": "d"},
+        },
+    }
+
+
+class Members(unittest.TestCase):
+    def test_accepts_release_and_cloud_trees(self):
+        ir.check_members(valid_members())
+
+    def test_refuses_escapes_links_metadata_and_duplicates(self):
+        cases = {
+            "archive_member_path": [member("/etc/passwd"), member("release/../x"), member("other/file"), member("release//x")],
+            "archive_member_metadata": [member("release/._x"), member("cloud/.DS_Store")],
+            "archive_member_type": [member("release/link", tarfile.SYMTYPE), member("release/hard", tarfile.LNKTYPE)],
+            "archive_member_size": [member("release/big", size=ir.MEMBER_MAX_BYTES + 1)],
+            "archive_member_mode": [member("release/w", mode=0o622), member("release/s", mode=0o4400)],
+        }
+        for code, bad in cases.items():
+            for m in bad:
+                with self.subTest(code=code, name=m.name), self.assertRaisesRegex(ir.InstallError, code):
+                    ir.check_members([*valid_members(), m])
+        with self.assertRaisesRegex(ir.InstallError, "archive_member_duplicate"):
+            ir.check_members([*valid_members(), member("release/release-manifest.json")])
+
+    def test_requires_manifest_and_every_cloud_file(self):
+        for missing in ("release/release-manifest.json", "cloud/osborn-brain.logrotate"):
+            with self.subTest(missing=missing), self.assertRaisesRegex(ir.InstallError, "archive_member_missing"):
+                ir.check_members([m for m in valid_members() if m.name != missing])
+
+
+class Units(unittest.TestCase):
+    def test_rendered_units_match_the_live_host_byte_for_byte(self):
+        # Captured read-only from Daoplatform on 2026-09-27 (uid 996, release-scale-1b137206e7fa).
+        rendered = ir.render_units(cloud_files(), 996, RELEASE)
+        for name, text in rendered.items():
+            if name != "osborn-brain.service":
+                with self.subTest(name=name):
+                    self.assertEqual(text, (LIVE / name).read_text())
+
+    def test_base_unit_differs_from_live_only_by_description_and_file_size_cap(self):
+        live = (LIVE / "osborn-brain.service").read_text().splitlines()
+        ours = [line for line in cloud_files()["osborn-brain.service"].splitlines() if not line.startswith("#")]
+        changed = sorted(set(live) ^ set(ours))
+        self.assertEqual(changed, sorted([
+            "Description=OSBORN Brain isolated idle bootstrap f961996", "Description=OSBORN Brain cloud runtime",
+            "LimitFSIZE=16M", "LimitFSIZE=4G",
+        ]))
+
+    def test_base_unit_keeps_isolation_and_lifts_the_file_size_cap(self):
+        base = cloud_files()["osborn-brain.service"]
+        for line in ("PrivateNetwork=yes", "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/var/lib/osborn-brain",
+                     "InaccessiblePaths=-/var/lib/docker -/run/docker.sock", "LimitFSIZE=4G"):
+            self.assertIn(f"\n{line}\n", base)
+        self.assertNotIn("LimitFSIZE=16M", base)
+        resources = cloud_files()["osborn-brain.service.d/40-resources.conf"]
+        for line in ("CPUQuota=60%", "MemoryMax=2G", "MemorySwapMax=0"):
+            self.assertIn(line, resources)
+
+    def test_refuses_foreign_release_dirs_and_bad_uids(self):
+        for bad in ("/tmp/release-x", "/opt/osborn-brain/release-x y", "/opt/osborn-brain/other"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ir.InstallError, "invalid_release_dir"):
+                ir.render_units(cloud_files(), 996, bad)
+        with self.assertRaisesRegex(ir.InstallError, "invalid_uid"):
+            ir.render_units(cloud_files(), 0, RELEASE)
+
+    def test_reads_the_release_dir_back_from_the_dropin(self):
+        rendered = ir.render_units(cloud_files(), 996, RELEASE)
+        self.assertEqual(ir.release_dir_from_dropin(rendered["osborn-brain.service.d/30-deepseek.conf"]), RELEASE)
+        with self.assertRaisesRegex(ir.InstallError, "dropin_execstart"):
+            ir.release_dir_from_dropin("[Service]\nExecStart=\n")
+
+    def test_drift_lists_only_changed_files(self):
+        rendered = ir.render_units(cloud_files(), 996, RELEASE)
+        live = dict(rendered)
+        self.assertEqual(ir.drift(rendered, live), [])
+        live["osborn-brain.service"] = live["osborn-brain.service"].replace("LimitFSIZE=4G", "LimitFSIZE=16M")
+        live["osborn-brain.service.d/50-pa-machine.conf"] = None
+        self.assertEqual(ir.drift(rendered, live), ["osborn-brain.service", "osborn-brain.service.d/50-pa-machine.conf"])
+
+
+class Config(unittest.TestCase):
+    def test_only_curator_paths_follow_the_release(self):
+        old = config()
+        new = ir.plan_config(old, RELEASE)
+        self.assertEqual(new["dependencies"]["curator"]["package_root"], f"{RELEASE}/curator")
+        self.assertEqual(new["dependencies"]["curator"]["release_manifest"], f"{RELEASE}/curator-release/release.json")
+        for key in ("provider", "cloud_machine", "runtime_root", "schema_version"):
+            self.assertEqual(new[key], old[key])
+        self.assertEqual(old["dependencies"]["curator"]["package_root"], "/opt/osborn-brain/release-old/curator")
+
+    def test_refuses_configs_that_are_not_the_cloud_worker(self):
+        cases = {
+            "config_provider": lambda c: c.pop("provider"),
+            "config_ima_inbox": lambda c: c.update(ima_inbox={"root": "/x"}),
+            "config_cloud_machine": lambda c: c.pop("cloud_machine"),
+            "config_runtime_root": lambda c: c.update(runtime_root="/tmp/x"),
+        }
+        for code, mutate in cases.items():
+            c = config()
+            mutate(c)
+            with self.subTest(code=code), self.assertRaisesRegex(ir.InstallError, code):
+                ir.plan_config(c, RELEASE)
+
+
+class Preflight(unittest.TestCase):
+    def good(self) -> dict:
+        return {
+            "systemd_version_ok": True, "brain_active": True, "private_network": "yes", "memory_max": "2147483648",
+            "cpu_quota": "600ms", "loop_backed": True, "daemon_reload_clean": True, "config_private": True, "paused": True,
+            "users_distinct": True, "logrotate_available": True, "root_free_bytes": 34 * 10**9, "root_inode_use": 0.10,
+            "brain_volume_use": 0.11, "mem_available_bytes": 5 * 1024**3, "largest_state_file_bytes": 4 * 1024**2,
+        }
+
+    def test_healthy_host_passes(self):
+        self.assertEqual(ir.preflight_errors(self.good()), [])
+
+    def test_m0_thresholds_and_pause_refuse(self):
+        cases = {
+            "preflight_paused": {"paused": False},
+            "preflight_private_network": {"private_network": "no"},
+            "threshold_root_free": {"root_free_bytes": 19 * 10**9},
+            "threshold_root_inodes": {"root_inode_use": 0.51},
+            "threshold_brain_volume": {"brain_volume_use": 0.81},
+            "threshold_memory": {"mem_available_bytes": 2 * 1024**3},
+            "state_file_over_limit": {"largest_state_file_bytes": ir.FILE_SIZE_LIMIT},
+        }
+        for code, patch in cases.items():
+            with self.subTest(code=code):
+                self.assertIn(code, ir.preflight_errors({**self.good(), **patch}))
+
+    def test_missing_observations_refuse(self):
+        self.assertIn("preflight_brain_active", ir.preflight_errors({}))
+        self.assertIn("threshold_root_free", ir.preflight_errors({}))
+
+
+class Sqlite(unittest.TestCase):
+    def test_fingerprint_detects_row_changes_and_pause_reads_control(self):
+        with tempfile.TemporaryDirectory() as d:
+            db_path = pathlib.Path(d) / "brain.sqlite"
+            db = sqlite3.connect(db_path)
+            db.execute("create table control (singleton integer primary key, pause_intent integer)")
+            db.execute("insert into control values (1, 1)")
+            db.commit()
+            first = ir.fingerprint(db_path)
+            self.assertTrue(ir.paused(db_path))
+            db.execute("update control set pause_intent = 0")
+            db.commit()
+            db.close()
+            self.assertNotEqual(ir.fingerprint(db_path), first)
+            self.assertFalse(ir.paused(db_path))
+
+
+class Archive(unittest.TestCase):
+    def test_load_archive_checks_hash_and_reads_cloud_files(self):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            for m in valid_members():
+                if m.isdir():
+                    tf.addfile(m)
+                else:
+                    body = (HERE / m.name.removeprefix("cloud/")).read_bytes() if m.name.startswith("cloud/") else b"{}"
+                    m.size = len(body)
+                    tf.addfile(m, io.BytesIO(body))
+        data = buf.getvalue()
+        with tempfile.TemporaryDirectory() as d:
+            path = pathlib.Path(d) / "brain.tar.gz"
+            path.write_bytes(data)
+            import hashlib
+
+            _, members, cloud = ir.load_archive(path, hashlib.sha256(data).hexdigest())
+            self.assertEqual(cloud["osborn-brain.logrotate"], (HERE / "osborn-brain.logrotate").read_text())
+            self.assertEqual(len(members), len(valid_members()))
+            with self.assertRaisesRegex(ir.InstallError, "archive_sha256"):
+                ir.load_archive(path, "0" * 64)
+
+
+class Reuse(unittest.TestCase):
+    def test_reuses_only_a_frozen_directory_owned_by_the_brain_user(self):
+        import os
+
+        uid = os.getuid()
+        with tempfile.TemporaryDirectory() as d:
+            target = pathlib.Path(d) / "release-ci-a-aaaaaaaaaaaa"
+            self.assertFalse(ir.reusable_release(target, uid))
+            target.mkdir(mode=0o500)
+            self.assertTrue(ir.reusable_release(target, uid))
+            with self.assertRaisesRegex(ir.InstallError, "release_dir_foreign"):
+                ir.reusable_release(target, uid + 1)
+            target.chmod(0o700)
+            with self.assertRaisesRegex(ir.InstallError, "release_dir_writable"):
+                ir.reusable_release(target, uid)
+            target.chmod(0o500)
+            link = pathlib.Path(d) / "release-ci-b-bbbbbbbbbbbb"
+            link.symlink_to(target)
+            with self.assertRaisesRegex(ir.InstallError, "release_dir_foreign"):
+                ir.reusable_release(link, uid)
+            target.chmod(0o700)
+
+
+class Identifiers(unittest.TestCase):
+    def test_label_and_release_id(self):
+        ir.check_label("m2-2026-09")
+        ir.check_release_id("a" * 64)
+        for bad in ("", "-x", "UPPER", "a" * 33, "a b"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ir.InstallError, "invalid_label"):
+                ir.check_label(bad)
+        with self.assertRaisesRegex(ir.InstallError, "invalid_release_id"):
+            ir.check_release_id("A" * 64)
+
+
+if __name__ == "__main__":
+    unittest.main()
