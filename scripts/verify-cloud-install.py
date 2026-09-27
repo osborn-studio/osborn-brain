@@ -223,22 +223,48 @@ def verify_tunnel_account() -> None:
         expect(line in effective.splitlines(), f"effective policy for brain-console: {line}")
     others = run("/usr/sbin/sshd", "-T", "-f", str(config), "-C", "user=root,host=ci,addr=127.0.0.1").stdout
     expect("allowtcpforwarding yes" in others.splitlines(), "Match all keeps later global directives global")
-    daemon = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", str(config)], stderr=subprocess.DEVNULL)
+    sshd_log = open(work / "sshd.log", "wb")
+    daemon = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", str(config)], stderr=sshd_log)
+
+    def expect_ssh(condition: bool, message: str, result=None) -> None:
+        if not condition:
+            if result is not None:
+                print("ssh rc", result.returncode, (result.stderr or b"")[-600:], flush=True)
+            sshd_log.flush()
+            print("-- sshd log", (work / "sshd.log").read_text()[-3000:], sep="\n", flush=True)
+        expect(condition, message)
+
     try:
         time.sleep(1.5)
         base = ["ssh", "-F", "/dev/null", "-i", str(work / "client"), "-p", "2222", "-o", "BatchMode=yes",
                 "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                 "-o", "ConnectTimeout=10", "brain-console@127.0.0.1"]
-        request = b"GET /api/health HTTP/1.0\r\nHost: brain-cloud.localhost:43127\r\n\r\n"
-        allowed = subprocess.run([*base, "-W", "127.0.0.1:43127"], input=request, capture_output=True, timeout=30)
-        expect(allowed.stdout.startswith(b"HTTP/1.1 200"), "forward to 127.0.0.1:43127 reaches the console")
+        def through(local_port: int, target: str) -> str:
+            tunnel = subprocess.Popen([*base, "-N", "-L", f"127.0.0.1:{local_port}:{target}"],
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            try:
+                for _ in range(50):
+                    if run("ss", "-ltnH", f"sport = :{local_port}", check=False).stdout.strip():
+                        break
+                    time.sleep(0.2)
+                return run("curl", "-sS", "--max-time", "8", "-o", "/dev/null", "-w", "%{http_code}",
+                           "-H", "Host: brain-cloud.localhost:43127", f"http://127.0.0.1:{local_port}/api/health",
+                           check=False).stdout.strip()
+            finally:
+                tunnel.terminate()
+                tunnel.wait(timeout=10)
+
+        code = through(43131, "127.0.0.1:43127")
+        expect_ssh(code == "200", f"local forward to 127.0.0.1:43127 reaches the console (got {code})")
+        code = through(43132, "127.0.0.1:22")
+        expect_ssh(code in ("000", ""), f"local forward to any other port is refused (got {code})")
         other = subprocess.run([*base, "-W", "127.0.0.1:22"], input=b"", capture_output=True, timeout=30)
-        expect(other.returncode != 0 and not other.stdout.startswith(b"SSH-"), "forward to any other port is refused")
+        expect_ssh(other.returncode != 0 and not other.stdout.startswith(b"SSH-"), "stdio forward to another port is refused", other)
         remote = subprocess.run([*base, "-N", "-o", "ExitOnForwardFailure=yes", "-R", "127.0.0.1:45000:127.0.0.1:22"],
                                 capture_output=True, timeout=30)
-        expect(remote.returncode != 0, "remote forwarding is refused")
+        expect_ssh(remote.returncode != 0, "remote forwarding is refused", remote)
         shell = subprocess.run([*base, "id"], capture_output=True, timeout=30)
-        expect(shell.returncode != 0 and b"uid=" not in shell.stdout, "no command or shell runs for the tunnel account")
+        expect_ssh(shell.returncode != 0 and b"uid=" not in shell.stdout, "no command or shell runs for the tunnel account", shell)
         socket_path = work / "fwd.sock"
         local_unix = subprocess.Popen([*base, "-N", "-L", f"{socket_path}:/run/osborn-brain-egress/deepseek.sock"],
                                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -259,13 +285,14 @@ def verify_tunnel_account() -> None:
                         received = client.recv(64)
                     except OSError:
                         received = b""
-            expect(received == b"", "Unix socket forwarding to the egress relays is refused")
+            expect_ssh(received == b"", "Unix socket forwarding to the egress relays is refused")
         finally:
             local_unix.terminate()
             local_unix.wait(timeout=10)
     finally:
         daemon.terminate()
         daemon.wait(timeout=10)
+        sshd_log.close()
 
 
 def main(argv: list[str]) -> int:
