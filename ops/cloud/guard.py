@@ -95,12 +95,13 @@ def parse_sar_cpu_samples(text: str) -> list[tuple[datetime.datetime, float]]:
 
 def parse_sar_await_samples(text: str, device: str) -> list[tuple[datetime.datetime, float]]:
     """(timestamp, await ms) for `device` in `sar -d -p` output."""
-    column = None
+    column = dev = None
     samples = []
     for moment, parts in _sample_rows(text):
-        if parts[1] == "DEV" and "await" in parts:
-            column = parts.index("await")
-        elif column is not None and parts[1] == device and len(parts) > column:
+        if "DEV" in parts and "await" in parts:
+            # sysstat versions differ: DEV is the second column on some, the last on others.
+            column, dev = parts.index("await"), parts.index("DEV")
+        elif column is not None and len(parts) > max(column, dev) and parts[dev] == device:
             try:
                 samples.append((moment, float(parts[column])))
             except ValueError:
