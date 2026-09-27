@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""CI only: disposable Ubuntu runner, run as root. Never run on a real host.
+
+Provisions a machine shaped like the Daoplatform Brain host (users, loop-backed
+data volume, the repository's systemd units), starts Brain from a packaged
+release, then exercises ops/cloud/install_release.py end to end:
+
+  1. --check-drift reports no unit differences
+  2. --dry-run stages and verifies the next release without switching
+  3. a forced post-switch failure rolls back to the running release
+  4. a real upgrade switches, keeps Brain paused and healthy
+
+The egress relays are replaced by accept-and-close stubs (drop-ins) so the
+synthetic worker never reaches DeepSeek or PA; their real unit files are still
+installed byte-for-byte and checked with systemd-analyze.
+
+  sudo python3 scripts/verify-cloud-install.py <archive.tar.gz> <sha256> <release-id>
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+import pathlib
+import pwd
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+import uuid
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+CLOUD = REPO / "ops/cloud"
+spec = importlib.util.spec_from_file_location("install_release", CLOUD / "install_release.py")
+ir = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ir)
+
+BASE, DATA, STATE, UNITS = ir.BASE, ir.DATA, ir.STATE, ir.UNIT_DIR
+STUB = '[Service]\nExecStart=\nExecStart=/usr/bin/python3 -I -c "import socket; s = socket.socket(fileno=3); c, _ = s.accept(); c.close()"\n'
+
+
+def run(*args: str, check: bool = True, timeout: int = 600) -> subprocess.CompletedProcess:
+    return subprocess.run(args, check=check, text=True, capture_output=True, timeout=timeout)
+
+
+def step(message: str) -> None:
+    print(f"== {message}", flush=True)
+
+
+def diagnostics() -> None:
+    """Service state and Brain's own stderr, printed only when a check fails."""
+    for command in (("systemctl", "status", "--no-pager", "osborn-brain"),
+                    ("journalctl", "--no-pager", "-n", "40", "-u", "osborn-brain", "-u", "osborn-brain-check-*")):
+        print(run(*command, check=False).stdout[-4000:], flush=True)
+    for name in ("service.stderr.log", "service.stdout.log"):
+        log = STATE / "logs" / name
+        if log.is_file():
+            print(f"-- {name}", log.read_text()[-4000:], sep="\n", flush=True)
+
+
+def expect(condition: bool, message: str) -> None:
+    if not condition:
+        diagnostics()
+        raise SystemExit(f"FAILED: {message}")
+    print(f"   ok: {message}", flush=True)
+
+
+def installer(*args: str) -> tuple[int, dict]:
+    result = run(sys.executable, "-I", str(CLOUD / "install_release.py"), *args, check=False)
+    lines = [line for line in result.stdout.splitlines() if line.startswith("{")]
+    if not lines:
+        print(result.stdout, result.stderr, sep="\n")
+        raise SystemExit("FAILED: installer printed no JSON")
+    return result.returncode, json.loads(lines[-1])
+
+
+def prop(name: str) -> str:
+    return run("systemctl", "show", "osborn-brain", "--value", "-p", name).stdout.strip()
+
+
+def healthy() -> bool:
+    pid = prop("MainPID")
+    if pid == "0":
+        return False
+    result = run("nsenter", "--target", pid, "--net", "--", "curl", "-sS", "--max-time", "5", "-o", "/dev/null",
+                 "-w", "%{http_code}", ir.HEALTH_URL, check=False)
+    return result.stdout.strip() == "200"
+
+
+def wait_healthy(seconds: int = 60) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if run("systemctl", "is-active", "osborn-brain", check=False).stdout.strip() == "active" and healthy():
+            return True
+        time.sleep(2)
+    return False
+
+
+def provision(archive: pathlib.Path, sha256: str, release_id: str) -> pathlib.Path:
+    step("provision users, binaries and the loop-backed data volume")
+    for user in (ir.BRAIN_USER, *ir.EGRESS_USERS):
+        run("useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", user)
+    account = pwd.getpwnam(ir.BRAIN_USER)
+    uid, gid = account.pw_uid, account.pw_gid
+    # GitHub runners ship a world-writable /opt; Daoplatform's is 0755, which the release validator requires.
+    os.chmod("/opt", 0o755)
+    for directory in (BASE, BASE / "bin", BASE / "egress", pathlib.Path("/etc/osborn-brain")):
+        directory.mkdir(mode=0o755, parents=True, exist_ok=True)
+    shutil.copy2(os.path.realpath(shutil.which("bun")), BASE / "bin/bun")
+    (BASE / "bin/claude").write_text('#!/bin/sh\necho "2.1.261 (Claude Code)"\n')
+    for binary in ("bun", "claude"):
+        os.chmod(BASE / "bin" / binary, 0o755)
+    shutil.copy2(CLOUD / "deepseek-egress.py", BASE / "egress/deepseek-egress.py")
+    for name in ("deepseek.json", "pa-machine.json"):
+        path = pathlib.Path("/etc/osborn-brain") / name
+        path.write_text(json.dumps({"provider": "deepseek", "api_type": "standard", "api_key": "synthetic-ci-only-key"}))
+        os.chmod(path, 0o600)
+    image = BASE / "data.img"
+    run("truncate", "-s", "3G", str(image))
+    run("mkfs.ext4", "-q", str(image))
+    DATA.mkdir(mode=0o755, exist_ok=True)
+    mount_unit = run("systemd-escape", "-p", "--suffix=mount", str(DATA)).stdout.strip()
+    (UNITS / mount_unit).write_text(f"[Mount]\nWhat={image}\nWhere={DATA}\nType=ext4\nOptions=loop\n")
+    run("systemctl", "daemon-reload")
+    run("systemctl", "start", mount_unit)
+    os.chown(DATA, uid, gid)
+    os.chmod(DATA, 0o700)
+
+    step("stage release A with the installer's own staging code")
+    data, members, cloud = ir.load_archive(archive, sha256)
+    release_a = BASE / f"release-ci-a-{release_id[:12]}"
+    ir.stage_release(data, members, release_a, uid, gid)
+
+    step("state directory and synthetic cloud worker configuration")
+    intake = DATA / "intake"
+    for directory in (STATE, intake, *(STATE / leaf for leaf in ("sources", "artifacts", "receipts", "logs", "config", "backups", "provider-work", "curator-work"))):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        os.chown(directory, uid, gid)
+    pins = json.loads((REPO / "config/local-curator-package.json").read_text())
+    # The runtime rejects symlinked dependency paths; Ubuntu's /usr/bin/python3 is one.
+    python = os.path.realpath("/usr/bin/python3")
+    python_version = run(python, "--version").stdout.split()[1]
+    config = {
+        "schema_version": 1,
+        "service": {"label": "com.osborn.brain-local", "uid": uid, "port": 43127},
+        "runtime_root": str(STATE),
+        "source_roots": [str(intake)],
+        "cloud_machine": {"owner": str(uuid.uuid4()), "producer_commit": "0" * 40, "max_jobs": 1},
+        "provider": {"kind": "deepseek-api", "model": "deepseek-flash", "transport": "unix-egress"},
+        "dependencies": {
+            "bun": {"path": str(BASE / "bin/bun"), "version": "1.3.13"},
+            "claude": {"path": str(BASE / "bin/claude"), "version": "2.1.261"},
+            "python": {"path": python, "version": python_version},
+            "curator": {
+                "package_root": f"{release_a}/curator",
+                "release_manifest": f"{release_a}/curator-release/release.json",
+                "version": pins["version"],
+                "release_digest": pins["release_digest"],
+            },
+        },
+    }
+    ir.write_new(STATE / "config/runtime.json", json.dumps(config).encode(), 0o600, (uid, gid))
+    ir.write_new(STATE / "config/local-console.json", json.dumps({"schema_version": 1, "port": 43127, "concurrency": 1}).encode(), 0o600, (uid, gid))
+    # systemd would create the append: logs as root, which the runtime's private-tree check
+    # rejects; the live host has them pre-created and owned by the Brain user.
+    for name in ("service.stdout.log", "service.stderr.log"):
+        ir.write_new(STATE / "logs" / name, b"", 0o600, (uid, gid))
+
+    step("install the repository's units for release A (egress relays stubbed)")
+    rendered = ir.render_units(cloud, uid, str(release_a))
+    (UNITS / "osborn-brain.service.d").mkdir(mode=0o755, exist_ok=True)
+    for name, text in rendered.items():
+        (UNITS / name).write_text(text)
+    analyze = run("systemd-analyze", "verify", *(str(UNITS / n) for n in ir.VERIFIED_EGRESS), check=False)
+    expect(analyze.returncode == 0, f"systemd-analyze accepts the real egress units ({analyze.stderr.strip()[:300]})")
+    for service in ("osborn-brain-egress.service", "osborn-brain-pa-egress.service"):
+        drop = UNITS / f"{service}.d"
+        drop.mkdir(mode=0o755, exist_ok=True)
+        (drop / "99-ci-stub.conf").write_text(STUB)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "start", "osborn-brain-egress.socket", "osborn-brain-pa-egress.socket")
+    run("systemctl", "start", "osborn-brain")
+    expect(wait_healthy(), "Brain on release A is active and /api/health answers 200 inside its private network")
+    expect(ir.paused(STATE / "brain.sqlite"), "a fresh runtime starts hard-paused")
+    expect(prop("LimitFSIZE") == str(ir.FILE_SIZE_LIMIT), "the lifted per-file size cap is in effect")
+    expect(prop("PrivateNetwork") == "yes", "Brain keeps its private network")
+    return release_a
+
+
+def main(argv: list[str]) -> int:
+    if os.geteuid() != 0 or os.environ.get("GITHUB_ACTIONS") != "true":
+        raise SystemExit("refusing: CI-only script (root on a GitHub Actions runner)")
+    archive, sha256, release_id = pathlib.Path(argv[0]), argv[1], argv[2]
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != sha256:
+        raise SystemExit("FAILED: archive hash")
+    release_a = provision(archive, sha256, release_id)
+    release_b = BASE / f"release-ci-b-{release_id[:12]}"
+    common = ("--archive", str(archive), "--sha256", sha256, "--release-id", release_id, "--label", "ci-b")
+
+    step("1. drift check against the running units")
+    code, out = installer(*common, "--check-drift")
+    expect(code == 0 and out["differs"] == [] and out["current_release"] == str(release_a), f"no drift ({out})")
+
+    step("2. dry run stages and verifies release B without switching")
+    code, out = installer(*common, "--dry-run")
+    expect(code == 0 and out["status"] == "dry_run_verified" and out["reused"] is False, f"dry run verified ({out})")
+    expect(str(release_a) in prop("ExecStart"), "Brain still runs release A after the dry run")
+
+    step("3. a post-switch failure rolls back")
+    override = UNITS / "osborn-brain.service.d/99-ci-limit.conf"
+    override.write_text("[Service]\nLimitFSIZE=16M\n")
+    run("systemctl", "daemon-reload")
+    code, out = installer(*common)
+    expect(code == 1 and out["status"] == "rolled_back_active" and out["trigger"] == "file_size_limit_not_applied", f"rolled back ({out})")
+    expect(str(release_a) in prop("ExecStart") and wait_healthy(), "Brain is back on release A and healthy")
+    expect(ir.paused(STATE / "brain.sqlite"), "still paused after rollback")
+    config = json.loads((STATE / "config/runtime.json").read_text())
+    expect(config["dependencies"]["curator"]["package_root"] == f"{release_a}/curator", "configuration restored")
+    override.unlink()
+    run("systemctl", "daemon-reload")
+    run("systemctl", "restart", "osborn-brain")
+    expect(wait_healthy(), "healthy again without the forced limit")
+
+    step("4. real upgrade to release B (reusing the dry-run staging)")
+    code, out = installer(*common)
+    expect(code == 0 and out["status"] == "installed_paused" and out["other_containers_unchanged"] is True, f"installed ({out})")
+    expect(str(release_b) in prop("ExecStart") and wait_healthy(), "Brain runs release B and is healthy")
+    expect(ir.paused(STATE / "brain.sqlite"), "still paused after the upgrade")
+    expect(prop("LimitFSIZE") == str(ir.FILE_SIZE_LIMIT) and prop("MemoryMax") == "2147483648", "resource limits in effect")
+    expect(ir.LOGROTATE.read_text() == (CLOUD / "osborn-brain.logrotate").read_text(), "log rotation policy installed")
+    rotate = run("logrotate", "--debug", str(ir.LOGROTATE), check=False)
+    expect(rotate.returncode == 0, "logrotate accepts the installed policy")
+    code, out = installer(*common, "--check-drift")
+    expect(code == 0 and out["differs"] == [], f"no drift after the upgrade ({out})")
+    code, out = installer(*common)
+    expect(code == 2 and out["errors"] == ["release_already_current"], "re-installing the current release is refused")
+    with sqlite3.connect(f"file:{STATE / 'brain.sqlite'}?mode=ro", uri=True) as db:
+        expect(db.execute("pragma integrity_check").fetchone()[0] == "ok", "database integrity after all steps")
+    expect(not list(DATA.glob("install-*")), "no installer scratch data left on the Brain volume")
+    print("PASS cloud install verification")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

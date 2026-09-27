@@ -1,0 +1,41 @@
+[Unit]
+Description=OSBORN Brain isolated idle bootstrap f961996
+Requires=var-lib-osborn\x2dbrain.mount
+After=var-lib-osborn\x2dbrain.mount
+RequiresMountsFor=/var/lib/osborn-brain
+[Service]
+Type=simple
+User=osborn-brain
+Group=osborn-brain
+WorkingDirectory=/var/lib/osborn-brain/state
+Environment=HOME=/var/lib/osborn-brain/state PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1 DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+UMask=0077
+ExecStart=/opt/osborn-brain/bin/bun --no-env-file /opt/osborn-brain/release/src/cli/brain-local-runtime.ts serve --config /var/lib/osborn-brain/state/config/runtime.json
+Restart=no
+TimeoutStopSec=300
+KillMode=control-group
+CPUQuota=25%
+MemoryMax=512M
+MemorySwapMax=0
+TasksMax=64
+Nice=10
+IOWeight=10
+LimitFSIZE=16M
+LimitNOFILE=1024
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateNetwork=yes
+PrivateDevices=yes
+TemporaryFileSystem=/tmp:rw,size=32M,mode=1777 /var/tmp:rw,size=16M,mode=1777
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=/var/lib/osborn-brain
+InaccessiblePaths=-/var/lib/docker -/run/docker.sock
+StandardOutput=append:/var/lib/osborn-brain/state/logs/service.stdout.log
+StandardError=append:/var/lib/osborn-brain/state/logs/service.stderr.log
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,99 @@
+# 云端安装流程（迁云 M1）
+
+2026-09-27。把 Daoplatform 上 Brain 的服务定义和安装步骤收进仓库，做成可重复的
+“构建 → 打包 → 预演 → 安装 → 回退”流程。此前这些文件只在服务器上
+（`/etc/systemd/system/osborn-brain*` 与 `/home/ubuntu/brain-deepseek-20260923/` 下的一次性脚本）。
+本文件只描述流程；每次生产执行仍按 [M0 阈值](CLOUD-MIGRATION-M0.md) 单独确认窗口。
+
+## 仓库里的文件（`ops/cloud/`）
+
+| 文件 | 作用 |
+|---|---|
+| `osborn-brain.service` | 主服务，来自线上并改了两处：描述，以及 `LimitFSIZE` 从 16M 提到 4G（见下） |
+| `osborn-brain.service.d/30-deepseek.conf.in` | release 指针模板（`@RELEASE_DIR@`），安装时渲染 |
+| `osborn-brain.service.d/40-resources.conf`、`50-pa-machine.conf` | 与线上逐字节一致 |
+| `osborn-brain-egress.*`、`osborn-brain-pa-egress.*` | 出网中继；补上线上已有的 `Slice=osbornbrain.slice`，渲染 `@BRAIN_UID@` 后与线上逐字节一致 |
+| `osborn-brain.logrotate` | 安装为 `/etc/logrotate.d/osborn-brain`，只轮转 Brain 自己的两个日志（8 MB × 5） |
+| `package_release.py` | 把构建好的 release 与上述文件打成确定性压缩包 |
+| `install_release.py` | 在已配置好的主机上升级 Brain，失败自动回退 |
+| `guard.py` | M0 回退阈值检查（主机侧与 Mac 侧门户检查） |
+| `fixtures/live-2026-09-27/` | 2026-09-27 只读取回的线上单元文件，测试用它逐字节核对 |
+
+## `LimitFSIZE` 隐患
+
+线上主服务设了 `LimitFSIZE=16M`。这个限制作用于 Brain 进程写的每一个文件，包括
+`brain.sqlite` 和两个日志。任何一个超过 16 MB，进程会被 `SIGXFSZ` 直接终止。
+云端数据库目前 3.5 MB（约 22 篇），本机 289 篇已 6.7 MB，千篇规模必然越线。
+仓库版本提到 4G：真正的磁盘配额是 Brain 专用的 18.7 GB loop 卷，逐文件上限只需远高于预期即可。
+日志另由 logrotate 控制。
+
+## 流程
+
+```sh
+# 1. Mac：从 main 构建 release（目标上级目录须为 0700，且不在外置 exFAT 盘上）
+bun run ops/local-console/cli.ts build --source "$PWD" --destination <private-dir>/release \
+  --curator-package "$PWD/vendor/osborn-vault-curator" \
+  --curator-manifest "$PWD/vendor/osborn-vault-curator-release.json"
+
+# 2. Mac：打包，输出 sha256
+python3 ops/cloud/package_release.py --release <private-dir>/release --release-id <id> --out <file>.tar.gz
+
+# 3. 主机（root）：先只读核对单元差异，再预演，最后安装
+python3 -I install_release.py --archive <file> --sha256 <sha> --release-id <id> --label <label> --check-drift
+python3 -I install_release.py ... --dry-run
+python3 -I install_release.py ...
+```
+
+安装器的保证：
+
+- 前置：root、systemd ≥ 255、Brain 运行中且 `PrivateNetwork=yes`、内存 2 GiB、CPU 60%、
+  数据在 `data.img` loop 卷上、无待 reload 单元、配置 0600、**Brain 处于硬暂停**、
+  三个服务账号互不相同，以及 M0 阈值（根盘 ≥ 20 GB、inode ≤ 50%、Brain 卷 ≤ 80%、可用内存 ≥ 3 GiB）；
+  Brain 卷还须至少留出“数据库大小 × 2 + 256 MB”，容纳部署备份与一次兼容性副本，否则在停机前拒绝。
+  兼容性副本用完即删，数据库指纹逐行流式计算，不把整个库读进内存。
+- 压缩包：sha256 必须匹配；只允许 `release/`、`cloud/` 下的普通文件和目录，拒绝链接、
+  越界路径、`._*` 元数据和可写权限。
+- 出网中继不在本流程内：压缩包里的出网脚本或单元与已安装的不一致时直接拒绝。
+- 预演（`--dry-run`）：解压到 `/opt/osborn-brain/release-<label>-<id前12位>`（归 Brain 用户、只读），
+  在无网络沙箱里校验 release id；用新旧两个版本分别打开线上数据库的副本，要求都不改动数据；
+  跑一次 runtime check；校验日志轮转配置。不停服务、不改配置。
+- 安装：停 Brain → 备份配置、数据库、原单元 → 在**停机后的备份副本**上再验一次兼容性 →
+  写入配置（只改 Curator 路径）与单元 → daemon-reload → 核对 ExecStart 和 `LimitFSIZE` →
+  启动 → 连续 15 秒 PID 与重启次数不变 → 隔离属性仍在 → 私有网络内 `/api/health` 为 200 →
+  仍处于暂停。任何一步失败都会自动恢复数据库、配置、单元和日志轮转文件，并重启原版本。
+- 已解压过的 release 目录会被复用（预演后再安装、回退到旧版本），复用前重新校验 release id。
+  重装当前版本会被拒绝。
+- 从不操作 Docker、其他服务或主机软件包；只报告其他容器身份是否变化。
+
+回退到上一个版本：对上一版本的压缩包和标签再运行一次安装器即可，目录已存在时会被复用。
+
+## 阈值检查
+
+```sh
+# 主机（root）：变更窗口开始时记录容器身份，之后按需检查
+python3 -I guard.py host --baseline <file> --write-baseline
+python3 -I guard.py host --baseline <file> [--stop-on-breach]
+# Mac：每 5 分钟一次
+python3 -I ops/cloud/guard.py portal --url https://daoplatform.ai/ --state <file>
+```
+
+返回 0 表示在阈值内，3 表示越线。拿不到测量值同样视为越线；主机侧只采用 15 分钟内、
+间隔连续的 sysstat 样本。门户检查每条记录带时间，两次间隔超过 10 分钟（例如 Mac 休眠）判为
+监控缺口，窗口从最新一次重新累计。`--stop-on-breach` 只会执行
+`systemctl stop osborn-brain`。
+
+## 验证
+
+- `ops/cloud/test_*.py` 随 `bun run verify` 在 macOS 和 Linux 上运行，覆盖压缩包检查、单元渲染
+  （与线上逐字节比对）、配置变更、M0 阈值、复用规则、确定性打包和阈值评估。
+- CI `cloud-install` 任务在一次性 Ubuntu 24.04 机器上按线上形态搭建主机：用户、loop 数据卷、仓库单元；
+  出网中继替换为只接受连接即关闭的替身，不会连到 DeepSeek 或 PA。随后依次验证：启动 Brain 与健康检查、
+  单元无差异、预演、人为制造切换后失败并确认自动回退、真实升级、升级后无差异、拒绝重装当前版本。
+
+## 已知限制
+
+- 首次在全新主机上搭建（用户、loop 卷、出网凭证）不在本流程内；独立实例或灾备需要另写初始化脚本（M4）。
+  搭建时须预先创建 `state/logs/service.stdout.log` 与 `service.stderr.log`（归 Brain 用户、0600）：
+  否则 systemd 会以 root 身份创建它们，runtime 的私有文件检查会以 `unsafe_file` 拒绝启动。
+- 云端改用 DeepSeek 后，配置仍然要求带一个 claude 二进制（线上 233 MB）；可在后续让它按 provider 变为可选。
+- CI 主机形态是模拟的，不能代替 M2 在 Daoplatform 上的预演。

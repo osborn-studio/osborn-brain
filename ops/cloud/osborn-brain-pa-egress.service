@@ -4,6 +4,7 @@ Requires=osborn-brain-pa-egress.socket
 After=osborn-brain-pa-egress.socket
 StartLimitIntervalSec=0
 [Service]
+Slice=osbornbrain.slice
 Type=exec
 User=osborn-brain-pa-egress
 Group=osborn-brain-pa-egress

@@ -1,0 +1,6 @@
+[Unit]
+Requires=osborn-brain-egress.socket
+After=osborn-brain-egress.socket
+[Service]
+ExecStart=
+ExecStart=/opt/osborn-brain/bin/bun --no-install --no-env-file @RELEASE_DIR@/src/cli/brain-local-runtime.ts serve --config /var/lib/osborn-brain/state/config/runtime.json
