@@ -1,0 +1,32 @@
+# Daily encrypted export of Brain's own verified backup (ops/cloud/backup_export.py).
+# Talks to Brain only through the host-loopback console bridge; never starts Brain.
+[Unit]
+Description=Brain encrypted backup export
+Requisite=osborn-brain.service
+After=osborn-brain.service osborn-brain-console.socket
+
+[Service]
+Type=oneshot
+Slice=osbornbrain.slice
+ExecStart=/usr/bin/python3 -I /opt/osborn-brain/backup/backup_export.py
+TimeoutStartSec=900
+UMask=0077
+Nice=10
+IOWeight=10
+CPUQuota=25%
+MemoryMax=256M
+MemorySwapMax=0
+TasksMax=32
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/backups/osborn-brain /var/lib/osborn-brain/state/backups /run
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+InaccessiblePaths=-/var/lib/docker -/run/docker.sock
