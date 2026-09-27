@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Daily pull + verify of the cloud Brain's encrypted export (docs/deployment/CLOUD-BACKUP.md).
-     Rendered with @HOME@, @REPO@ and @DEST@; installed to ~/Library/LaunchAgents/. -->
+     Installed by ops/cloud/install_pull_agent.py. Everything runs from the internal disk: macOS TCC
+     does not let launchd jobs read the external SSD that holds the repository. -->
 <plist version="1.0">
 <dict>
   <key>Label</key>
@@ -9,16 +10,16 @@
   <key>ProgramArguments</key>
   <array>
     <string>/usr/bin/python3</string>
-    <string>@REPO@/ops/cloud/backup_pull.py</string>
+    <string>@HOME@/.osborn/brain-cloud-backup/bin/backup_pull.py</string>
     <string>pull</string>
     <string>--dest</string>
-    <string>@DEST@</string>
+    <string>@HOME@/.osborn/brain-cloud-backup/exports</string>
     <string>--key</string>
     <string>@HOME@/.osborn/brain-cloud-backup/recipient-key.pem</string>
     <string>--cert</string>
     <string>@HOME@/.osborn/brain-cloud-backup/recipient-cert.pem</string>
-    <string>--repo</string>
-    <string>@REPO@</string>
+    <string>--verifier</string>
+    <string>@HOME@/.osborn/brain-cloud-backup/bin/backup-verifier.js</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>

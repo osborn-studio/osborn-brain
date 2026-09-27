@@ -183,9 +183,14 @@ def decrypt(cipher: bytes, key: P, cert: P) -> bytes:
     return result.stdout
 
 
-def bun_verify(manifest: P, repo: P = REPO) -> dict:
-    code = f'import {{verifyBackup}} from "{repo}/src/local-console/backup.ts";console.log(JSON.stringify(verifyBackup({json.dumps(str(manifest))})))'
-    result = subprocess.run(["bun", "--no-env-file", "-e", code], capture_output=True, text=True, timeout=300)
+def bun_verify(manifest: P, repo: P = REPO, verifier: P | None = None) -> dict:
+    """Brain's verifyBackup, from the repository or from the bundled verifier installed outside it."""
+    if verifier is not None:
+        command = ["bun", "--no-env-file", str(verifier), "verify", str(manifest)]
+    else:
+        code = f'import {{verifyBackup}} from "{repo}/src/local-console/backup.ts";console.log(JSON.stringify(verifyBackup({json.dumps(str(manifest))})))'
+        command = ["bun", "--no-env-file", "-e", code]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=300)
     if result.returncode != 0:
         fail("verify_backup_failed")
     return json.loads(result.stdout.strip().splitlines()[-1])
@@ -378,6 +383,7 @@ def main(argv: list[str]) -> int:
         p.add_argument("--repo", default=str(REPO))
     sub.choices["pull"].add_argument("--dest", required=True)
     sub.choices["pull"].add_argument("--keep", type=int, default=30)
+    sub.choices["pull"].add_argument("--verifier", help="bundled backup-verifier.js (used instead of --repo)")
     sub.choices["drill"].add_argument("--export", required=True)
     sub.choices["drill"].add_argument("--work", required=True)
     a = parser.parse_args(argv)
@@ -385,7 +391,9 @@ def main(argv: list[str]) -> int:
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         if a.mode == "pull":
-            result = pull(TatFetcher(), P(a.dest), P(a.key), P(a.cert), a.keep, verify=lambda m: bun_verify(m, P(a.repo)))
+            verifier = P(a.verifier).absolute() if a.verifier else None
+            result = pull(TatFetcher(), P(a.dest), P(a.key), P(a.cert), a.keep,
+                          verify=lambda m: bun_verify(m, P(a.repo), verifier))
         else:
             result = drill(P(a.export), P(a.key), P(a.cert), P(a.work), P(a.repo))
     except PullError as refusal:

@@ -11,7 +11,8 @@ Daoplatform 03:30（主机时间，Asia/Shanghai）  osborn-brain-backup.timer
        └─ /var/backups/osborn-brain/brain-<时间>-<id>.cms + .json（两个 sha256），保留 7 份；Brain 内部备份保留 3 份
 Mac 13:30（本地时间）  com.osborn.brain-cloud-backup-pull
   └─ backup_pull.py pull：TAT 分块取回（每块 18 000 字节）→ 核对密文 sha256 → 解密 → 核对明文 sha256
-       → 私有目录解压 → Brain 的 verifyBackup → 只保留密文与说明文件（30 份），解密内容当场删除
+       → 私有目录解压 → Brain 的 verifyBackup（打包成单文件的校验器）→ 只保留密文与说明文件（30 份），
+         解密内容当场删除；全部在内置盘 ~/.osborn/brain-cloud-backup/ 下运行
 ```
 
 ## 目标与实测
@@ -47,9 +48,19 @@ Mac 13:30（本地时间）  com.osborn.brain-cloud-backup-pull
 `install -d -m 700 /var/backups/osborn-brain`；脚本放到 `/opt/osborn-brain/backup/backup_export.py`；
 两个单元放到 `/etc/systemd/system/`，`systemd-analyze verify` 后 `systemctl enable --now osborn-brain-backup.timer`。
 
-Mac：在 `~/.osborn/brain-cloud-backup/` 生成 RSA 3072 私钥与自签证书；
-渲染 `ops/launchd/com.osborn.brain-cloud-backup-pull.plist.in`（`@HOME@`、`@REPO@`、`@DEST@`）到
-`~/Library/LaunchAgents/` 并加载。密文目录放在外置盘（`@DEST@`），日志在 `~/Library/Logs/`。
+Mac：在 `~/.osborn/brain-cloud-backup/` 生成 RSA 3072 私钥与自签证书，然后运行
+`python3 ops/cloud/install_pull_agent.py [--import-from <已有密文目录>]`。
+
+macOS 的隐私保护（TCC）不允许 launchd 任务读取存放本仓库的外置盘，所以 launchd 实际运行的是
+装在内置盘上的部署副本，与本机 Brain 运行时装在 `~/Library/Application Support` 同理；仓库代码仍只在外置盘：
+
+- `~/.osborn/brain-cloud-backup/bin/backup_pull.py`：从 `ops/cloud` 复制；
+- `~/.osborn/brain-cloud-backup/bin/backup-verifier.js`：`bun build ops/cloud/backup-verifier.ts` 的单文件产物，
+  只含 Brain 的 `verifyBackup`；
+- `~/.osborn/brain-cloud-backup/exports/`：密文与说明文件（保留 30 份，每份约 0.5 MB）；
+- 日志在 `~/Library/Logs/osborn-brain-cloud-backup-pull.log`。
+
+恢复演练（`drill`）是人工操作，照常在仓库里用 `--repo` 运行。代码更新后重新运行安装脚本即可替换部署副本。
 
 ## 验证
 

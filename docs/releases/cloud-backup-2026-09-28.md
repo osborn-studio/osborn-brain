@@ -32,17 +32,22 @@
 
 ## 4. Mac 每日拉取
 
-- 新建运维专用 worktree `Osborn-brain-ops`（固定在 `main`，已安装依赖），避免日常开发切分支影响定时任务。
-- launch agent `com.osborn.brain-cloud-backup-pull` 已加载，每天本地时间 13:30 运行。
-- **尚未生效：** 手动触发时被 macOS 隐私保护（TCC）拒绝读取外置盘（`Operation not permitted`）。
-  需要 owner 在“系统设置 → 隐私与安全性 → 完全磁盘访问权限”中加入
-  `/Library/Developer/CommandLineTools/usr/bin/python3`，之后再手动触发一次验证。在此之前需手动拉取。
+- 首次安装时，launch agent 被 macOS 隐私保护（TCC）拒绝读取外置盘（`Operation not permitted`）。
+- 解决方式（PR #51）：不放宽"完全磁盘访问权限"，改为让 launchd 运行装在内置盘上的部署副本，
+  与本机 Brain 运行时装在 `~/Library/Application Support` 同理；仓库代码仍只在外置盘：
+  - `~/.osborn/brain-cloud-backup/bin/backup_pull.py`（从 `ops/cloud` 复制）；
+  - `~/.osborn/brain-cloud-backup/bin/backup-verifier.js`（`bun build` 打包 Brain 的 `verifyBackup`，245 KB）；
+  - `~/.osborn/brain-cloud-backup/exports/`（已导入首份密文）。
+- 验证：安装后 `launchctl kickstart` → 退出码 0，结果 `up_to_date`（launchd 下 TAT 与打包校验器均正常）。
+  每天本地时间 13:30 运行，日志在 `~/Library/Logs/osborn-brain-cloud-backup-pull.log`。
+- 外置盘上 `_backups/brain-cloud/` 的首份密文保留为额外副本，之后的每日密文存放在内置盘（30 份约 15 MB）。
 
 ## 顺带发现
 
 - 本机其他访问外置盘的 launchd 任务也被同一限制拦住：GitHubRadar 刷新从 2026-09-12 起失败；
   IMA 每日同步（`com.osborn.ima-kb-sync`）日志停在 2026-09-06，之后没有再运行。
-  后者是 M5 连接器的文章来源，需要一并处理（给 `/bin/bash` 同样的权限）。
+  后者是 M5 连接器的文章来源。这两个任务的代码在外置盘上，需要 owner 在系统设置中给 `/bin/bash`
+  完全磁盘访问权限（系统安全设置，由 owner 本人操作），或在 M5 中以同样的部署方式重新安排。
 
 ## 回滚
 
