@@ -365,6 +365,36 @@ def run_host(baseline_path: pathlib.Path, collectors: dict = HOST_COLLECTORS, st
     return (3 if breaches else 0), result
 
 
+def _load_history(state: pathlib.Path) -> list[dict] | None:
+    """Persisted samples, [] when absent, None when unreadable or malformed."""
+    if not state.exists():
+        return []
+    try:
+        history = json.loads(state.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(history, list) or not all(isinstance(e, dict) for e in history):
+        return None
+    return history
+
+
+def run_portal(url: str, state: pathlib.Path, probe=portal_probe) -> tuple[int, dict]:
+    """One probe; unreadable history is a monitoring gap and is replaced. The state is written atomically."""
+    history = _load_history(state)
+    corrupt = history is None
+    history = [*(history or []), probe(url)][-2 * PORTAL_WINDOW:]
+    breaches = ["monitoring_gap:portal"] if corrupt else evaluate_portal(history)
+    keep = history[-1:] if corrupt else after_gap(history)
+    temp = state.with_name(f".{state.name}.{os.getpid()}.tmp")
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(keep, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(temp, state)
+    return (3 if breaches else 0), {"status": "breach" if breaches else "ok", "breaches": breaches, "last": history[-1]}
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="mode", required=True)
@@ -390,13 +420,9 @@ def main(argv: list[str]) -> int:
         print(json.dumps(result))
         return code
 
-    state = pathlib.Path(a.state)
-    history = json.loads(state.read_text()) if state.exists() else []
-    history = [*history, portal_probe(a.url)][-2 * PORTAL_WINDOW:]
-    breaches = evaluate_portal(history)
-    state.write_text(json.dumps(after_gap(history)))
-    print(json.dumps({"status": "breach" if breaches else "ok", "breaches": breaches, "last": history[-1]}))
-    return 3 if breaches else 0
+    code, result = run_portal(a.url, pathlib.Path(a.state))
+    print(json.dumps(result))
+    return code
 
 
 if __name__ == "__main__":
