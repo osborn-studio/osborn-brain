@@ -37,6 +37,7 @@ MAX_IO_AWAIT_MS = 20.0
 PORTAL_LATENCY_LIMIT_S = 2.3  # 2x the 2026-09-27 p95 from the Mac
 PORTAL_WINDOW = 10
 PORTAL_TIMEOUT_S = 15
+PORTAL_MAX_INTERVAL_S = 600  # checks run every 5 minutes; a longer silence is a monitoring gap
 PORTAL_MAX_BYTES = 4 * 1024**2
 KEYCLOAK = "public-zone-keycloak-db-1"
 BRAIN_DATA = "/var/lib/osborn-brain"
@@ -173,7 +174,23 @@ def _available(entry: dict) -> bool:
     return isinstance(status, int) and 200 <= status < 400
 
 
+def _interrupted(history: list[dict]) -> bool:
+    if len(history) < 2:
+        return False
+    earlier, later = history[-2].get("at"), history[-1].get("at")
+    if not isinstance(earlier, (int, float)) or not isinstance(later, (int, float)):
+        return True
+    return later - earlier > PORTAL_MAX_INTERVAL_S or later < earlier
+
+
+def after_gap(history: list[dict]) -> list[dict]:
+    """The history to keep: after an interruption the window restarts at the newest sample."""
+    return history[-1:] if _interrupted(history) else history
+
+
 def evaluate_portal(history: list[dict]) -> list[str]:
+    if _interrupted(history):
+        return ["monitoring_gap:portal"]
     breaches = []
     if len(history) >= 2 and not any(_available(e) for e in history[-2:]):
         breaches.append("portal_unavailable")
@@ -313,7 +330,7 @@ def portal_probe(url: str, opener=urllib.request.urlopen) -> dict:
     thread.start()
     thread.join(PORTAL_TIMEOUT_S)
     status = outcome.get("status") if not thread.is_alive() else None
-    return {"status": status, "seconds": round(time.monotonic() - started, 3)}
+    return {"status": status, "seconds": round(time.monotonic() - started, 3), "at": time.time()}
 
 
 def _stop_brain() -> bool:
@@ -376,8 +393,8 @@ def main(argv: list[str]) -> int:
     state = pathlib.Path(a.state)
     history = json.loads(state.read_text()) if state.exists() else []
     history = [*history, portal_probe(a.url)][-2 * PORTAL_WINDOW:]
-    state.write_text(json.dumps(history))
     breaches = evaluate_portal(history)
+    state.write_text(json.dumps(after_gap(history)))
     print(json.dumps({"status": "breach" if breaches else "ok", "breaches": breaches, "last": history[-1]}))
     return 3 if breaches else 0
 

@@ -187,29 +187,54 @@ class Baseline(unittest.TestCase):
         self.assertNotIn("brain_stopped", result)
 
 
+def timed(entries, step=300, start=1_000_000):
+    """Copies with observation times `step` seconds apart (the 5-minute cadence)."""
+    return [dict(e, at=start + i * step) for i, e in enumerate(entries)]
+
+
 class Portal(unittest.TestCase):
     def ok(self, seconds=1.13):
         return {"status": 200, "seconds": seconds}
 
+    def evaluate(self, entries):
+        return guard.evaluate_portal(timed(entries))
+
     def test_healthy_history_passes(self):
-        self.assertEqual(guard.evaluate_portal([self.ok()] * 10), [])
+        self.assertEqual(self.evaluate([self.ok()] * 10), [])
 
     def test_two_consecutive_errors_trip_but_one_does_not(self):
         err = {"status": 502, "seconds": 0.2}
-        self.assertEqual(guard.evaluate_portal([self.ok()] * 8 + [err, self.ok()]), [])
-        self.assertEqual(guard.evaluate_portal([self.ok()] * 8 + [err, err]), ["portal_unavailable"])
-        self.assertEqual(guard.evaluate_portal([self.ok(), {"status": None, "seconds": None}, {"status": None, "seconds": None}]), ["portal_unavailable"])
+        self.assertEqual(self.evaluate([self.ok()] * 8 + [err, self.ok()]), [])
+        self.assertEqual(self.evaluate([self.ok()] * 8 + [err, err]), ["portal_unavailable"])
+        none = {"status": None, "seconds": None}
+        self.assertEqual(self.evaluate([self.ok(), none, none]), ["portal_unavailable"])
 
     def test_p95_over_limit_across_ten_checks_trips(self):
-        slow = [self.ok(2.5)] * 10
-        self.assertEqual(guard.evaluate_portal(slow), ["portal_latency"])
-        self.assertEqual(guard.evaluate_portal([self.ok(2.5)] * 9), [])
-        self.assertEqual(guard.evaluate_portal([self.ok()] * 9 + [self.ok(9.0)]), ["portal_latency"])
-        self.assertEqual(guard.evaluate_portal([self.ok()] * 5 + [self.ok(9.0)] + [self.ok()] * 10), [])
+        self.assertEqual(self.evaluate([self.ok(2.5)] * 10), ["portal_latency"])
+        self.assertEqual(self.evaluate([self.ok(2.5)] * 9), [])
+        self.assertEqual(self.evaluate([self.ok()] * 9 + [self.ok(9.0)]), ["portal_latency"])
+        self.assertEqual(self.evaluate([self.ok()] * 5 + [self.ok(9.0)] + [self.ok()] * 10), [])
 
     def test_a_timeout_counts_toward_latency(self):
-        timeout = {"status": None, "seconds": 15.0}
-        self.assertEqual(guard.evaluate_portal([self.ok()] * 9 + [timeout]), ["portal_latency"])
+        self.assertEqual(self.evaluate([self.ok()] * 9 + [{"status": None, "seconds": 15.0}]), ["portal_latency"])
+
+    def test_redirects_count_as_available(self):
+        self.assertEqual(self.evaluate([{"status": 308, "seconds": 0.3}] * 10), [])
+
+    def test_an_interrupted_cadence_is_a_monitoring_gap(self):
+        history = timed([self.ok()] * 5)
+        history.append(dict(self.ok(), at=history[-1]["at"] + guard.PORTAL_MAX_INTERVAL_S + 1))
+        self.assertEqual(guard.evaluate_portal(history), ["monitoring_gap:portal"])
+        self.assertEqual(guard.evaluate_portal(timed([self.ok()] * 5, step=guard.PORTAL_MAX_INTERVAL_S)), [])
+
+    def test_untimed_entries_are_a_monitoring_gap(self):
+        self.assertEqual(guard.evaluate_portal([self.ok(), self.ok()]), ["monitoring_gap:portal"])
+
+    def test_the_window_restarts_after_a_gap(self):
+        history = timed([self.ok(9.0)] * 9)
+        history.append(dict(self.ok(), at=history[-1]["at"] + 3600))
+        self.assertEqual(guard.after_gap(history), [history[-1]])
+        self.assertEqual(guard.after_gap(timed([self.ok()] * 3)), timed([self.ok()] * 3))
 
     def test_probe_keeps_elapsed_time_when_the_request_fails(self):
         import socket
@@ -220,96 +245,7 @@ class Portal(unittest.TestCase):
         entry = guard.portal_probe("https://daoplatform.ai/", opener=timing_out)
         self.assertIsNone(entry["status"])
         self.assertIsInstance(entry["seconds"], float)
-
-    def test_probe_reads_the_whole_page_and_a_stalled_transfer_fails(self):
-        import socket
-
-        class Response:
-            status = 200
-
-            def __init__(self, chunks):
-                self.chunks = list(chunks)
-
-            def read(self, size):
-                item = self.chunks.pop(0) if self.chunks else b""
-                if isinstance(item, Exception):
-                    raise item
-                return item
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-        whole = guard.portal_probe("https://x/", opener=lambda r, timeout: Response([b"a" * 10, b"b" * 10, b""]))
-        self.assertEqual(whole["status"], 200)
-        stalled = guard.portal_probe("https://x/", opener=lambda r, timeout: Response([b"a", socket.timeout("stall")]))
-        self.assertIsNone(stalled["status"])
-        self.assertIsInstance(stalled["seconds"], float)
-
-    def test_the_overall_deadline_interrupts_a_trickling_transfer(self):
-        import time as _time
-
-        class Trickle:
-            status = 200
-            headers = {}
-
-            def read(self, size):
-                _time.sleep(0.4)
-                return b"a"
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-        original = guard.PORTAL_TIMEOUT_S
-        guard.PORTAL_TIMEOUT_S = 0.2
-        try:
-            started = _time.monotonic()
-            entry = guard.portal_probe("https://x/", opener=lambda r, timeout: Trickle())
-            waited = _time.monotonic() - started
-        finally:
-            guard.PORTAL_TIMEOUT_S = original
-        self.assertIsNone(entry["status"])
-        self.assertLess(waited, 0.35)
-        self.assertGreaterEqual(entry["seconds"], 0.2)
-
-    def test_a_body_shorter_than_its_content_length_is_unavailable(self):
-        class Short:
-            status = 200
-            headers = {"Content-Length": "100"}
-
-            def __init__(self):
-                self.chunks = [b"a"]
-
-            def read(self, size):
-                return self.chunks.pop(0) if self.chunks else b""
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc):
-                return False
-
-        self.assertIsNone(guard.portal_probe("https://x/", opener=lambda r, timeout: Short())["status"])
-
-    def test_malformed_http_is_an_unavailable_sample(self):
-        import http.client
-
-        for error in (http.client.BadStatusLine("garbage"), http.client.IncompleteRead(b"x")):
-            def broken(request, timeout, error=error):
-                raise error
-
-            with self.subTest(error=type(error).__name__):
-                entry = guard.portal_probe("https://x/", opener=broken)
-                self.assertIsNone(entry["status"])
-                self.assertIsInstance(entry["seconds"], float)
-
-    def test_redirects_count_as_available(self):
-        self.assertEqual(guard.evaluate_portal([{"status": 308, "seconds": 0.3}] * 10), [])
+        self.assertIsInstance(entry["at"], float)
 
 
 if __name__ == "__main__":

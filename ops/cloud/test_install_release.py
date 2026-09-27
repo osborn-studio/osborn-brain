@@ -267,6 +267,30 @@ class Scratch(unittest.TestCase):
             self.assertEqual(list(base.iterdir()), [])
 
 
+class Headroom(unittest.TestCase):
+    def test_room_for_a_backup_and_a_compatibility_copy_before_stopping(self):
+        db = 2 * 1024**3
+        self.assertTrue(ir.enough_headroom(free=2 * db + ir.HEADROOM_MARGIN_BYTES, database=db))
+        self.assertFalse(ir.enough_headroom(free=2 * db + ir.HEADROOM_MARGIN_BYTES - 1, database=db))
+        self.assertFalse(ir.enough_headroom(free=5 * 1024**3 - 1, database=db + 512 * 1024**2))
+
+
+class StreamingFingerprint(unittest.TestCase):
+    def test_fingerprint_is_stable_order_aware_and_does_not_fetch_all(self):
+        with tempfile.TemporaryDirectory() as d:
+            db_path = pathlib.Path(d) / "brain.sqlite"
+            db = sqlite3.connect(db_path)
+            db.execute("create table t (id integer primary key, v text)")
+            db.executemany("insert into t values (?, ?)", [(i, f"row-{i}") for i in range(5000)])
+            db.commit()
+            db.close()
+            self.assertEqual(ir.fingerprint(db_path), ir.fingerprint(db_path))
+            source = (HERE / "install_release.py").read_text()
+            body = source[source.index("def fingerprint("):source.index("def paused(")]
+            self.assertNotIn("fetchall", body)
+            self.assertNotIn("sorted(", body)
+
+
 class Identifiers(unittest.TestCase):
     def test_label_and_release_id(self):
         ir.check_label("m2-2026-09")

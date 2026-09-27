@@ -86,6 +86,7 @@ MAX_INODE_USE = 0.50
 MAX_BRAIN_VOLUME_USE = 0.80
 MIN_MEM_AVAILABLE_BYTES = 3 * 1024**3
 FILE_SIZE_LIMIT = 4 * 1024**3
+HEADROOM_MARGIN_BYTES = 256 * 1024**2
 
 
 class InstallError(Exception):
@@ -236,21 +237,35 @@ def drift(rendered: dict[str, str], live: dict[str, str | None]) -> list[str]:
 
 
 def fingerprint(db_path: P) -> str:
-    """Schema, headers and every row of a SQLite file (read-only)."""
+    """Schema, headers and every row of a SQLite file, hashed row by row (bounded memory, read-only)."""
+    digest = hashlib.sha256()
+
+    def feed(value) -> None:
+        digest.update(repr(value).encode())
+        digest.update(b"\n")
+
     with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as db:
         if db.execute("pragma integrity_check").fetchone()[0] != "ok":
             fail("sqlite_integrity")
-        tables = db.execute("select name, sql from sqlite_master where type='table' order by name").fetchall()
-        rows = []
-        for name, sql in tables:
-            quoted = '"' + name.replace('"', '""') + '"'
-            rows.append((name, sql, sorted(repr(r) for r in db.execute(f"select * from {quoted}"))))
-        schema = db.execute(
+        for key in ("user_version", "application_id", "page_size", "auto_vacuum"):
+            feed(db.execute(f"pragma {key}").fetchone())
+        for row in db.execute(
             "select type, name, tbl_name, sql from sqlite_master where name not in "
             "('events_bridge_lookup','events_source_access_lookup') order by type, name"
-        ).fetchall()
-        headers = [db.execute(f"pragma {k}").fetchone() for k in ("user_version", "application_id", "page_size", "auto_vacuum")]
-    return hashlib.sha256(repr((headers, schema, rows)).encode()).hexdigest()
+        ):
+            feed(row)
+        tables = list(db.execute("select name, sql from sqlite_master where type='table' order by name"))
+        for name, sql in tables:
+            feed((name, sql))
+            quoted = '"' + name.replace('"', '""') + '"'
+            for row in db.execute(f"select * from {quoted}"):
+                feed(row)
+    return digest.hexdigest()
+
+
+def enough_headroom(free: int, database: int) -> bool:
+    """Room on the Brain volume for the deployment backup plus one compatibility copy."""
+    return free >= 2 * database + HEADROOM_MARGIN_BYTES
 
 
 def paused(db_path: P) -> bool:
@@ -446,6 +461,13 @@ def verify_compatibility(source: P, releases: list[P], work: P, uid: int, gid: i
         src.backup(dst)
     os.chmod(probe, 0o600)
     os.chown(probe, uid, gid)
+    try:
+        _open_with_each(probe, releases, work)
+    finally:
+        probe.unlink(missing_ok=True)
+
+
+def _open_with_each(probe: P, releases: list[P], work: P) -> None:
     initial = fingerprint(probe)
     for root in releases:
         code = (
@@ -534,7 +556,18 @@ def main(argv: list[str]) -> int:
         return verify_and_switch(a, release, rendered, live, cloud, current_release, reused, work, uid, gid)
 
 
+def database_bytes() -> int:
+    return sum(p.stat().st_size for p in (STATE / "brain.sqlite", STATE / "brain.sqlite-wal") if p.exists())
+
+
+def free_bytes(path: P) -> int:
+    info = os.statvfs(path)
+    return info.f_bavail * info.f_frsize
+
+
 def verify_and_switch(a, release, rendered, live, cloud, current_release, reused, work, uid, gid) -> int:
+    if not enough_headroom(free_bytes(DATA), database_bytes()):
+        fail("insufficient_headroom")
     verify_release(release, a.release_id, work)
     old_bytes = CONFIG.read_bytes()
     config = plan_config(json.loads(old_bytes), str(release))
@@ -549,6 +582,8 @@ def verify_and_switch(a, release, rendered, live, cloud, current_release, reused
 
 
 def switch(release_id, release, rendered, live, old_bytes, config, cloud, work, uid, gid) -> int:
+    if not enough_headroom(free_bytes(DATA), database_bytes()):
+        fail("insufficient_headroom")
     containers = container_identity()
     config_stat = CONFIG.stat()
     old_logrotate = LOGROTATE.read_bytes() if LOGROTATE.exists() else None

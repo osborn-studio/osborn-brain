@@ -48,7 +48,9 @@ python3 -I install_release.py ...
 
 - 前置：root、systemd ≥ 255、Brain 运行中且 `PrivateNetwork=yes`、内存 2 GiB、CPU 60%、
   数据在 `data.img` loop 卷上、无待 reload 单元、配置 0600、**Brain 处于硬暂停**、
-  三个服务账号互不相同，以及 M0 阈值（根盘 ≥ 20 GB、inode ≤ 50%、Brain 卷 ≤ 80%、可用内存 ≥ 3 GiB）。
+  三个服务账号互不相同，以及 M0 阈值（根盘 ≥ 20 GB、inode ≤ 50%、Brain 卷 ≤ 80%、可用内存 ≥ 3 GiB）；
+  Brain 卷还须至少留出“数据库大小 × 2 + 256 MB”，容纳部署备份与一次兼容性副本，否则在停机前拒绝。
+  兼容性副本用完即删，数据库指纹逐行流式计算，不把整个库读进内存。
 - 压缩包：sha256 必须匹配；只允许 `release/`、`cloud/` 下的普通文件和目录，拒绝链接、
   越界路径、`._*` 元数据和可写权限。
 - 出网中继不在本流程内：压缩包里的出网脚本或单元与已安装的不一致时直接拒绝。
@@ -75,7 +77,9 @@ python3 -I guard.py host --baseline <file> [--stop-on-breach]
 python3 -I ops/cloud/guard.py portal --url https://daoplatform.ai/ --state <file>
 ```
 
-返回 0 表示在阈值内，3 表示越线。拿不到测量值同样视为越线。`--stop-on-breach` 只会执行
+返回 0 表示在阈值内，3 表示越线。拿不到测量值同样视为越线；主机侧只采用 15 分钟内、
+间隔连续的 sysstat 样本。门户检查每条记录带时间，两次间隔超过 10 分钟（例如 Mac 休眠）判为
+监控缺口，窗口从最新一次重新累计。`--stop-on-breach` 只会执行
 `systemctl stop osborn-brain`。
 
 ## 验证
@@ -89,5 +93,7 @@ python3 -I ops/cloud/guard.py portal --url https://daoplatform.ai/ --state <file
 ## 已知限制
 
 - 首次在全新主机上搭建（用户、loop 卷、出网凭证）不在本流程内；独立实例或灾备需要另写初始化脚本（M4）。
+  搭建时须预先创建 `state/logs/service.stdout.log` 与 `service.stderr.log`（归 Brain 用户、0600）：
+  否则 systemd 会以 root 身份创建它们，runtime 的私有文件检查会以 `unsafe_file` 拒绝启动。
 - 云端改用 DeepSeek 后，配置仍然要求带一个 claude 二进制（线上 233 MB）；可在后续让它按 provider 变为可选。
 - CI 主机形态是模拟的，不能代替 M2 在 Daoplatform 上的预演。

@@ -162,6 +162,10 @@ def provision(archive: pathlib.Path, sha256: str, release_id: str) -> pathlib.Pa
     }
     ir.write_new(STATE / "config/runtime.json", json.dumps(config).encode(), 0o600, (uid, gid))
     ir.write_new(STATE / "config/local-console.json", json.dumps({"schema_version": 1, "port": 43127, "concurrency": 1}).encode(), 0o600, (uid, gid))
+    # systemd would create the append: logs as root, which the runtime's private-tree check
+    # rejects; the live host has them pre-created and owned by the Brain user.
+    for name in ("service.stdout.log", "service.stderr.log"):
+        ir.write_new(STATE / "logs" / name, b"", 0o600, (uid, gid))
 
     step("install the repository's units for release A (egress relays stubbed)")
     rendered = ir.render_units(cloud, uid, str(release_a))
