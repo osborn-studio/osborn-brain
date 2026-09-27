@@ -126,7 +126,9 @@ def provision(archive: pathlib.Path, sha256: str, release_id: str) -> pathlib.Pa
         directory.mkdir(mode=0o700, exist_ok=True)
         os.chown(directory, uid, gid)
     pins = json.loads((REPO / "config/local-curator-package.json").read_text())
-    python_version = run("/usr/bin/python3", "--version").stdout.split()[1]
+    # The runtime rejects symlinked dependency paths; Ubuntu's /usr/bin/python3 is one.
+    python = os.path.realpath("/usr/bin/python3")
+    python_version = run(python, "--version").stdout.split()[1]
     config = {
         "schema_version": 1,
         "service": {"label": "com.osborn.brain-local", "uid": uid, "port": 43127},
@@ -137,7 +139,7 @@ def provision(archive: pathlib.Path, sha256: str, release_id: str) -> pathlib.Pa
         "dependencies": {
             "bun": {"path": str(BASE / "bin/bun"), "version": "1.3.13"},
             "claude": {"path": str(BASE / "bin/claude"), "version": "2.1.261"},
-            "python": {"path": "/usr/bin/python3", "version": python_version},
+            "python": {"path": python, "version": python_version},
             "curator": {
                 "package_root": f"{release_a}/curator",
                 "release_manifest": f"{release_a}/curator-release/release.json",
