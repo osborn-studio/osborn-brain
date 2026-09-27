@@ -248,6 +248,54 @@ class Portal(unittest.TestCase):
         self.assertIsNone(stalled["status"])
         self.assertIsInstance(stalled["seconds"], float)
 
+    def test_the_overall_deadline_interrupts_a_trickling_transfer(self):
+        import time as _time
+
+        class Trickle:
+            status = 200
+            headers = {}
+
+            def read(self, size):
+                _time.sleep(0.4)
+                return b"a"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        original = guard.PORTAL_TIMEOUT_S
+        guard.PORTAL_TIMEOUT_S = 0.2
+        try:
+            started = _time.monotonic()
+            entry = guard.portal_probe("https://x/", opener=lambda r, timeout: Trickle())
+            waited = _time.monotonic() - started
+        finally:
+            guard.PORTAL_TIMEOUT_S = original
+        self.assertIsNone(entry["status"])
+        self.assertLess(waited, 0.35)
+        self.assertGreaterEqual(entry["seconds"], 0.2)
+
+    def test_a_body_shorter_than_its_content_length_is_unavailable(self):
+        class Short:
+            status = 200
+            headers = {"Content-Length": "100"}
+
+            def __init__(self):
+                self.chunks = [b"a"]
+
+            def read(self, size):
+                return self.chunks.pop(0) if self.chunks else b""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        self.assertIsNone(guard.portal_probe("https://x/", opener=lambda r, timeout: Short())["status"])
+
     def test_malformed_http_is_an_unavailable_sample(self):
         import http.client
 

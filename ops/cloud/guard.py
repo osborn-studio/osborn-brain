@@ -21,6 +21,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -275,26 +276,44 @@ def host_sample(collectors: dict = HOST_COLLECTORS) -> dict:
     return sample
 
 
-def portal_probe(url: str, opener=urllib.request.urlopen) -> dict:
-    """One GET of the whole page (bounded), comparable to the total-request baseline.
+def _fetch(url: str, opener) -> int:
+    """GET the whole page (bounded); return its status or raise. Runs in a worker thread."""
+    with opener(urllib.request.Request(url, method="GET"), timeout=PORTAL_TIMEOUT_S) as response:
+        received = 0
+        while chunk := response.read(64 * 1024):
+            received += len(chunk)
+            if received > PORTAL_MAX_BYTES:
+                raise ValueError("portal_body_too_large")
+        declared = (getattr(response, "headers", None) or {}).get("Content-Length")
+        if declared is not None and declared.strip().isdigit() and int(declared) != received:
+            raise ValueError("portal_body_truncated")
+        return response.status
 
-    A failed, malformed, stalled or timed-out request is an unavailable sample that keeps
-    its elapsed time, so it counts toward both the availability and the latency checks.
+
+def portal_probe(url: str, opener=urllib.request.urlopen) -> dict:
+    """One GET of the whole page, comparable to the M0 total-request baseline.
+
+    The overall deadline covers the entire transfer: the fetch runs in a daemon thread
+    and a slow, trickling or stuck transfer is abandoned at PORTAL_TIMEOUT_S. Failed,
+    malformed, truncated and timed-out requests are unavailable samples that keep their
+    elapsed time, so they count toward both the availability and the latency checks.
     """
     started = time.monotonic()
-    elapsed = lambda: round(time.monotonic() - started, 3)  # noqa: E731
-    try:
-        with opener(urllib.request.Request(url, method="GET"), timeout=PORTAL_TIMEOUT_S) as response:
-            received = 0
-            while chunk := response.read(64 * 1024):
-                received += len(chunk)
-                if received > PORTAL_MAX_BYTES or time.monotonic() - started > PORTAL_TIMEOUT_S:
-                    raise TimeoutError("portal_transfer_bound")
-            return {"status": response.status, "seconds": elapsed()}
-    except urllib.error.HTTPError as error:
-        return {"status": error.code, "seconds": elapsed()}
-    except (OSError, ValueError, http.client.HTTPException):
-        return {"status": None, "seconds": elapsed()}
+    outcome: dict = {}
+
+    def worker() -> None:
+        try:
+            outcome["status"] = _fetch(url, opener)
+        except urllib.error.HTTPError as error:
+            outcome["status"] = error.code
+        except (OSError, ValueError, http.client.HTTPException):
+            outcome["status"] = None
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    thread.join(PORTAL_TIMEOUT_S)
+    status = outcome.get("status") if not thread.is_alive() else None
+    return {"status": status, "seconds": round(time.monotonic() - started, 3)}
 
 
 def _stop_brain() -> bool:
