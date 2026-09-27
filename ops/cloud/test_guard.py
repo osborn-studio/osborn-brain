@@ -70,6 +70,29 @@ Average:        all      0.96      0.25      0.79      0.15      0.00     80.00
 """
 
 
+# Daoplatform's sysstat (captured 2026-09-27) prints DEV as the last column.
+SAR_DISK_DEV_LAST = """Linux 6.8.0-124-generic (VM-4-7-ubuntu) 	2026-09-27 	_x86_64_	(2 CPU)
+
+00:00:01          tps     rkB/s     wkB/s     dkB/s   areq-sz    aqu-sz     await     %util DEV
+22:10:01         7.60      0.00     75.49      0.00      9.94      0.01      0.75      0.25 vda
+22:20:01         0.20      0.00      3.21      0.00     15.90      0.00      2.30      0.04 loop0
+22:20:01         8.00      0.00     77.08      0.00      9.64      0.01      0.75      0.27 vda
+22:20:01         0.00      0.00      0.00      0.00      0.00      0.00      0.00      0.00 sr0
+Average:         8.37      8.22    114.04      0.00     14.61      0.01      0.87      0.29 vda
+"""
+
+
+class DeviceColumn(unittest.TestCase):
+    def test_dev_as_the_last_column_is_parsed(self):
+        samples = guard.parse_sar_await_samples(SAR_DISK_DEV_LAST, "vda")
+        self.assertEqual(samples, [(guard.datetime.datetime(2026, 9, 27, 22, 10, 1), 0.75),
+                                   (guard.datetime.datetime(2026, 9, 27, 22, 20, 1), 0.75)])
+        self.assertEqual(guard.recent(samples, guard.datetime.datetime(2026, 9, 27, 22, 25), 1), [0.75])
+
+    def test_dev_as_the_second_column_still_parses(self):
+        self.assertEqual(guard.parse_sar_await(SAR_DISK.format(w="3.00"), "vda"), 3.0)
+
+
 class Freshness(unittest.TestCase):
     NOW = guard.datetime.datetime(2026, 9, 27, 12, 15)
 
