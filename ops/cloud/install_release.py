@@ -280,6 +280,21 @@ def enough_headroom(free: int, database: int) -> bool:
     return free >= 2 * database + HEADROOM_MARGIN_BYTES
 
 
+def normalize_sidecars(state: P, uid: int, gid: int) -> None:
+    """Root-side SQLite reads of a stopped database can recreate -wal/-shm as root; the runtime
+    refuses to start with files it does not own (unsafe_file), so hand them back first."""
+    for suffix in ("-wal", "-shm", "-journal"):
+        path = state / f"brain.sqlite{suffix}"
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            fail("sqlite_sidecar_unsafe")
+        os.chown(path, uid, gid, follow_symlinks=False)
+        os.chmod(path, 0o600)
+
+
 def paused(db_path: P) -> bool:
     with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as db:
         row = db.execute("select pause_intent from control where singleton = 1").fetchone()
@@ -654,6 +669,7 @@ def switch(release_id, release, rendered, live, old_bytes, config, cloud, work, 
                 write_new(units / name, live[name].encode(), 0o600)
         with closing(sqlite3.connect(f"file:{STATE / 'brain.sqlite'}?mode=ro", uri=True)) as src, closing(sqlite3.connect(backup / "brain.sqlite")) as dst:
             src.backup(dst)
+        normalize_sidecars(STATE, uid, gid)
         os.chmod(backup / "brain.sqlite", 0o600)
         # The exact data being migrated: the stopped database, not the earlier live copy.
         if not paused(backup / "brain.sqlite"):
@@ -670,6 +686,7 @@ def switch(release_id, release, rendered, live, old_bytes, config, cloud, work, 
         if prop("osborn-brain", "LimitFSIZE") != str(FILE_SIZE_LIMIT):
             fail("file_size_limit_not_applied")
         restarts = prop("osborn-brain", "NRestarts")
+        normalize_sidecars(STATE, uid, gid)
         run("systemctl", "start", "osborn-brain")
         pid = prop("osborn-brain", "MainPID")
         if pid == "0":
@@ -722,6 +739,7 @@ def rollback(changed, backup, live, old_bytes, config_stat, old_logrotate, uid, 
             else:
                 replace_atomic(LOGROTATE, old_logrotate, 0o644)
         run("systemctl", "daemon-reload")
+        normalize_sidecars(STATE, uid, gid)
         run("systemctl", "start", "osborn-brain")
         time.sleep(2)
         return "rolled_back_active" if run("systemctl", "is-active", "osborn-brain") == "active" else "rollback_incomplete_not_active"
