@@ -82,13 +82,32 @@ python3 -I ops/cloud/guard.py portal --url https://daoplatform.ai/ --state <file
 监控缺口，窗口从最新一次重新累计。`--stop-on-breach` 只会执行
 `systemctl stop osborn-brain`。
 
+## 修改云端加工设置（迁云 M6）
+
+`ops/cloud/configure_machine.py` 只改 `cloud_machine` 的三项：`max_jobs`（累计领取上限，1–2000）、
+`pending_feedback`、`budget`（预算账本）。其他配置原样保留。预算一经绑定不可替换（Brain 启动时绑定第一个
+预算 id，换 id 需另做显式迁移），重复提交相同值是空操作。
+
+```bash
+# 主机（root）：先预演，再执行；budget.json 为预算对象（字段见 SCALE-READINESS.md）
+python3 configure_machine.py --max-jobs 122 --pending-feedback on --budget-file budget.json --dry-run
+python3 configure_machine.py --max-jobs 122 --pending-feedback on --budget-file budget.json
+```
+
+流程与升级相同：主机门槛检查 → 用当前 release 校验新配置 → 停服务 → 备份配置与数据库 → 确认暂停 →
+原子替换配置 → 启动 → 稳定性、隔离、健康检查 → 仍处暂停。任何一步失败都会把配置和数据库一起恢复
+（启动时写入的预算绑定也随之撤销）并重启。执行后 Brain 仍是硬暂停；配置了预算的 runtime 启动时还会
+停止领取并加对账锁，需先经控制台提交对账、再恢复领取，最后解除暂停。
+
 ## 验证
 
 - `ops/cloud/test_*.py` 随 `bun run verify` 在 macOS 和 Linux 上运行，覆盖压缩包检查、单元渲染
   （与线上逐字节比对）、配置变更、M0 阈值、复用规则、确定性打包和阈值评估。
 - CI `cloud-install` 任务在一次性 Ubuntu 24.04 机器上按线上形态搭建主机：用户、loop 数据卷、仓库单元；
   出网中继替换为只接受连接即关闭的替身，不会连到 DeepSeek 或 PA。随后依次验证：启动 Brain 与健康检查、
-  单元无差异、预演、人为制造切换后失败并确认自动回退、真实升级、升级后无差异、拒绝重装当前版本。
+  单元无差异、预演、人为制造切换后失败并确认自动回退、真实升级、升级后无差异、拒绝重装当前版本；
+  再验证 `configure_machine.py`：预演不动服务、让新配置启动几秒后被杀一次并确认配置与数据库（含预算绑定）恢复、
+  真实修改后仍暂停且健康、重复执行为空操作、已绑定预算不可替换。
 
 ## 已知限制
 
