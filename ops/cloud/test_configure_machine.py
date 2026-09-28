@@ -116,6 +116,18 @@ class BudgetFileTest(unittest.TestCase):
                 cm.load_budget(self.write(value))
 
 
+class ActiveTest(unittest.TestCase):
+    def test_an_inactive_or_failed_unit_is_not_active_rather_than_an_error(self):
+        import subprocess
+        real = cm.subprocess.run
+        try:
+            for code, out, expected in ((0, "active\n", True), (3, "failed\n", False), (3, "inactive\n", False)):
+                cm.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, code, out, "")
+                self.assertIs(cm.brain_active(), expected)
+        finally:
+            cm.subprocess.run = real
+
+
 class ArgumentsTest(unittest.TestCase):
     def test_parses_settings(self):
         a = cm.parse_args(["--max-jobs", "122", "--pending-feedback", "on", "--dry-run"])

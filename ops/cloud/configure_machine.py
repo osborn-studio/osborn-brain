@@ -26,6 +26,7 @@ import pathlib
 import pwd
 import signal
 import sqlite3
+import subprocess
 import sys
 import time
 import uuid
@@ -106,6 +107,15 @@ def plan_machine_config(old: dict, max_jobs=None, pending_feedback=None, budget=
             machine["budget"] = json.loads(json.dumps(budget))
             changes.append("budget")
     return new, changes
+
+
+def brain_active() -> bool:
+    """`systemctl is-active` exits non-zero for a stopped or failed unit: that is an answer, not an error."""
+    try:
+        done = subprocess.run(["systemctl", "is-active", "osborn-brain"], text=True, capture_output=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return False
+    return done.stdout.strip() == "active"
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -189,7 +199,7 @@ def apply(config: dict, changes: list[str], old_bytes: bytes, live: dict, uid: i
             ir.fail("start_not_verified")
         for _ in range(3):
             time.sleep(5)
-            if ir.run("systemctl", "is-active", "osborn-brain") != "active" or ir.prop("osborn-brain", "MainPID") != pid \
+            if not brain_active() or ir.prop("osborn-brain", "MainPID") != pid \
                     or ir.prop("osborn-brain", "NRestarts") != restarts:
                 ir.fail("service_not_stable")
         if ir.prop("osborn-brain", "PrivateNetwork") != "yes" or ir.prop("osborn-brain", "MemoryMax") != "2147483648":
