@@ -49,6 +49,8 @@ export interface InstallOptions extends Destination {
   claude: string;
   claudeVersion: string;
   imaInbox?: ImaInboxConfig;
+  /** Single-writer handoff to the cloud (migration M6): drop ima_inbox; other config bytes unchanged. */
+  retireImaInbox?: boolean;
 }
 function inboxOption(value: ImaInboxConfig | undefined): ImaInboxConfig | undefined {
   if (value === undefined) return undefined;
@@ -336,6 +338,9 @@ function runtimeCheck(release: string, bun: string, config: string) {
 }
 export async function install(o: InstallOptions) {
   const requestedInbox = inboxOption(o.imaInbox);
+  if (o.retireImaInbox !== undefined && o.retireImaInbox !== true)
+    throw new Error("invalid_arguments");
+  if (o.retireImaInbox && requestedInbox) throw new Error("invalid_arguments");
   const c = context(o);
   normal(o.release);
   validateRelease(o.release, o.releaseId);
@@ -452,6 +457,13 @@ export async function install(o: InstallOptions) {
       if (!isDeepStrictEqual(old, expected)) throw new Error("incompatible_config");
       if (requestedInbox && !old.ima_inbox) {
         nextConfig = JSON.stringify({ ...old, ima_inbox: requestedInbox });
+        configStage = `${c.base}/.runtime-config-stage-${crypto.randomUUID()}.json`;
+        write(configStage, nextConfig);
+      }
+      if (o.retireImaInbox && old.ima_inbox) {
+        // Like enablement, the change is applied only after stop and rolls back with the release.
+        const { ima_inbox: _retired, ...retired } = old;
+        nextConfig = JSON.stringify(retired);
         configStage = `${c.base}/.runtime-config-stage-${crypto.randomUUID()}.json`;
         write(configStage, nextConfig);
       }

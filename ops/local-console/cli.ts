@@ -24,6 +24,7 @@ export function argumentsFor(args: string[]) {
             "ima-inbox-root",
             "ima-captured-after",
             "ima-interval-seconds",
+            "retire-ima-inbox",
           ]
         : command === "uninstall"
           ? ["python", "base", "home", "launchctl", "plutil"]
@@ -47,6 +48,11 @@ export function argumentsFor(args: string[]) {
     (flag) => values[flag] !== undefined,
   );
   if (hasInbox && (!values["ima-inbox-root"] || !values["ima-captured-after"]))
+    throw new Error("invalid_arguments");
+  if (
+    values["retire-ima-inbox"] !== undefined &&
+    (values["retire-ima-inbox"] !== "yes" || hasInbox)
+  )
     throw new Error("invalid_arguments");
   const interval = values["ima-interval-seconds"];
   if (
@@ -97,6 +103,7 @@ export async function main(args: string[]) {
           },
         }
       : {}),
+    ...(v["retire-ima-inbox"] === "yes" ? { retireImaInbox: true } : {}),
   });
 }
 if (import.meta.main) {

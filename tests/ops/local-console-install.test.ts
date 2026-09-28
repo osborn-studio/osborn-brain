@@ -355,8 +355,14 @@ test("installer CLI accepts explicit IMA root and cutoff together and rejects in
     ["install", ...flags, "--ima-interval-seconds", "0"],
     ["install", ...flags, "--ima-interval-seconds", "60.5"],
     ["uninstall", ...flags],
+    ["install", "--retire-ima-inbox", "no"],
+    ["install", ...flags, "--retire-ima-inbox", "yes"],
+    ["uninstall", "--retire-ima-inbox", "yes"],
   ])
     expect(() => argumentsFor(args)).toThrow("invalid_arguments");
+  expect(argumentsFor(["install", "--retire-ima-inbox", "yes"]).values["retire-ima-inbox"]).toBe(
+    "yes",
+  );
 });
 
 test("typed IMA settings reject malformed or unbounded values before installation writes", async () => {
@@ -443,6 +449,39 @@ test("explicit first inbox enablement changes config only after stop and rolls i
   expect(JSON.parse(readFileSync(configFile, "utf8")).ima_inbox).toEqual(imaInbox);
   expect(readFileSync(`${f.base}/current-release`, "utf8").trim()).toBe(f.next.id);
 }, 30_000);
+
+test("retiring the IMA inbox removes only ima_inbox after stop, is idempotent and exclusive", async () => {
+  const f = await pendingUpdateFixture();
+  const configFile = `${f.base}/data/config/runtime.json`;
+  const imaInbox = {
+    root: `${f.root}/offline-ima`,
+    captured_after: "2026-09-08T00:00:00.000Z",
+    interval_seconds: 60,
+  };
+  const options = { ...f.options, release: f.next.root, releaseId: f.next.id };
+  await install({ ...options, imaInbox });
+  const enabled = JSON.parse(readFileSync(configFile, "utf8"));
+  expect(enabled.ima_inbox).toEqual(imaInbox);
+  await expect(install({ ...options, imaInbox, retireImaInbox: true })).rejects.toThrow(
+    "invalid_arguments",
+  );
+  expect(JSON.parse(readFileSync(configFile, "utf8"))).toEqual(enabled);
+
+  writeFileSync(`${f.root}/fail-bootstrap`, "once", { mode: 0o600 });
+  await expect(install({ ...options, retireImaInbox: true })).rejects.toThrow(
+    "service_bootstrap_failed",
+  );
+  expect(JSON.parse(readFileSync(configFile, "utf8"))).toEqual(enabled);
+
+  await install({ ...options, retireImaInbox: true });
+  const { ima_inbox: _removed, ...rest } = enabled;
+  const retired = readFileSync(configFile, "utf8");
+  expect(JSON.parse(retired)).toEqual(rest);
+  await install({ ...options, retireImaInbox: true });
+  expect(readFileSync(configFile, "utf8")).toBe(retired);
+  await install(options);
+  expect(readFileSync(configFile, "utf8")).toBe(retired);
+}, 60_000);
 
 test("installed App is a native macOS application and repeated opens preserve running work", async () => {
   const f = fixture();

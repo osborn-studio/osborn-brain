@@ -333,6 +333,67 @@ def verify_tunnel_account() -> None:
         sshd_log.close()
 
 
+def budget_bindings() -> int:
+    with sqlite3.connect(f"file:{STATE / 'brain.sqlite'}?mode=ro", uri=True) as db:
+        return db.execute("SELECT count(*) FROM events WHERE json_extract(event_json,'$.aggregate_type')='pa_bridge' "
+                          "AND json_extract(event_json,'$.payload.decision')='machine_budget_binding'").fetchone()[0]
+
+
+def verify_configure() -> None:
+    """Migration M6: configure_machine.py changes only the worker settings and keeps Brain paused."""
+    budget = {
+        "id": "ci-budget", "model": "deepseek-flash", "limit_micro_cny": 1_000_000,
+        "input_micro_cny_per_million": 2_000_000, "output_micro_cny_per_million": 8_000_000,
+        "input_token_ceiling": 1_000_000, "tariff_version": "ci", "tariff_source": "https://example.invalid/tariff",
+    }
+    budget_file = DATA / "ci-budget.json"
+    budget_file.write_text(json.dumps(budget))
+    budget_file.chmod(0o600)
+
+    def configure(*args: str) -> tuple[int, dict]:
+        done = run(sys.executable, str(CLOUD / "configure_machine.py"), *args, check=False)
+        lines = done.stdout.strip().splitlines()
+        return done.returncode, (json.loads(lines[-1]) if lines else {"stderr": done.stderr[-500:]})
+
+    settings = ("--max-jobs", "5", "--pending-feedback", "on", "--budget-file", str(budget_file))
+    original = (STATE / "config/runtime.json").read_bytes()
+
+    step("4b. configure: dry run checks the new worker settings without touching the service")
+    pid = prop("MainPID")
+    code, out = configure(*settings, "--dry-run")
+    expect(code == 0 and out["status"] == "dry_run_verified" and out["changes"] == ["max_jobs", "pending_feedback", "budget"],
+           f"configure dry run ({out})")
+    expect((STATE / "config/runtime.json").read_bytes() == original and prop("MainPID") == pid, "dry run changed nothing")
+
+    step("4c. configure: a post-start failure restores config and database (no budget binding kept)")
+    override = UNITS / "osborn-brain.service.d/99-ci-memory.conf"
+    override.write_text("[Service]\nMemoryMax=1G\n")
+    run("systemctl", "daemon-reload")
+    code, out = configure(*settings)
+    expect(code == 1 and out["status"] == "rolled_back_active" and out["trigger"] == "isolation_not_preserved", f"configure rolled back ({out})")
+    override.unlink()
+    run("systemctl", "daemon-reload")
+    run("systemctl", "restart", "osborn-brain")
+    expect(wait_healthy(), "healthy again after the forced configure failure")
+    expect((STATE / "config/runtime.json").read_bytes() == original, "configuration bytes restored")
+    expect(budget_bindings() == 0, "the database was restored: no budget binding survived the rollback")
+    expect(ir.paused(STATE / "brain.sqlite"), "still paused after the configure rollback")
+
+    step("4d. configure: real change keeps Brain paused, healthy and isolated")
+    code, out = configure(*settings)
+    expect(code == 0 and out["status"] == "configured_paused" and out["other_containers_unchanged"] is True, f"configured ({out})")
+    machine = json.loads((STATE / "config/runtime.json").read_text())["cloud_machine"]
+    expect(machine["max_jobs"] == 5 and machine["pending_feedback"] is True and machine["budget"] == budget, "new worker settings in effect")
+    expect(wait_healthy() and ir.paused(STATE / "brain.sqlite"), "healthy and still paused after configure")
+    expect(budget_bindings() == 1, "the runtime bound itself to the configured budget")
+    code, out = configure(*settings)
+    expect(code == 0 and out["status"] == "unchanged", f"re-running the same settings is a no-op ({out})")
+    budget_file.write_text(json.dumps({**budget, "id": "ci-budget-2"}))
+    code, out = configure("--budget-file", str(budget_file))
+    expect(code == 2 and out["errors"] == ["budget_immutable"], f"a bound budget cannot be replaced ({out})")
+    budget_file.unlink()
+
+
 def main(argv: list[str]) -> int:
     if os.geteuid() != 0 or os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("refusing: CI-only script (root on a GitHub Actions runner)")
@@ -383,6 +444,8 @@ def main(argv: list[str]) -> int:
     with sqlite3.connect(f"file:{STATE / 'brain.sqlite'}?mode=ro", uri=True) as db:
         expect(db.execute("pragma integrity_check").fetchone()[0] == "ok", "database integrity after all steps")
     expect(not list(DATA.glob("install-*")), "no installer scratch data left on the Brain volume")
+
+    verify_configure()
 
     step("5. console bridge: host loopback reaches the private console; it never starts Brain")
     for name in ("osborn-brain-console.socket", "osborn-brain-console.service"):
