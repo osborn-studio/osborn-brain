@@ -366,11 +366,17 @@ def verify_configure() -> None:
     expect((STATE / "config/runtime.json").read_bytes() == original and prop("MainPID") == pid, "dry run changed nothing")
 
     step("4c. configure: a post-start failure restores config and database (no budget binding kept)")
-    override = UNITS / "osborn-brain.service.d/99-ci-memory.conf"
-    override.write_text("[Service]\nMemoryMax=1G\n")
+    # Invisible to the preflight (the running service is untouched): the next start alone is
+    # killed a few seconds in, after the new config has been written and the budget bound.
+    marker = pathlib.Path("/run/osborn-ci-configure-fail-once")
+    marker.write_text("once")
+    override = UNITS / "osborn-brain.service.d/99-ci-fail-once.conf"
+    override.write_text("[Service]\nExecStartPost=+/bin/sh -c 'if [ -e %s ]; then rm -f %s; "
+                        "(sleep 3; kill -9 \"$$MAINPID\") >/dev/null 2>&1 & fi'\n" % (marker, marker))
     run("systemctl", "daemon-reload")
     code, out = configure(*settings)
-    expect(code == 1 and out["status"] == "rolled_back_active" and out["trigger"] == "isolation_not_preserved", f"configure rolled back ({out})")
+    expect(code == 1 and out["status"] == "rolled_back_active" and out["trigger"] == "service_not_stable", f"configure rolled back ({out})")
+    expect(not marker.exists(), "the injected fault fired exactly once")
     override.unlink()
     run("systemctl", "daemon-reload")
     run("systemctl", "restart", "osborn-brain")

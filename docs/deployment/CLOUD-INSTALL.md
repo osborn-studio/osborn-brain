@@ -106,7 +106,7 @@ python3 configure_machine.py --max-jobs 122 --pending-feedback on --budget-file 
 - CI `cloud-install` 任务在一次性 Ubuntu 24.04 机器上按线上形态搭建主机：用户、loop 数据卷、仓库单元；
   出网中继替换为只接受连接即关闭的替身，不会连到 DeepSeek 或 PA。随后依次验证：启动 Brain 与健康检查、
   单元无差异、预演、人为制造切换后失败并确认自动回退、真实升级、升级后无差异、拒绝重装当前版本；
-  再验证 `configure_machine.py`：预演不动服务、人为制造启动后失败并确认配置与数据库（含预算绑定）恢复、
+  再验证 `configure_machine.py`：预演不动服务、让新配置启动几秒后被杀一次并确认配置与数据库（含预算绑定）恢复、
   真实修改后仍暂停且健康、重复执行为空操作、已绑定预算不可替换。
 
 ## 已知限制
