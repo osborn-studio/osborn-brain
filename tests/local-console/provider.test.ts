@@ -8,11 +8,13 @@ import envelopeSchema from "../../config/local-provider-result.schema.json" with
 import semanticSchema from "../../config/local-semantic-score.schema.json" with { type: "json" };
 import {
   ClaudeCliProvider,
+  normalizeProviderOutput,
   PROVIDER_DEFAULTS,
   type ProviderProcess,
   type ProviderRequest,
   type SpawnProvider,
   spawnClaudeProcess,
+  strictOutputValidator,
   validateProviderEnvelope,
 } from "../../src/local-console/provider.ts";
 
@@ -109,6 +111,24 @@ async function fixture(spawn: SpawnProvider = () => completed(), extra = {}) {
 }
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+describe("provider output normalization against the real semantic schema", () => {
+  it("drops a dimension's undeclared value_note (production 2026-09-28) but keeps scope strict", () => {
+    const validate = strictOutputValidator(semanticSchema);
+    const noisy = semanticOutput() as { dimensions: Record<string, unknown>[] };
+    noisy.dimensions[1] = { ...noisy.dimensions[1], value_note: "note" };
+    expect(validate(noisy)).toBe(false);
+    const normalized = normalizeProviderOutput(semanticSchema, noisy);
+    expect(validate(normalized)).toBe(true);
+    expect(normalized).toEqual(semanticOutput());
+    const scoped = semanticOutput() as { dimensions: { scope: Record<string, unknown> }[] };
+    scoped.dimensions[0] = {
+      ...scoped.dimensions[0],
+      scope: { ...scoped.dimensions[0]?.scope, extra: true },
+    } as never;
+    expect(validate(normalizeProviderOutput(semanticSchema, scoped))).toBe(false);
+  });
 });
 
 describe("T03 provider/semantic schema integration", () => {

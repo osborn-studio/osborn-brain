@@ -152,6 +152,124 @@ describe("DeepSeek provider", () => {
       expect(result.rawReceipt).not.toBeNull();
     }
   });
+  it("drops model notes the schema does not declare, keeping declared values and the raw receipt", async () => {
+    const result = await provider(
+      async () =>
+        new Response(
+          receipt({
+            choices: [
+              {
+                finish_reason: "stop",
+                message: { content: '{"answer":"ok","provider_note":"n"}' },
+              },
+            ],
+          }),
+        ),
+    ).execute(request, { onDispatch() {} });
+    expect(result.envelope.status).toBe("succeeded");
+    expect(result.envelope.output).toEqual({ answer: "ok" });
+    expect(new TextDecoder().decode(result.rawReceipt as Uint8Array)).toContain("provider_note");
+  });
+  it("prunes closed nested objects and tuple items, but keeps composite subschemas strict", async () => {
+    const closed = (props: Record<string, unknown>, required: string[]) => ({
+      type: "object",
+      additionalProperties: false,
+      required,
+      properties: props,
+    });
+    const nested = closed(
+      {
+        dimensions: {
+          type: "array",
+          minItems: 2,
+          maxItems: 2,
+          additionalItems: false,
+          items: [
+            closed({ id: { const: "a" }, value: { enum: [0, 1, 2, 3, null] } }, ["id", "value"]),
+            closed({ id: { const: "b" }, value: { enum: [0, 1, 2, 3, null] } }, ["id", "value"]),
+          ],
+        },
+        claims: {
+          anyOf: [{ type: "array", items: closed({ quote: { type: "string" } }, ["quote"]) }],
+        },
+      },
+      ["dimensions", "claims"],
+    );
+    const run = (output: unknown) =>
+      new DeepSeekProvider({
+        apiKey: "synthetic-test-key",
+        outputSchemas: { score: nested, curate: nested, synthesize: nested },
+        fetch: async () =>
+          new Response(
+            receipt({
+              choices: [{ finish_reason: "stop", message: { content: JSON.stringify(output) } }],
+            }),
+          ),
+        timeoutMs: 1000,
+      }).execute(request, { onDispatch() {} });
+    const ok = await run({
+      dimensions: [
+        { id: "a", value: 2, value_note: "x" },
+        { id: "b", value: null },
+      ],
+      claims: [{ quote: "q" }],
+    });
+    expect(ok.envelope.status).toBe("succeeded");
+    expect(ok.envelope.output).toEqual({
+      dimensions: [
+        { id: "a", value: 2 },
+        { id: "b", value: null },
+      ],
+      claims: [{ quote: "q" }],
+    });
+    const strict = await run({
+      dimensions: [
+        { id: "a", value: 2 },
+        { id: "b", value: 1 },
+      ],
+      claims: [{ quote: "q", quote_note: "x" }],
+    });
+    expect(strict.envelope.status).not.toBe("succeeded");
+  });
+  it("derives the curator filename from a well-formed content hash instead of trusting a copied hash", async () => {
+    const hash = "a".repeat(64);
+    const withSource = {
+      type: "object",
+      additionalProperties: false,
+      required: ["source"],
+      properties: {
+        source: {
+          type: "object",
+          additionalProperties: false,
+          required: ["content_hash", "filename"],
+          properties: {
+            content_hash: { type: "string", pattern: "^[0-9a-f]{64}$" },
+            filename: { type: "string" },
+          },
+        },
+      },
+    };
+    const run = (source: unknown) =>
+      new DeepSeekProvider({
+        apiKey: "synthetic-test-key",
+        outputSchemas: { score: withSource, curate: withSource, synthesize: withSource },
+        fetch: async () =>
+          new Response(
+            receipt({
+              choices: [
+                { finish_reason: "stop", message: { content: JSON.stringify({ source }) } },
+              ],
+            }),
+          ),
+        timeoutMs: 1000,
+      }).execute({ ...request, operation: "curate" }, { onDispatch() {} });
+    const fixed = await run({ content_hash: hash, filename: `${"a".repeat(80)}.md` });
+    expect(fixed.envelope.output).toEqual({
+      source: { content_hash: hash, filename: `${hash}.md` },
+    });
+    const unfixable = await run({ content_hash: "not-a-hash", filename: "x.md" });
+    expect(unfixable.envelope.status).not.toBe("succeeded");
+  });
   it("bounds response bytes", async () => {
     const result = await provider(
       async () => new Response("x".repeat(2 * 1024 * 1024 + 1)),

@@ -164,6 +164,59 @@ function invalidSchema(): never {
 }
 
 /** Require closed objects throughout the requested schema, including nested definitions. */
+/**
+ * Model outputs occasionally add explanatory keys the output schema does not declare (seen in
+ * production: a top-level `provider_note` or `evidence_gaps`, a dimension's `value_note`). Drop
+ * only such keys, and only where the schema closes an object with `additionalProperties: false`
+ * and lists its properties (recursing through declared properties and array/tuple items).
+ * Declared values are never altered; a subschema without its own closed property list (such as
+ * the claims' anyOf) is left untouched and stays fully strict. The raw provider receipt keeps the original bytes.
+ *
+ * A curator-style `source` with a well-formed `content_hash` also gets `filename` derived as
+ * `<content_hash>.md`: artifacts require exactly that, so trusting the model to re-type a
+ * 64-character hash adds failure without adding binding (`content_hash` itself stays checked).
+ */
+export function normalizeProviderOutput(schema: AnySchema, value: unknown): unknown {
+  const pruned = prune(schema, value);
+  const source = object(pruned) ? pruned.source : undefined;
+  const sourceSchema =
+    object(schema) && object(schema.properties) ? schema.properties.source : undefined;
+  if (
+    object(source) &&
+    object(sourceSchema) &&
+    object(sourceSchema.properties) &&
+    Object.hasOwn(sourceSchema.properties, "filename") &&
+    Object.hasOwn(sourceSchema.properties, "content_hash") &&
+    typeof source.content_hash === "string" &&
+    /^[0-9a-f]{64}$/.test(source.content_hash)
+  )
+    return {
+      ...(pruned as Record<string, unknown>),
+      source: { ...source, filename: `${source.content_hash}.md` },
+    };
+  return pruned;
+}
+function prune(schema: unknown, value: unknown): unknown {
+  if (!object(schema)) return value;
+  if (Array.isArray(value)) {
+    const items = schema.items;
+    if (Array.isArray(items))
+      return value.map((item, i) => (i < items.length ? prune(items[i], item) : item));
+    return object(items) ? value.map((item) => prune(items, item)) : value;
+  }
+  // A key outside a closed object's own property list is invalid whatever composite constraints
+  // (anyOf/oneOf/not) the object also carries, so dropping it cannot make invalid data valid.
+  // A composite schema without its own closed property list (e.g. the claims) is left untouched.
+  if (!object(value) || schema.additionalProperties !== false || !object(schema.properties))
+    return value;
+  const properties = schema.properties;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => Object.hasOwn(properties, key))
+      .map(([key, item]) => [key, prune(properties[key], item)]),
+  );
+}
+
 export function strictOutputValidator(
   schema: AnySchema,
 ): ValidateFunction<Record<string, unknown>> {
