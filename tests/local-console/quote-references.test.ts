@@ -8,7 +8,12 @@ import {
   validateCuratorResult,
 } from "../../src/local-console/curation.ts";
 import { imaSourceKey } from "../../src/local-console/ima-source.ts";
-import { ClaudeCliProvider, validateProviderEnvelope } from "../../src/local-console/provider.ts";
+import {
+  ClaudeCliProvider,
+  normalizeProviderOutput,
+  strictOutputValidator,
+  validateProviderEnvelope,
+} from "../../src/local-console/provider.ts";
 import {
   buildQuoteCatalog,
   CURATOR_WIRE_SCHEMA,
@@ -268,4 +273,36 @@ test("provider closed-schema validation accepts both wire versions and rejects m
         },
       }),
   ).not.toThrow();
+});
+
+test("production regression: model notes and a mistyped filename hash are normalized; evidence stays strict", () => {
+  const catalog = buildQuoteCatalog(
+    new TextEncoder().encode("First evidence line.\nSecond evidence line.\n"),
+  );
+  const validate = strictOutputValidator(CURATOR_WIRE_SCHEMA);
+  // 2026-09-28: DeepSeek added top-level notes and re-typed the 64-hex hash as 80 hex characters.
+  const noisy = {
+    ...wire(catalog),
+    evidence_gaps: ["note"],
+    provider_note: "note",
+    source: { ...wire(catalog).source, filename: `${"f".repeat(80)}.md` },
+  };
+  expect(validate(noisy)).toBe(false);
+  const normalized = normalizeProviderOutput(CURATOR_WIRE_SCHEMA, noisy);
+  expect(validate(normalized)).toBe(true);
+  expect(stableJson(normalized)).toBe(stableJson(wire(catalog)));
+  expect(resolveQuoteReferences(normalized, catalog).result.claims[0]?.quote).toBe(
+    "First evidence line.\n",
+  );
+  // Claims are a composite subschema: an unexpected key there is still rejected.
+  const claimNote = { ...wire(catalog), claims: [{ ...wire(catalog).claims[0], quote_note: "x" }] };
+  expect(validate(normalizeProviderOutput(CURATOR_WIRE_SCHEMA, claimNote))).toBe(false);
+  // The content hash is never repaired: a wrong one still fails source binding.
+  const otherHash = {
+    ...wire(catalog),
+    source: { ...wire(catalog).source, content_hash: "0".repeat(64) },
+  };
+  expect(() =>
+    resolveQuoteReferences(normalizeProviderOutput(CURATOR_WIRE_SCHEMA, otherHash), catalog),
+  ).toThrow("source_changed");
 });

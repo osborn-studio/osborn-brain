@@ -25,6 +25,27 @@ finishes. Exceptions durably pause processing for inspection. The console can
 pause/resume, but cannot submit local public batches or manually retry machine
 jobs. Shutdown stops polling and drains current work before closing the database.
 
+## Model output normalization
+
+Production review (2026-09-28): 4 of 68 automatic analyses failed validation. In every case the model
+returned the requested content but not exactly the requested structure. Three responses added an
+explanatory key the schema does not declare (`provider_note`, `evidence_gaps`, or a dimension's
+`value_note`). One re-typed the 64-hex source hash as 80 characters in `source.filename`, while its 22
+citations were all valid. There was no truncation: every response finished with `stop`, and the
+longest output in 143 calls was 5,159 of 8,192 tokens.
+
+`normalizeProviderOutput` (in `src/local-console/provider.ts`) runs before schema validation and makes
+two changes:
+
+- It drops only keys that a closed object (one with `additionalProperties: false` and its own property
+  list) does not declare. Declared values are never changed. Subschemas without their own closed
+  property list stay fully strict, and that includes the claims and each dimension's `scope`.
+- For a curator `source` with a well-formed `content_hash`, it sets `filename` to `<content_hash>.md`,
+  which is the only value artifacts accept anyway. The hash itself is never repaired, so a wrong hash
+  still fails source binding.
+
+The raw provider receipt keeps the original response bytes.
+
 ## Durable evidence
 
 Claim request IDs, source pins (without bodies), processing-start markers, immutable publication

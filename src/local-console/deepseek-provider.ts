@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { AnySchema, ValidateFunction } from "ajv";
 import { evaluateProviderCall } from "../security/provider-policy.ts";
 import {
+  normalizeProviderOutput,
   type PipelineProvider,
   PROVIDER_DEFAULTS,
   type ProviderEnvelope,
@@ -223,6 +224,7 @@ export class DeepSeekProvider implements PipelineProvider {
       } catch {
         return finish("failed", "invalid_json");
       }
+      output = normalizeProviderOutput(this.#schemas[request.operation], output);
       if (
         !object(output) ||
         !this.#validators[request.operation](output) ||
