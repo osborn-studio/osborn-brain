@@ -64,12 +64,12 @@ function fixture() {
 test("reserves atomically before dispatch, denies replay after restart, and rejects overspend", () => {
   const f = fixture();
   f.budget.reserve(f.request);
-  expect(f.budget.status().committed_micro_cny).toBe(9192);
+  expect(f.budget.status().committed_micro_cny).toBe(9193);
   const restarted = new MachineBudget(f.store, f.config);
   expect(() => restarted.reserve(f.request)).toThrow("budget_dispatch_replay");
   restarted.reserve({ ...f.request, run_id: "run2" });
   expect(() => restarted.reserve({ ...f.request, run_id: "run3" })).toThrow("budget_exhausted");
-  expect(restarted.status().committed_micro_cny).toBe(18384);
+  expect(restarted.status().committed_micro_cny).toBe(18386);
   expect(() => new MachineBudget(f.store, { ...f.config, limit_micro_cny: 999999 })).toThrow(
     "budget_config_conflict",
   );
@@ -82,6 +82,15 @@ test("known usage releases unused reservation once and does not assume cache dis
   f.budget.settle(f.request, reply);
   expect(f.budget.status().committed_micro_cny).toBe(300);
 });
+test("a failed (truncated) call that reports usage within the ceiling is charged that usage", () => {
+  const f = fixture();
+  f.budget.reserve(f.request);
+  // A response cut off at max_tokens 8192 reported 8193 completion tokens (2026-09-29).
+  f.budget.settle(f.request, f.reply({ input_tokens: 900, output_tokens: 8193 }, "failed"));
+  expect(f.budget.status().committed_micro_cny).toBe(9093);
+  expect(f.budget.canStart()).toBe(false); // synthetic limit; no violation record below
+  expect(f.store.latestBridgeRecord("machine_budget_violation", f.config.id)).toBeNull();
+});
 test("unknown outcome or mismatched receipt never refunds reservation", () => {
   for (const mode of ["unknown", "missing", "mismatched"]) {
     const f = fixture();
@@ -92,8 +101,16 @@ test("unknown outcome or mismatched receipt never refunds reservation", () => {
     );
     if (mode === "mismatched") Object.assign(reply.envelope, { input_hash: "wrong" });
     f.budget.settle(f.request, reply);
-    expect(f.budget.status().committed_micro_cny).toBe(9192);
+    expect(f.budget.status().committed_micro_cny).toBe(9193);
   }
+});
+test("output beyond what max_tokens 8192 can report (8193) is a violation", () => {
+  const f = fixture();
+  f.budget.reserve(f.request);
+  f.budget.settle(f.request, f.reply({ input_tokens: 10, output_tokens: 8194 }));
+  expect(() => f.budget.reserve({ ...f.request, run_id: "next" })).toThrow(
+    "budget_tariff_violation",
+  );
 });
 test("provider exceeding a configured token ceiling blocks subsequent dispatch", () => {
   const f = fixture();
@@ -111,8 +128,8 @@ test("changing budget ID cannot erase prior spend and reconciliation cannot decr
   expect(() => new MachineBudget(f.store, { ...f.config, id: "renamed" })).toThrow(
     "budget_rotation_requires_migration",
   );
-  expect(() => f.budget.reconcile(9192, 0, "proof")).toThrow("budget_invalid_reconciliation");
-  f.budget.reconcile(9192, 10000, "provider-statement-1");
+  expect(() => f.budget.reconcile(9193, 0, "proof")).toThrow("budget_invalid_reconciliation");
+  f.budget.reconcile(9193, 10000, "provider-statement-1");
   expect(f.budget.status().committed_micro_cny).toBe(10000);
 });
 

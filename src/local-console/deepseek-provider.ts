@@ -189,15 +189,8 @@ export class DeepSeekProvider implements PipelineProvider {
         parsed.choices.length !== 1
       )
         return finish("failed", "invalid_schema");
-      const choice = parsed.choices[0];
-      if (
-        !object(choice) ||
-        choice.finish_reason !== "stop" ||
-        !object(choice.message) ||
-        typeof choice.message.content !== "string" ||
-        choice.message.tool_calls !== undefined
-      )
-        return finish("failed", "invalid_schema");
+      // Record the model's reported usage before judging the choice, so a response cut off at
+      // max_tokens (still a failure) is charged what it cost instead of the full reservation.
       const usage: Record<string, number> = {};
       if (parsed.usage !== undefined) {
         if (!object(parsed.usage)) return finish("failed", "invalid_schema");
@@ -218,6 +211,15 @@ export class DeepSeekProvider implements PipelineProvider {
         actual_models: [parsed.model],
         usage: Object.keys(usage).length ? usage : null,
       };
+      const choice = parsed.choices[0];
+      if (
+        !object(choice) ||
+        choice.finish_reason !== "stop" ||
+        !object(choice.message) ||
+        typeof choice.message.content !== "string" ||
+        choice.message.tool_calls !== undefined
+      )
+        return finish("failed", "invalid_schema");
       let output: unknown;
       try {
         output = JSON.parse(choice.message.content);

@@ -16,6 +16,10 @@ export interface MachineBudgetConfig {
   tariff_source: string;
 }
 const integer = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) > 0;
+/** Requests use max_tokens 8192 (pinned by the egress relay), but a response cut off there is
+ * reported with one more completion token (observed 2026-09-29). The ledger reserves, admits
+ * and settles against the largest count max_tokens can produce; anything above is a violation. */
+export const MAX_REPORTED_OUTPUT_TOKENS = 8193;
 export class MachineBudget {
   constructor(
     readonly store: LocalConsoleStore,
@@ -100,13 +104,13 @@ export class MachineBudget {
     return (
       !this.store.latestBridgeRecord("machine_budget_violation", this.config.id) &&
       BigInt(this.status().committed_micro_cny) +
-        2n * BigInt(this.amount(this.config.input_token_ceiling, 8192)) <=
+        2n * BigInt(this.amount(this.config.input_token_ceiling, MAX_REPORTED_OUTPUT_TOKENS)) <=
         BigInt(this.config.limit_micro_cny)
     );
   }
   reserve(request: ProviderRequest) {
     if (request.model !== this.config.model) throw new Error("budget_model_conflict");
-    const reserved = this.amount(this.config.input_token_ceiling, 8192);
+    const reserved = this.amount(this.config.input_token_ceiling, MAX_REPORTED_OUTPUT_TOKENS);
     this.store.bridgeTransaction(() => {
       const key = this.key(request);
       if (this.store.latestBridgeRecord("machine_budget_call", key))
@@ -136,7 +140,7 @@ export class MachineBudget {
         output = usage?.output_tokens;
       if (
         (typeof input === "number" && input > this.config.input_token_ceiling) ||
-        (typeof output === "number" && output > 8192)
+        (typeof output === "number" && output > MAX_REPORTED_OUTPUT_TOKENS)
       )
         this.store.appendBridgeRecord("machine_budget_violation", this.config.id, {
           exceeded: true,
@@ -156,7 +160,7 @@ export class MachineBudget {
         Number(input) <= this.config.input_token_ceiling &&
         Number.isSafeInteger(output) &&
         Number(output) >= 0 &&
-        Number(output) <= 8192 &&
+        Number(output) <= MAX_REPORTED_OUTPUT_TOKENS &&
         env.status !== "outcome_unknown";
       // Unknown outcomes keep their full reserve; cache discounts are deliberately not assumed.
       const validUsage =
