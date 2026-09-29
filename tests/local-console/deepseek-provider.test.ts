@@ -50,6 +50,7 @@ describe("DeepSeek provider", () => {
       expect(init.redirect).toBe("error");
       const body = JSON.parse(String(init.body));
       expect(body.model).toBe("deepseek-flash");
+      // Pinned by the production egress relay's allowlist (ops/cloud/deepseek-egress.py).
       expect(body.max_tokens).toBe(8192);
       expect(body.tools).toBeUndefined();
       return new Response(receipt());
@@ -269,6 +270,41 @@ describe("DeepSeek provider", () => {
     });
     const unfixable = await run({ content_hash: "not-a-hash", filename: "x.md" });
     expect(unfixable.envelope.status).not.toBe("succeeded");
+  });
+  it("records usage of a truncated response so the budget charges what it cost", async () => {
+    const result = await provider(
+      async () =>
+        new Response(
+          receipt({
+            choices: [{ finish_reason: "length", message: { content: '{"answer":"o' } }],
+            usage: { prompt_tokens: 67448, completion_tokens: 8193, prompt_cache_hit_tokens: 64 },
+          }),
+        ),
+    ).execute(request, { onDispatch() {} });
+    expect(result.envelope.status).toBe("failed");
+    expect(result.envelope.error_class).toBe("invalid_schema");
+    expect(result.envelope.output).toBeNull();
+    expect(result.envelope.actual_models).toEqual(["deepseek-flash"]);
+    expect(result.envelope.usage).toEqual({
+      input_tokens: 67448,
+      output_tokens: 8193,
+      cache_read_input_tokens: 64,
+    });
+  });
+  it("records no usage for a response from another model or with malformed usage", async () => {
+    for (const raw of [
+      receipt({ model: "other" }),
+      receipt({
+        choices: [{ finish_reason: "length", message: { content: "{" } }],
+        usage: { prompt_tokens: -1, completion_tokens: 5 },
+      }),
+    ]) {
+      const result = await provider(async () => new Response(raw)).execute(request, {
+        onDispatch() {},
+      });
+      expect(result.envelope.status).not.toBe("succeeded");
+      expect(result.envelope.usage).toBeNull();
+    }
   });
   it("bounds response bytes", async () => {
     const result = await provider(

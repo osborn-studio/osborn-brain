@@ -46,6 +46,13 @@ two changes:
 
 The raw provider receipt keeps the original response bytes.
 
+A response cut off at `max_tokens` (2026-09-29: a 97 KB article whose body appears twice ended with
+`finish=length` at 8,193 tokens) is still a failure. However, its reported usage is now recorded before
+the choice is judged, so the budget charges what the call actually cost instead of keeping the full
+reservation. Requests stay at `max_tokens: 8192`, which the egress relay pins. The ledger's output
+ceiling is 8,193 (`MAX_REPORTED_OUTPUT_TOKENS`), the largest count that setting produces, and applies
+to reservation, admission and settlement. A reported count above 8,193 remains a violation.
+
 ## Durable evidence
 
 Claim request IDs, source pins (without bodies), processing-start markers, immutable publication
