@@ -557,3 +557,17 @@ test("replay quarantines a bad receipt and advances past it without saving its d
   expect(worker.journal.get("feedback_replay_error", owner)?.reason).toBe("requires_review");
   expect(f.store.latestBridgeRecord("cloud_feedback_replay", owner)?.after_event_id).toBe(owner);
 });
+test("status exposes the latest runner health for operators", () => {
+  const f = fixture();
+  expect(f.worker.status().runner).toBeNull();
+  const health = {
+    state: "retrying" as const,
+    reason: "pa_unavailable",
+    since: "2026-10-06T09:00:00.000Z",
+    attempts: 2,
+    next_attempt_at: "2026-10-06T09:03:00.000Z",
+    last_success_at: null,
+  };
+  f.worker.reportRunner(health);
+  expect(f.worker.status().runner).toEqual(health);
+});

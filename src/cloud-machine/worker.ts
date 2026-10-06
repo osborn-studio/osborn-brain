@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { LocalConsoleStore } from "../local-console/store.ts";
 import { machineDigest, type PaSource, validatePaSource } from "./projection.ts";
+import type { RunnerHealth } from "./runner.ts";
 import { PaTransportError, paMachineRequest, UUID } from "./transport.ts";
 
 type Request = typeof paMachineRequest;
@@ -132,10 +133,21 @@ export class MachineWorker {
   beginDrain() {
     this.#stopping = true;
   }
+  #runner: RunnerHealth | null = null;
+  #pauseReason: string | null = null;
+  /** Reason of the last pause this worker applied itself (a held publication), if any. */
+  pauseReason() {
+    return this.#pauseReason;
+  }
+  /** Latest runner health (retry/pause reason and times) for the operator console. */
+  reportRunner(health: RunnerHealth) {
+    this.#runner = health;
+  }
   status() {
     const states = this.journal.states();
     return {
       active: this.#busy,
+      runner: this.#runner,
       claims_stopped: this.claimsStopped(),
       budget_reconciliation: this.#reconciliation,
       ...(this.options.budgetStatus ? { budget: this.options.budgetStatus() } : {}),
@@ -180,7 +192,10 @@ export class MachineWorker {
     }
     this.options.store.bridgeTransaction(() => {
       this.journal.transition(state, { ...state, job_id: jobId, phase: "held", reason });
-      if (pause) this.options.store.setPaused(true);
+      if (pause) {
+        this.options.store.setPaused(true);
+        this.#pauseReason = reason;
+      }
     });
     return "held" as const;
   }
