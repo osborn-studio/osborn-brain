@@ -17,12 +17,15 @@ function harness(outcomes: Array<string | Error>) {
   };
   const reports: unknown[] = [];
   let calls = 0;
+  let pauseOnTick: string | null = null;
   const worker = {
     async tick() {
       const next = outcomes[Math.min(calls++, outcomes.length - 1)];
       if (next instanceof Error) throw next;
+      if (pauseOnTick && next !== "paused") paused = true;
       return next;
     },
+    pauseReason: () => pauseOnTick,
     beginDrain() {},
     reportRunner(health: unknown) {
       reports.push(health);
@@ -50,7 +53,21 @@ function harness(outcomes: Array<string | Error>) {
     fn?.();
     await runner.settled();
   };
-  return { runner, step, delays, logs, reports, isPaused: () => paused, calls: () => calls };
+  return {
+    runner,
+    step,
+    delays,
+    logs,
+    reports,
+    isPaused: () => paused,
+    setPaused: (value: boolean) => {
+      paused = value;
+    },
+    setPauseOnTick: (reason: string) => {
+      pauseOnTick = reason;
+    },
+    calls: () => calls,
+  };
 }
 
 describe("machine runner", () => {
@@ -143,5 +160,31 @@ describe("machine runner", () => {
     await op.runner.settled();
     expect(op.reports).toHaveLength(1);
     expect(op.reports[0]).toMatchObject({ state: "ok" });
+  });
+
+  test("a pause the worker applies during a tick is reported with its reason, never as success", async () => {
+    const h = harness(["empty", "held", "paused"]);
+    await h.runner.settled();
+    const lastSuccess = (h.reports.at(-1) as { last_success_at: string }).last_success_at;
+    h.setPauseOnTick("BRAIN_PUBLICATION_CONFLICT");
+    await h.step();
+    expect(h.isPaused()).toBe(true);
+    expect(h.reports.at(-1)).toMatchObject({
+      state: "paused",
+      reason: "BRAIN_PUBLICATION_CONFLICT",
+      last_success_at: lastSuccess,
+    });
+    await h.step();
+    expect(h.reports.at(-1)).toMatchObject({
+      state: "paused",
+      reason: "BRAIN_PUBLICATION_CONFLICT",
+    });
+  });
+
+  test("an operator pause is labelled as such", async () => {
+    const h = harness(["paused"]);
+    h.setPaused(true);
+    await h.step();
+    expect(h.reports.at(-1)).toMatchObject({ state: "paused", reason: "paused_by_operator" });
   });
 });

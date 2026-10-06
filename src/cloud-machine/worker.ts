@@ -134,6 +134,11 @@ export class MachineWorker {
     this.#stopping = true;
   }
   #runner: RunnerHealth | null = null;
+  #pauseReason: string | null = null;
+  /** Reason of the last pause this worker applied itself (a held publication), if any. */
+  pauseReason() {
+    return this.#pauseReason;
+  }
   /** Latest runner health (retry/pause reason and times) for the operator console. */
   reportRunner(health: RunnerHealth) {
     this.#runner = health;
@@ -187,7 +192,10 @@ export class MachineWorker {
     }
     this.options.store.bridgeTransaction(() => {
       this.journal.transition(state, { ...state, job_id: jobId, phase: "held", reason });
-      if (pause) this.options.store.setPaused(true);
+      if (pause) {
+        this.options.store.setPaused(true);
+        this.#pauseReason = reason;
+      }
     });
     return "held" as const;
   }

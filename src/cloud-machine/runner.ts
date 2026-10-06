@@ -67,17 +67,24 @@ export function startMachineRunner(
         const space = statfsSync(root);
         if (space.bavail * space.bsize < 256 * 1024 * 1024) throw new Error("low_disk");
         const result = await worker.tick();
-        if (result === "paused" && store.isPaused()) {
-          // Keep the recorded pause reason; an operator pause has none of its own.
-          if (lastState !== "paused")
+        if (store.isPaused()) {
+          // A durable pause is never a success: the worker may have paused itself (a held
+          // publication) or an operator paused it. Keep an already-recorded pause reason.
+          if (result !== "paused" || lastState !== "paused") {
+            const reason =
+              result !== "paused"
+                ? (worker.pauseReason?.() ?? "worker_hold")
+                : "paused_by_operator";
+            log(JSON.stringify({ component: "pa-machine", state: "paused", reason, at: iso() }));
             report({
               state: "paused",
-              reason: "paused_by_operator",
+              reason,
               since: iso(),
               attempts,
               next_attempt_at: null,
               last_success_at: lastSuccess,
             });
+          }
         } else {
           attempts = 0;
           since = null;
