@@ -99,6 +99,28 @@ python3 configure_machine.py --max-jobs 122 --pending-feedback on --budget-file 
 （启动时写入的预算绑定也随之撤销）并重启。执行后 Brain 仍是硬暂停；配置了预算的 runtime 启动时还会
 停止领取并加对账锁，需先经控制台提交对账、再恢复领取，最后解除暂停。
 
+## 预算迁移（换预算 id）
+
+设计：[2026-10-07-budget-migration-design.md](../superpowers/specs/2026-10-07-budget-migration-design.md)。
+预算 id 不可改名清零；换额度、改费率、换模型或按月新额度，都走一次显式迁移，旧预算记为关闭、账本完整保留。
+
+前提（缺一即拒绝，固定错误码）：硬暂停且准入已停；没有 claiming/claimed/running 任务；没有仍为 reserved 的调用；
+**本次启动之后、最后一次调用之后已经对账**（用 DeepSeek 后台用量等外部证据核对，含结果未知的调用）；旧预算无违规；
+新 id 从未用过。
+
+```bash
+# 1. 控制台：确认空闲 → 停止领取 → 暂停 → 用外部用量对账（machine-budget-reconcile）
+# 2. 主机（root）：先预演（读真实账本的一致副本，打印将结转金额），再执行
+python3 configure_machine.py --migrate-budget-file next.json --carry committed --evidence usage-2026-10 --dry-run
+python3 configure_machine.py --migrate-budget-file next.json --carry committed --evidence usage-2026-10
+```
+
+- `--carry committed`：新预算从旧预算已用金额起算（累计额度）；`--carry zero`：从 0 起算（如按月额度）。
+- 执行：停服 → 备份配置与数据库 → 以 brain 用户在沙箱内、持实例锁运行 `src/cli/brain-machine-budget.ts migrate`
+  （先迁账本）→ 原子替换配置 → 启动与各项检查 → 仍暂停。失败时配置与数据库一起恢复。
+- 中途崩溃：服务在账本与配置不一致时拒绝启动（保持暂停，不派发）；**重跑同一条命令即可收敛**（账本已迁 → `already_migrated` → 写配置）。
+- 迁移后照常：控制台按新预算的 committed（结转额或 0）对账 → 恢复领取 → 解除暂停。
+
 ## 验证
 
 - `ops/cloud/test_*.py` 随 `bun run verify` 在 macOS 和 Linux 上运行，覆盖压缩包检查、单元渲染

@@ -92,6 +92,62 @@ class PlanTest(unittest.TestCase):
                 cm.plan_machine_config(c, max_jobs=30)
 
 
+class MigrationPlanTest(unittest.TestCase):
+    """--migrate-budget-file (knowledge loop item 4): the only way to replace a bound budget."""
+
+    def bound(self) -> dict:
+        old = config()
+        old["cloud_machine"]["budget"] = budget()
+        return old
+
+    def test_replaces_the_bound_budget_only_in_migration_mode(self):
+        new_budget = budget(id="deepseek-flash-2026-11", limit_micro_cny=500_000_000)
+        new, changes = cm.plan_machine_config(self.bound(), migrate_budget=new_budget)
+        self.assertEqual(changes, ["budget_migration"])
+        self.assertEqual(new["cloud_machine"]["budget"], new_budget)
+        with self.assertRaises(cm.ir.InstallError) as caught:
+            cm.plan_machine_config(self.bound(), budget=new_budget)
+        self.assertEqual(caught.exception.args[0], "budget_immutable")
+
+    def test_rerun_after_the_config_switched_is_unchanged_config(self):
+        new_budget = budget(id="deepseek-flash-2026-11")
+        old = self.bound()
+        old["cloud_machine"]["budget"] = new_budget
+        self.assertEqual(cm.plan_machine_config(old, migrate_budget=new_budget)[1], [])
+
+    def test_migration_needs_a_bound_budget_a_new_id_and_the_provider_model(self):
+        for old, target, code in (
+            (config(), budget(id="x2"), "budget_migration_unbound"),
+            (self.bound(), budget(limit_micro_cny=1), "budget_migration_same_id"),
+            (self.bound(), budget(id="x2", model="deepseek-v4-pro"), "budget_model_mismatch"),
+        ):
+            with self.assertRaises(cm.ir.InstallError) as caught:
+                cm.plan_machine_config(old, migrate_budget=target)
+            self.assertEqual(caught.exception.args[0], code)
+        with self.assertRaises(cm.ir.InstallError):
+            cm.plan_machine_config(self.bound(), budget=budget(), migrate_budget=budget(id="x2"))
+
+    def test_arguments(self):
+        ok = cm.parse_args(["--migrate-budget-file", "/x.json", "--carry", "committed", "--evidence", "usage-2026-10"])
+        self.assertEqual((ok.migrate_budget_file, ok.carry, ok.evidence), ("/x.json", "committed", "usage-2026-10"))
+        for bad in (
+            ["--migrate-budget-file", "/x.json"],
+            ["--migrate-budget-file", "/x.json", "--carry", "half", "--evidence", "e"],
+            ["--migrate-budget-file", "/x.json", "--carry", "zero", "--evidence", "bad evidence"],
+            ["--migrate-budget-file", "/x.json", "--budget-file", "/y.json", "--carry", "zero", "--evidence", "e"],
+            ["--carry", "zero", "--evidence", "e", "--max-jobs", "3"],
+        ):
+            with self.assertRaises(SystemExit, msg=str(bad)):
+                cm.parse_args(bad)
+
+    def test_migration_cli_result_is_checked(self):
+        self.assertEqual(cm.migration_result('{"ok":true,"status":"migrated","carried_committed":5}')["status"], "migrated")
+        self.assertEqual(cm.migration_result('{"ok":true,"status":"already_migrated"}')["status"], "already_migrated")
+        for bad in ('{"ok":false,"error":"budget_migration_not_drained"}', '{"ok":true,"status":"dry_run"}', "not json"):
+            with self.assertRaises(cm.ir.InstallError):
+                cm.migration_result(bad)
+
+
 class BudgetFileTest(unittest.TestCase):
     def write(self, value) -> pathlib.Path:
         d = tempfile.mkdtemp()

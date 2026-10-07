@@ -27,6 +27,7 @@ import pwd
 import signal
 import sqlite3
 import subprocess
+import re
 import sys
 import time
 import uuid
@@ -71,8 +72,12 @@ def load_budget(path: P) -> dict:
     return value
 
 
-def plan_machine_config(old: dict, max_jobs=None, pending_feedback=None, budget=None) -> tuple[dict, list[str]]:
-    """Old config -> (new config, changed setting names). Everything else is preserved."""
+def plan_machine_config(old: dict, max_jobs=None, pending_feedback=None, budget=None,
+                        migrate_budget=None) -> tuple[dict, list[str]]:
+    """Old config -> (new config, changed setting names). Everything else is preserved.
+    `migrate_budget` is the only way to replace a bound budget; the ledger side is the migration CLI."""
+    if budget is not None and migrate_budget is not None:
+        ir.fail("budget_flags_conflict")
     if old.get("runtime_root") != str(ir.STATE):
         ir.fail("config_runtime_root")
     provider = old.get("provider") or {}
@@ -106,7 +111,52 @@ def plan_machine_config(old: dict, max_jobs=None, pending_feedback=None, budget=
         else:
             machine["budget"] = json.loads(json.dumps(budget))
             changes.append("budget")
+    if migrate_budget is not None:
+        if migrate_budget.get("model") != provider.get("model"):
+            ir.fail("budget_model_mismatch")
+        current = machine.get("budget")
+        if not isinstance(current, dict):
+            ir.fail("budget_migration_unbound")
+        if current != migrate_budget:
+            if current.get("id") == migrate_budget.get("id"):
+                ir.fail("budget_migration_same_id")
+            machine["budget"] = json.loads(json.dumps(migrate_budget))
+            changes.append("budget_migration")
     return new, changes
+
+
+EVIDENCE = re.compile(r"^[a-zA-Z0-9_-]{1,120}$")
+
+
+def migration_result(output: str) -> dict:
+    """The migration CLI's last line must report a real (or already completed) migration."""
+    try:
+        result = json.loads(output.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        ir.fail("budget_migration_unverified")
+    if not isinstance(result, dict) or result.get("ok") is not True or result.get("status") not in ("migrated", "already_migrated"):
+        raise ir.InstallError("budget_migration_refused", json.dumps(result)[:300] if isinstance(result, dict) else "")
+    return result
+
+
+def bound_budget_id(database: P) -> str | None:
+    """The ledger's current budget binding (authoritative predecessor for a migration)."""
+    with closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as db:
+        row = db.execute(
+            "SELECT json_extract(event_json,'$.payload.record.id') FROM events"
+            " WHERE json_extract(event_json,'$.aggregate_type')='pa_bridge'"
+            " AND json_extract(event_json,'$.payload.decision')='machine_budget_binding'"
+            " AND json_extract(event_json,'$.aggregate_id')='runtime' ORDER BY offset DESC LIMIT 1").fetchone()
+    return row[0] if row and isinstance(row[0], str) else None
+
+
+def run_migration(release: P, root: P, from_id: str, budget_file: P, carry: str, evidence: str, work: P,
+                  dry_run: bool) -> str:
+    args = [str(release / "src/cli/brain-machine-budget.ts"), "migrate", "--runtime-root", str(root), "--from", from_id,
+            "--to", str(budget_file), "--carry", carry, "--evidence", evidence]
+    if dry_run:
+        return ir.bun(*args, "--dry-run", scratch=work)
+    return ir.bun(*args, scratch=work, writable=root)
 
 
 def brain_active() -> bool:
@@ -123,10 +173,20 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--max-jobs", type=int)
     parser.add_argument("--pending-feedback", choices=("on", "off"))
     parser.add_argument("--budget-file")
+    parser.add_argument("--migrate-budget-file")
+    parser.add_argument("--carry", choices=("committed", "zero"))
+    parser.add_argument("--evidence")
     parser.add_argument("--dry-run", action="store_true")
     a = parser.parse_args(argv)
-    if a.max_jobs is None and a.pending_feedback is None and a.budget_file is None:
+    if a.max_jobs is None and a.pending_feedback is None and a.budget_file is None and a.migrate_budget_file is None:
         parser.error("nothing to configure")
+    if a.migrate_budget_file is not None:
+        if a.budget_file is not None:
+            parser.error("--budget-file and --migrate-budget-file are exclusive")
+        if a.carry is None or a.evidence is None or not EVIDENCE.match(a.evidence):
+            parser.error("--migrate-budget-file needs --carry committed|zero and --evidence <id>")
+    elif a.carry is not None or a.evidence is not None:
+        parser.error("--carry/--evidence only apply to --migrate-budget-file")
     a.pending_feedback = None if a.pending_feedback is None else a.pending_feedback == "on"
     return a
 
@@ -146,6 +206,7 @@ def locked_main(a) -> int:
     account = pwd.getpwnam(ir.BRAIN_USER)
     uid, gid = account.pw_uid, account.pw_gid
     budget = load_budget(P(a.budget_file)) if a.budget_file else None
+    migrate = load_budget(P(a.migrate_budget_file)) if a.migrate_budget_file else None
     errors = ir.preflight_errors(ir.observe(uid))
     if errors:
         print(json.dumps({"status": "refused", "errors": errors}))
@@ -153,19 +214,58 @@ def locked_main(a) -> int:
     live = ir.read_live_units()
     release = P(ir.release_dir_from_dropin(live["osborn-brain.service.d/30-deepseek.conf"] or ""))
     old_bytes = ir.CONFIG.read_bytes()
-    config, changes = plan_machine_config(json.loads(old_bytes), a.max_jobs, a.pending_feedback, budget)
-    if not changes:
+    old_config = json.loads(old_bytes)
+    config, changes = plan_machine_config(old_config, a.max_jobs, a.pending_feedback, budget, migrate)
+    migration = None
+    if migrate is not None:
+        # The ledger side always runs (also on a rerun whose config already switched), so a crash
+        # between the database migration and the config replacement converges by rerunning.
+        bound = bound_budget_id(ir.STATE / "brain.sqlite")
+        if bound is None:
+            ir.fail("budget_migration_unbound")
+        if "budget_migration" in changes and bound not in (old_config["cloud_machine"]["budget"]["id"], migrate["id"]):
+            ir.fail("budget_migration_binding_mismatch")
+        # bound == target: the ledger already migrated (a rerun); the CLI then confirms already_migrated.
+        from_id = old_config["cloud_machine"]["budget"]["id"] if bound == migrate["id"] and "budget_migration" in changes else bound
+        if bound == migrate["id"] and "budget_migration" not in changes:
+            from_id = None
+        migration = {"from": from_id, "to": migrate["id"], "file": a.migrate_budget_file, "carry": a.carry, "evidence": a.evidence}
+    elif not changes:
         print(json.dumps({"status": "unchanged"}))
         return 0
     with ir.scratch(ir.DATA, uid, gid) as work:
         ir.runtime_check(config, release, work, uid, gid)
+        preview = dry_run_migration(release, migration, work, uid, gid) if migration and migration["from"] else None
     if a.dry_run:
-        print(json.dumps({"status": "dry_run_verified", "release": str(release), "changes": changes}))
+        print(json.dumps({"status": "dry_run_verified", "release": str(release), "changes": changes, "migration": preview}))
         return 0
-    return apply(config, changes, old_bytes, live, uid, gid)
+    return apply(config, changes, old_bytes, live, uid, gid, release, migration)
 
 
-def apply(config: dict, changes: list[str], old_bytes: bytes, live: dict, uid: int, gid: int) -> int:
+def dry_run_migration(release: P, migration: dict, work: P, uid: int, gid: int) -> dict:
+    """Check the real ledger on a consistent sqlite backup copy (never the live WAL files)."""
+    root = work / "migration-check"
+    root.mkdir(mode=0o700)
+    (root / "sources").mkdir(mode=0o700)
+    with closing(sqlite3.connect(f"file:{ir.STATE / 'brain.sqlite'}?mode=ro", uri=True)) as src, \
+            closing(sqlite3.connect(root / "brain.sqlite")) as dst:
+        src.backup(dst)
+    target = work / "migration-budget.json"
+    ir.write_new(target, P(migration["file"]).read_bytes(), 0o600, (uid, gid))
+    for path in (root, root / "sources", root / "brain.sqlite"):
+        os.chown(path, uid, gid)
+    output = run_migration(release, root, migration["from"], target, migration["carry"], migration["evidence"], work, True)
+    try:
+        result = json.loads(output.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        ir.fail("budget_migration_unverified")
+    if not isinstance(result, dict) or result.get("ok") is not True or result.get("status") not in ("dry_run", "already_migrated"):
+        raise ir.InstallError("budget_migration_refused", json.dumps(result)[:300])
+    return result
+
+
+def apply(config: dict, changes: list[str], old_bytes: bytes, live: dict, uid: int, gid: int,
+          release: P | None = None, migration: dict | None = None) -> int:
     if not ir.enough_headroom(ir.free_bytes(ir.DATA), ir.database_bytes()):
         ir.fail("insufficient_headroom")
     containers = ir.container_identity()
@@ -190,6 +290,18 @@ def apply(config: dict, changes: list[str], old_bytes: bytes, live: dict, uid: i
             ir.fail("pause_not_held")
         # From here a restart may write (e.g. the budget binding); rollback restores the database too.
         changed = True
+        migrated = None
+        if migration is not None:
+            # Ledger first (under the runtime's own instance lock), then the config. A crash in between
+            # leaves a runtime that refuses to start; rerunning the same command converges.
+            target = backup / "migration-budget.json"
+            ir.write_new(target, P(migration["file"]).read_bytes(), 0o600, (uid, gid))
+            os.chown(backup, uid, gid)
+            if migration["from"]:
+                migrated = migration_result(run_migration(release, ir.STATE, migration["from"], target,
+                                                          migration["carry"], migration["evidence"], backup, False))
+            else:
+                migrated = {"ok": True, "status": "already_migrated"}
         ir.replace_atomic(ir.CONFIG, json.dumps(config).encode(), 0o600, (config_stat.st_uid, config_stat.st_gid))
         restarts = ir.prop("osborn-brain", "NRestarts")
         ir.normalize_sidecars(ir.STATE, uid, gid)
@@ -217,6 +329,7 @@ def apply(config: dict, changes: list[str], old_bytes: bytes, live: dict, uid: i
     print(json.dumps({
         "status": "configured_paused",
         "changes": changes,
+        "migration": migrated,
         "backup": str(backup),
         "other_containers_unchanged": ir.container_identity() == containers,
     }))

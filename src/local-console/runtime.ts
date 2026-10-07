@@ -500,7 +500,11 @@ function components(
         });
         // A restart may be an old-backup restore. Budgeted runtime never resumes
         // paid work automatically; operator reconciliation precedes resumption.
-        if (budget) machineWorker.requireBudgetReconciliation();
+        if (budget) {
+          // Durable marker: a budget migration requires a reconciliation after the latest start.
+          budget.markStartup();
+          machineWorker.requireBudgetReconciliation();
+        }
         return machineWorker;
       })()
     : undefined;

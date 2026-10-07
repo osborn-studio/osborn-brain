@@ -333,6 +333,26 @@ def verify_tunnel_account() -> None:
         sshd_log.close()
 
 
+def console(method: str, path: str, body: dict | None = None) -> dict:
+    """Operator console call inside the service netns: bootstrap a session, then send with Origin + CSRF."""
+    pid = prop("MainPID")
+    base = "http://127.0.0.1:43127"
+    headers = run("nsenter", "--target", pid, "--net", "--", "curl", "-sS", "--max-time", "5", "-D", "-", "-o", "/dev/null", base + "/").stdout
+    cookie = csrf = ""
+    for line in headers.splitlines():
+        name, _, value = line.partition(":")
+        if name.lower() == "set-cookie":
+            cookie = value.strip().split(";")[0]
+        elif name.lower() == "x-csrf-token":
+            csrf = value.strip()
+    expect(bool(cookie and csrf), "console session bootstrap")
+    command = ["nsenter", "--target", pid, "--net", "--", "curl", "-sS", "--max-time", "10", "-X", method,
+               "-H", f"Cookie: {cookie}", "-H", f"x-csrf-token: {csrf}", "-H", f"Origin: {base}"]
+    if body is not None:
+        command += ["-H", "content-type: application/json", "--data", json.dumps(body)]
+    return json.loads(run(*command, base + path).stdout)
+
+
 def budget_bindings() -> int:
     with sqlite3.connect(f"file:{STATE / 'brain.sqlite'}?mode=ro", uri=True) as db:
         return db.execute("SELECT count(*) FROM events WHERE json_extract(event_json,'$.aggregate_type')='pa_bridge' "
@@ -398,6 +418,37 @@ def verify_configure() -> None:
     code, out = configure("--budget-file", str(budget_file))
     expect(code == 2 and out["errors"] == ["budget_immutable"], f"a bound budget cannot be replaced ({out})")
     budget_file.unlink()
+
+    step("4e. budget migration: refused until reconciled after the last start, then migrates and stays paused")
+    target = {**budget, "id": "ci-budget-2", "limit_micro_cny": 2_000_000}
+    target_file = DATA / "ci-budget-2.json"
+    target_file.write_text(json.dumps(target))
+    target_file.chmod(0o600)
+    migrate = ("--migrate-budget-file", str(target_file), "--carry", "committed", "--evidence", "ci-migration")
+    code, out = configure(*migrate, "--dry-run")
+    expect(code == 2 and out["errors"] == ["budget_migration_refused"]
+           and "budget_migration_reconciliation_required" in out.get("detail", ""), f"migration needs a reconciliation first ({out})")
+    # The operator reconciles through the console (inside the service netns), as after any start.
+    status = console("GET", "/api/control/status")
+    machine = status["machine"]
+    committed = machine["budget"]["committed_micro_cny"]
+    console("POST", "/api/control/machine-budget-reconcile",
+            {"startup": machine["budget_reconciliation"], "expected": committed, "accounted": committed, "evidence": "ci-usage"})
+    code, out = configure(*migrate, "--dry-run")
+    expect(code == 0 and out["status"] == "dry_run_verified" and out["changes"] == ["budget_migration"]
+           and out["migration"]["status"] == "dry_run" and out["migration"]["carried_committed"] == committed,
+           f"migration dry run reads the real ledger copy ({out})")
+    expect(budget_bindings() == 1, "the dry run wrote nothing")
+    code, out = configure(*migrate)
+    expect(code == 0 and out["status"] == "configured_paused" and out["migration"]["status"] == "migrated", f"migrated ({out})")
+    expect(json.loads((STATE / "config/runtime.json").read_text())["cloud_machine"]["budget"] == target, "runtime uses the new budget")
+    expect(budget_bindings() == 2 and wait_healthy() and ir.paused(STATE / "brain.sqlite"), "new binding, healthy and still paused")
+    status = console("GET", "/api/control/status")["machine"]
+    expect(status["budget"]["budget_id"] == "ci-budget-2" and status["budget"]["committed_micro_cny"] == committed
+           and status["budget_reconciliation"], "carried spend, and a fresh startup reconciliation is required")
+    code, out = configure(*migrate)
+    expect(code == 0 and out["migration"]["status"] == "already_migrated" and budget_bindings() == 2, f"rerun converges ({out})")
+    target_file.unlink()
 
 
 def main(argv: list[str]) -> int:
