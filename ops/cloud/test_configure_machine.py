@@ -181,6 +181,23 @@ class MigrationRecoveryTest(unittest.TestCase):
         self.assertFalse(cm.migration_recovering("a", "a", "b", lambda: None))   # first run: the service must be up
         self.assertFalse(cm.migration_recovering("b", "b", "b", lambda: None))   # no migration record
         self.assertFalse(cm.migration_recovering(None, "a", "b", lambda: None))
+        # Stopped before the ledger committed: only a durable intent for exactly this migration counts.
+        self.assertTrue(cm.migration_recovering("a", "a", "b", lambda: None, intent={"from": "a", "to": "b"}))
+        self.assertFalse(cm.migration_recovering("a", "a", "b", lambda: None, intent={"from": "a", "to": "c"}))
+        self.assertFalse(cm.migration_recovering("a", "a", "b", lambda: None, intent={"from": "x", "to": "b"}))
+
+    def test_intent_file_round_trip(self):
+        import unittest.mock as mock
+        path = pathlib.Path(tempfile.mkdtemp()) / "intent.json"
+        with mock.patch.object(cm, "INTENT", path):
+            self.assertIsNone(cm.read_intent())
+            cm.write_intent({"from": "a", "to": "b"})
+            self.assertEqual(cm.read_intent(), {"from": "a", "to": "b"})
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            cm.clear_intent()
+            self.assertIsNone(cm.read_intent())
+            path.write_text("not json")
+            self.assertIsNone(cm.read_intent())
 
     def test_predecessor_choice(self):
         # (bound id, configured id, target) -> from id passed to the CLI, or refusal

@@ -165,13 +165,36 @@ def migration_preflight(errors: list[str], recovering: bool) -> list[str]:
     return [e for e in errors if not (recovering and e == "preflight_brain_active")]
 
 
-def migration_recovering(bound, configured, target: str, predecessor) -> bool:
+INTENT = ir.DATA / "budget-migration-intent.json"
+
+
+def write_intent(value: dict) -> None:
+    INTENT.unlink(missing_ok=True)
+    ir.write_new(INTENT, json.dumps(value).encode(), 0o600)
+
+
+def read_intent() -> dict | None:
+    try:
+        value = json.loads(INTENT.read_text())
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def clear_intent() -> None:
+    INTENT.unlink(missing_ok=True)
+
+
+def migration_recovering(bound, configured, target: str, predecessor, intent: dict | None = None) -> bool:
     """States a crashed migration can leave behind (the service is stopped or cannot start)."""
     if bound is None:
         return False
     if bound != configured:
         return True
-    return bound == target and bool(predecessor())
+    if bound == target:
+        return bool(predecessor())
+    # Stopped before the ledger committed: a durable intent for exactly this migration.
+    return intent == {"from": bound, "to": target}
 
 
 def migration_from(bound, configured, target: str, predecessor) -> str:
@@ -264,7 +287,8 @@ def locked_main(a) -> int:
     # A crash between the ledger migration and the config replacement leaves a runtime that refuses to
     # start; only that mismatched state may be recovered with the service stopped.
     recovering = migrate is not None and migration_recovering(
-        bound, configured, migrate["id"], lambda: migration_predecessor(ir.STATE / "brain.sqlite", migrate["id"]))
+        bound, configured, migrate["id"], lambda: migration_predecessor(ir.STATE / "brain.sqlite", migrate["id"]),
+        read_intent())
     errors = migration_preflight(ir.preflight_errors(ir.observe(uid)), recovering=recovering)
     if errors:
         print(json.dumps({"status": "refused", "errors": errors}))
@@ -323,6 +347,9 @@ def apply(config: dict, changes: list[str], old_bytes: bytes, live: dict, uid: i
     changed = False
     for sig in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, signal.SIG_IGN)
+    if migration is not None:
+        # Durable intent before stopping: a crash before the ledger commits stays recoverable by rerunning.
+        write_intent({"from": migration["from"], "to": migration["to"]})
     try:
         ir.run("systemctl", "stop", "osborn-brain")
         if ir.prop("osborn-brain", "MainPID") != "0":
@@ -367,10 +394,13 @@ def apply(config: dict, changes: list[str], old_bytes: bytes, live: dict, uid: i
             ir.fail("pause_not_preserved")
     except BaseException as failure:
         status = ir.rollback(changed, backup, live, old_bytes, config_stat, logrotate, uid, gid)
+        if status == "rolled_back_active":
+            clear_intent()
         code = failure.args[0] if isinstance(failure, ir.InstallError) else type(failure).__name__
         detail = failure.detail if isinstance(failure, ir.InstallError) else ""
         print(json.dumps({"status": status, "trigger": code, "detail": detail, "backup": str(backup)}))
         return 1
+    clear_intent()
     print(json.dumps({
         "status": "configured_paused",
         "changes": changes,
