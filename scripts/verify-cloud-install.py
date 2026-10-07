@@ -433,6 +433,11 @@ def verify_configure() -> None:
     machine = status["machine"]
     committed = machine["budget"]["committed_micro_cny"]
     console("POST", "/api/control/machine-budget-reconcile",
+            {"startup": machine["budget_reconciliation"], "expected": committed, "accounted": committed, "evidence": "ci-startup"})
+    # After the startup reconciliation (and any paid work), a drained runtime asks for a fresh one.
+    machine = console("POST", "/api/control/machine-budget-reconcile-request", {})["machine"]
+    expect(bool(machine["budget_reconciliation"]), "a fresh pre-migration reconciliation was issued")
+    console("POST", "/api/control/machine-budget-reconcile",
             {"startup": machine["budget_reconciliation"], "expected": committed, "accounted": committed, "evidence": "ci-usage"})
     code, out = configure(*migrate, "--dry-run")
     expect(code == 0 and out["status"] == "dry_run_verified" and out["changes"] == ["budget_migration"]

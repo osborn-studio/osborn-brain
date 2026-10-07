@@ -80,6 +80,8 @@ export interface MachineWorkerOptions {
   budgetStatus?: () => object;
   budgetCanStart?: () => boolean;
   budgetReconcile?: (expected: number, accounted: number, evidence: string) => void;
+  /** Durable marker that a (new) reconciliation is required; see budget migration. */
+  budgetMarkReconciliationRequired?: () => void;
   store: LocalConsoleStore;
   request?: Request;
   process: (source: PaSource, context: MachineProcessorContext) => Promise<void>;
@@ -120,6 +122,15 @@ export class MachineWorker {
     this.options.budgetReconcile(expected, accounted, evidence);
     this.#reconciliation = null;
     // Reconciliation does not itself start paid work. Resume is a separate action.
+    return this.status();
+  }
+  /** A drained runtime (admission stopped, nothing running) may ask for a fresh operator
+   * reconciliation, e.g. before a budget migration after paid work in this startup. */
+  requestBudgetReconciliation() {
+    if (this.#busy || !this.claimsStopped() || !this.options.budgetReconcile)
+      throw new Error("budget_reconciliation_conflict");
+    this.options.budgetMarkReconciliationRequired?.();
+    this.#reconciliation = randomUUID();
     return this.status();
   }
   setClaimsStopped(stopped: boolean) {

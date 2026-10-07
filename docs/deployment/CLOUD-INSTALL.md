@@ -109,7 +109,9 @@ python3 configure_machine.py --max-jobs 122 --pending-feedback on --budget-file 
 新 id 从未用过。
 
 ```bash
-# 1. 控制台：确认空闲 → 停止领取 → 暂停 → 用外部用量对账（machine-budget-reconcile）
+# 1. 控制台：确认空闲 → 停止领取（machine-admission stopped）→ 暂停 →
+#    申请迁移前对账（POST /api/control/machine-budget-reconcile-request {}，返回新的 budget_reconciliation）→
+#    用外部用量对账（machine-budget-reconcile，startup 填上一步返回值）
 # 2. 主机（root）：先预演（读真实账本的一致副本，打印将结转金额），再执行
 python3 configure_machine.py --migrate-budget-file next.json --carry committed --evidence usage-2026-10 --dry-run
 python3 configure_machine.py --migrate-budget-file next.json --carry committed --evidence usage-2026-10

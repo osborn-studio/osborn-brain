@@ -482,6 +482,7 @@ function components(
                 budgetCanStart: () => budget.canStart(),
                 budgetReconcile: (expected: number, accounted: number, evidence: string) =>
                   budget.reconcile(expected, accounted, evidence),
+                budgetMarkReconciliationRequired: () => budget.markStartup(),
               }
             : {}),
           model: config.provider.model,

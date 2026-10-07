@@ -29,6 +29,7 @@ export interface ControlOptions {
     status(): object;
     abandon(id: string): object;
     setClaimsStopped?(stopped: boolean): void;
+    requestBudgetReconciliation?(): unknown;
     reconcileBudget?(
       startup: string,
       expected: number,
@@ -266,6 +267,13 @@ export class ConsoleControl {
       value.accounted,
       value.evidence,
     );
+  }
+  requestMachineBudgetReconciliation(input: unknown) {
+    exactKeys(input, []);
+    if (this.#draining || !this.#options.machineControl?.requestBudgetReconciliation)
+      throw new Error("control_busy");
+    this.#options.machineControl.requestBudgetReconciliation();
+    return this.status();
   }
   machineAdmission(input: unknown) {
     exactKeys(input, ["stopped"]);

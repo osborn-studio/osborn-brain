@@ -53,7 +53,9 @@ Codex 设计审查（gpt-6.1-sol：3 BLOCKING + 6 P1）后的收窄：首版只�
   - 绑定 ID ≠ 配置 ID → `budget_rotation_requires_migration`（不变）。
   - 存在 `machine_budget_migration/<id>` 时，绑定必须带 `migration` 且摘要一致、`previous` = 记录的 `from`、`to_config_digest` = 当前配置摘要、
     `machine_budget_closed/<from>` 存在 → 否则 `budget_migration_mismatch`。
-- 启动对账锁持久化：`requireBudgetReconciliation()` 追加 `machine_budget_reconciliation_required/<budget>`（含启动 id）；锁本身仍在内存中，行为不变。
+- 启动对账锁持久化：`requireBudgetReconciliation()` 追加 `machine_budget_reconciliation_required/<budget>`；锁本身仍在内存中，行为不变。
+- 迁移前对账入口：`POST /api/control/machine-budget-reconcile-request {}`（仅在准入已停、无任务执行时）重新加对账锁并追加同一标记，
+  返回新的 `budget_reconciliation`；随后照常 `machine-budget-reconcile`。本次启动已有付费调用时无需重启即可满足迁移前提。
 - `reserve()`：预算已关闭 → `budget_closed`；新调用记录加 `budget: <id>`（加法）。`canStart/reserve` 同时拒绝前任预算的违规。
 - `settle()` 不变：严格排空后不存在晚到的 reserved 结算；`unknown/estimated` 的晚到回执与今天一样不改账（由迁移前外部对账覆盖）。
 

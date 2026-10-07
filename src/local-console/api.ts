@@ -160,6 +160,7 @@ const routes = [
   ["POST", /^\/api\/control\/machine-abandon$/],
   ["POST", /^\/api\/control\/machine-admission$/],
   ["POST", /^\/api\/control\/machine-budget-reconcile$/],
+  ["POST", /^\/api\/control\/machine-budget-reconcile-request$/],
   ["POST", /^\/api\/judgments$/],
   ["POST", /^\/api\/wiki-revisions$/],
 ] as const;
@@ -271,6 +272,8 @@ export async function handleControlApi(
       );
     if (url.pathname === "/api/control/machine-budget-reconcile")
       return apiJson(control.reconcileMachineBudget(body));
+    if (url.pathname === "/api/control/machine-budget-reconcile-request")
+      return apiJson(control.requestMachineBudgetReconciliation(body));
     if (url.pathname === "/api/control/machine-admission")
       return apiJson(control.machineAdmission(body));
     if (url.pathname === "/api/control/machine-abandon")
