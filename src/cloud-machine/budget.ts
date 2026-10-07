@@ -16,6 +16,38 @@ export interface MachineBudgetConfig {
   tariff_source: string;
 }
 const integer = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) > 0;
+export function validBudgetConfig(config: MachineBudgetConfig): boolean {
+  return (
+    !!config &&
+    typeof config === "object" &&
+    typeof config.id === "string" &&
+    /^[a-zA-Z0-9_-]{1,80}$/.test(config.id) &&
+    ["deepseek-flash", "deepseek-v4-pro"].includes(config.model) &&
+    [
+      config.limit_micro_cny,
+      config.input_micro_cny_per_million,
+      config.output_micro_cny_per_million,
+      config.input_token_ceiling,
+    ].every(integer) &&
+    typeof config.tariff_version === "string" &&
+    !!config.tariff_version &&
+    typeof config.tariff_source === "string" &&
+    config.tariff_source.startsWith("https://")
+  );
+}
+// Every record kind that marks a budget id as used.
+const BUDGET_KINDS = [
+  "machine_budget_config",
+  "machine_budget_total",
+  "machine_budget_migration",
+  "machine_budget_closed",
+  "machine_budget_violation",
+  "machine_budget_reconciliation",
+  "machine_budget_reconciliation_required",
+] as const;
+const CALL_STATES = new Set(["reserved", "estimated", "unknown"]);
+const ACTIVE_PHASES = new Set(["claiming", "claimed", "running"]);
+const LEDGER_LIMIT = 200000;
 /** Requests use max_tokens 8192 (pinned by the egress relay), but a response cut off there is
  * reported with one more completion token (observed 2026-09-29). The ledger reserves, admits
  * and settles against the largest count max_tokens can produce; anything above is a violation. */
@@ -25,23 +57,25 @@ export class MachineBudget {
     readonly store: LocalConsoleStore,
     readonly config: MachineBudgetConfig,
   ) {
-    if (
-      !/^[a-zA-Z0-9_-]{1,80}$/.test(config.id) ||
-      !["deepseek-flash", "deepseek-v4-pro"].includes(config.model) ||
-      ![
-        config.limit_micro_cny,
-        config.input_micro_cny_per_million,
-        config.output_micro_cny_per_million,
-        config.input_token_ceiling,
-      ].every(integer) ||
-      !config.tariff_version ||
-      !config.tariff_source.startsWith("https://")
-    )
-      throw new Error("invalid_budget");
+    if (!validBudgetConfig(config)) throw new Error("invalid_budget");
     this.store.bridgeTransaction(() => {
       const binding = this.store.latestBridgeRecord("machine_budget_binding", "runtime");
+      if (
+        !binding &&
+        this.store.latestBridgeRecordsByKind("machine_budget_config", LEDGER_LIMIT).length
+      )
+        throw new Error("budget_history_without_binding");
       if (binding && binding.id !== config.id)
         throw new Error("budget_rotation_requires_migration");
+      const migration = this.store.latestBridgeRecord("machine_budget_migration", config.id);
+      if (
+        migration &&
+        (binding?.migration !== machineDigest(migration) ||
+          binding?.previous !== migration.from ||
+          migration.to_config_digest !== machineDigest(config) ||
+          !this.store.latestBridgeRecord("machine_budget_closed", String(migration.from)))
+      )
+        throw new Error("budget_migration_mismatch");
       if (!binding)
         this.store.appendBridgeRecord("machine_budget_binding", "runtime", { id: config.id });
       const prior = this.store.latestBridgeRecord("machine_budget_config", config.id);
@@ -100,9 +134,24 @@ export class MachineBudget {
       });
     });
   }
+  /** Each start requires a fresh operator reconciliation (also before any budget migration). */
+  markStartup() {
+    this.store.appendBridgeRecord("machine_budget_reconciliation_required", this.config.id, {
+      at: new Date().toISOString(),
+    });
+  }
+  private blocked() {
+    const previous = this.store.latestBridgeRecord("machine_budget_binding", "runtime")?.previous;
+    return (
+      !!this.store.latestBridgeRecord("machine_budget_violation", this.config.id) ||
+      (typeof previous === "string" &&
+        !!this.store.latestBridgeRecord("machine_budget_violation", previous))
+    );
+  }
   canStart() {
     return (
-      !this.store.latestBridgeRecord("machine_budget_violation", this.config.id) &&
+      !this.blocked() &&
+      !this.store.latestBridgeRecord("machine_budget_closed", this.config.id) &&
       BigInt(this.status().committed_micro_cny) +
         2n * BigInt(this.amount(this.config.input_token_ceiling, MAX_REPORTED_OUTPUT_TOKENS)) <=
         BigInt(this.config.limit_micro_cny)
@@ -115,8 +164,9 @@ export class MachineBudget {
       const key = this.key(request);
       if (this.store.latestBridgeRecord("machine_budget_call", key))
         throw new Error("budget_dispatch_replay");
-      if (this.store.latestBridgeRecord("machine_budget_violation", this.config.id))
-        throw new Error("budget_tariff_violation");
+      if (this.store.latestBridgeRecord("machine_budget_closed", this.config.id))
+        throw new Error("budget_closed");
+      if (this.blocked()) throw new Error("budget_tariff_violation");
       const next = this.status().committed_micro_cny + reserved;
       if (!Number.isSafeInteger(next) || next > this.config.limit_micro_cny)
         throw new Error("budget_exhausted");
@@ -124,6 +174,7 @@ export class MachineBudget {
         reserved,
         state: "reserved",
         input_hash: request.input_hash,
+        budget: this.config.id,
       });
       this.store.appendBridgeRecord("machine_budget_total", this.config.id, { committed: next });
     });
@@ -185,4 +236,138 @@ export class MachineBudget {
       });
     });
   }
+}
+
+export interface BudgetMigrationRequest {
+  from: string;
+  to: MachineBudgetConfig;
+  carry: "committed" | "zero";
+  evidence: string;
+}
+export interface BudgetMigrationResult {
+  status: "migrated" | "already_migrated" | "dry_run";
+  from: string;
+  to: string;
+  carry: "committed" | "zero";
+  from_committed: number;
+  carried_committed: number;
+}
+/**
+ * Explicit budget rotation (knowledge loop item 4). Only a drained, paused runtime whose spend was
+ * reconciled with external evidence after its last start and after every call may move to a new,
+ * never-used budget id. Append-only; one transaction; nothing is written on refusal. dryRun checks
+ * a consistent read snapshot (also on a read-only store) and writes nothing.
+ */
+export function migrateMachineBudget(
+  store: LocalConsoleStore,
+  request: BudgetMigrationRequest,
+  { dryRun = false }: { dryRun?: boolean } = {},
+): BudgetMigrationResult {
+  const { from, to, carry, evidence } = request ?? ({} as BudgetMigrationRequest);
+  if (
+    typeof from !== "string" ||
+    !/^[a-zA-Z0-9_-]{1,80}$/.test(from) ||
+    (carry !== "committed" && carry !== "zero") ||
+    typeof evidence !== "string" ||
+    !/^[a-zA-Z0-9_-]{1,120}$/.test(evidence)
+  )
+    throw new Error("budget_invalid_migration");
+  if (!validBudgetConfig(to)) throw new Error("invalid_budget");
+  const toDigest = machineDigest(to);
+  const plan = (): BudgetMigrationResult & { records?: [string, string, object][] } => {
+    if (to.id === from) throw new Error("budget_id_reused");
+    const binding = store.latestBridgeRecord("machine_budget_binding", "runtime");
+    // Idempotency first: a completed identical request is recognised before first-time checks.
+    if (binding?.id === to.id) {
+      const done = store.latestBridgeRecord("machine_budget_migration", to.id);
+      if (
+        done &&
+        done.from === from &&
+        done.carry === carry &&
+        done.evidence === evidence &&
+        done.to_config_digest === toDigest
+      )
+        return {
+          status: "already_migrated",
+          from,
+          to: to.id,
+          carry,
+          from_committed: Number(done.from_committed),
+          carried_committed: Number(done.carried_committed),
+        };
+      throw new Error("budget_migration_conflict");
+    }
+    if (BUDGET_KINDS.some((kind) => store.latestBridgeRecord(kind, to.id)))
+      throw new Error("budget_id_reused");
+    const fromConfig = store.latestBridgeRecord("machine_budget_config", from);
+    if (!binding || binding.id !== from || !fromConfig)
+      throw new Error("budget_migration_from_mismatch");
+    if (
+      !store.isPaused() ||
+      store.latestBridgeRecord("cloud_machine_control", "admission")?.stopped !== true
+    )
+      throw new Error("budget_migration_not_drained");
+    if (store.latestMachineStates().some((state) => ACTIVE_PHASES.has(String(state.phase))))
+      throw new Error("budget_migration_jobs_active");
+    const calls = store.latestBridgeRecordsByKind("machine_budget_call", LEDGER_LIMIT);
+    if (calls.some((call) => !CALL_STATES.has(String(call.record.state))))
+      throw new Error("budget_migration_ledger_invalid");
+    if (calls.some((call) => call.record.state === "reserved"))
+      throw new Error("budget_migration_calls_in_flight");
+    const reconciled = store.latestBridgeOffset("machine_budget_reconciliation", from);
+    const required = store.latestBridgeOffset("machine_budget_reconciliation_required", from) ?? -1;
+    let lastCall = -1;
+    for (const call of calls) if (call.offset > lastCall) lastCall = call.offset;
+    if (reconciled === null || reconciled < required || reconciled < lastCall)
+      throw new Error("budget_migration_reconciliation_required");
+    if (store.latestBridgeRecord("machine_budget_violation", from))
+      throw new Error("budget_migration_violation");
+    const fromCommitted = Number(
+      store.latestBridgeRecord("machine_budget_total", from)?.committed ?? 0,
+    );
+    if (!Number.isSafeInteger(fromCommitted) || fromCommitted < 0)
+      throw new Error("budget_migration_ledger_invalid");
+    const carried = carry === "committed" ? fromCommitted : 0;
+    if (carried > to.limit_micro_cny) throw new Error("budget_migration_exceeds_limit");
+    const migration = {
+      from,
+      to: to.id,
+      carry,
+      from_committed: fromCommitted,
+      carried_committed: carried,
+      from_config_digest: machineDigest(fromConfig),
+      to_config_digest: toDigest,
+      evidence,
+    };
+    return {
+      status: dryRun ? "dry_run" : "migrated",
+      from,
+      to: to.id,
+      carry,
+      from_committed: fromCommitted,
+      carried_committed: carried,
+      records: [
+        ["machine_budget_closed", from, { to: to.id, committed: fromCommitted }],
+        ["machine_budget_migration", to.id, migration],
+        ["machine_budget_config", to.id, { ...to }],
+        ["machine_budget_total", to.id, { committed: carried }],
+        [
+          "machine_budget_binding",
+          "runtime",
+          { id: to.id, previous: from, migration: machineDigest(migration) },
+        ],
+      ],
+    };
+  };
+  const result = dryRun
+    ? store.bridgeReadSnapshot(plan)
+    : store.bridgeTransaction(() => {
+        const planned = plan();
+        if (planned.status === "migrated")
+          for (const [kind, id, record] of planned.records ?? [])
+            store.appendBridgeRecord(kind, id, record);
+        return planned;
+      });
+  const { records: _records, ...summary } = result;
+  return summary;
 }

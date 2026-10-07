@@ -1229,6 +1229,37 @@ export class LocalConsoleStore {
     )[0];
     return row ? JSON.parse(row.event_json).payload.record : null;
   }
+  /** One deferred read transaction: a consistent snapshot that also works on a read-only store. */
+  bridgeReadSnapshot<T>(operation: () => T): T {
+    return this.#db.transaction(operation).deferred();
+  }
+  latestBridgeOffset(kind: string, id: string): number | null {
+    controlId(kind);
+    controlId(id);
+    const row = this.#budgetRows<{ offset: number }>(
+      "SELECT offset FROM events WHERE json_extract(event_json,'$.aggregate_type')='pa_bridge' AND json_extract(event_json,'$.payload.decision')=? AND json_extract(event_json,'$.aggregate_id')=? ORDER BY offset DESC LIMIT 1",
+      [kind, id],
+    )[0];
+    return row ? Number(row.offset) : null;
+  }
+  /** Latest record per key for one kind. Refuses (never truncates) above `limit`. */
+  latestBridgeRecordsByKind(
+    kind: string,
+    limit: number,
+  ): { id: string; offset: number; record: Record<string, unknown> }[] {
+    controlId(kind);
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("invalid_input");
+    const rows = this.#budgetRows<{ aggregate: string; offset: number; event_json: string }>(
+      "SELECT json_extract(event_json,'$.aggregate_id') AS aggregate, offset, event_json FROM (SELECT event_json, offset, ROW_NUMBER() OVER (PARTITION BY json_extract(event_json,'$.aggregate_id') ORDER BY offset DESC) AS n FROM events WHERE json_extract(event_json,'$.aggregate_type')='pa_bridge' AND json_extract(event_json,'$.payload.decision')=?) WHERE n=1 ORDER BY offset LIMIT ?",
+      [kind, limit + 1],
+    );
+    if (rows.length > limit) throw new Error("journal_limit");
+    return rows.map((row) => ({
+      id: row.aggregate,
+      offset: Number(row.offset),
+      record: JSON.parse(row.event_json).payload.record,
+    }));
+  }
   latestMachineStates(): Record<string, unknown>[] {
     // One bounded scan of metadata, excluding durable empty-poll records. Never materialize source/result payloads.
     const rows = this.#budgetRows<{ event_json: string }>(

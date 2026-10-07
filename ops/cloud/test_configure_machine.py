@@ -92,6 +92,140 @@ class PlanTest(unittest.TestCase):
                 cm.plan_machine_config(c, max_jobs=30)
 
 
+class MigrationPlanTest(unittest.TestCase):
+    """--migrate-budget-file (knowledge loop item 4): the only way to replace a bound budget."""
+
+    def bound(self) -> dict:
+        old = config()
+        old["cloud_machine"]["budget"] = budget()
+        return old
+
+    def test_replaces_the_bound_budget_only_in_migration_mode(self):
+        new_budget = budget(id="deepseek-flash-2026-11", limit_micro_cny=500_000_000)
+        new, changes = cm.plan_machine_config(self.bound(), migrate_budget=new_budget)
+        self.assertEqual(changes, ["budget_migration"])
+        self.assertEqual(new["cloud_machine"]["budget"], new_budget)
+        with self.assertRaises(cm.ir.InstallError) as caught:
+            cm.plan_machine_config(self.bound(), budget=new_budget)
+        self.assertEqual(caught.exception.args[0], "budget_immutable")
+
+    def test_rerun_after_the_config_switched_is_unchanged_config(self):
+        new_budget = budget(id="deepseek-flash-2026-11")
+        old = self.bound()
+        old["cloud_machine"]["budget"] = new_budget
+        self.assertEqual(cm.plan_machine_config(old, migrate_budget=new_budget)[1], [])
+
+    def test_migration_needs_a_bound_budget_a_new_id_and_the_provider_model(self):
+        for old, target, code in (
+            (config(), budget(id="x2"), "budget_migration_unbound"),
+            (self.bound(), budget(limit_micro_cny=1), "budget_migration_same_id"),
+            (self.bound(), budget(id="x2", model="deepseek-v4-pro"), "budget_model_mismatch"),
+        ):
+            with self.assertRaises(cm.ir.InstallError) as caught:
+                cm.plan_machine_config(old, migrate_budget=target)
+            self.assertEqual(caught.exception.args[0], code)
+        with self.assertRaises(cm.ir.InstallError):
+            cm.plan_machine_config(self.bound(), budget=budget(), migrate_budget=budget(id="x2"))
+
+    def test_arguments(self):
+        ok = cm.parse_args(["--migrate-budget-file", "/x.json", "--carry", "committed", "--evidence", "usage-2026-10"])
+        self.assertEqual((ok.migrate_budget_file, ok.carry, ok.evidence), ("/x.json", "committed", "usage-2026-10"))
+        for bad in (
+            ["--migrate-budget-file", "/x.json"],
+            ["--migrate-budget-file", "/x.json", "--carry", "half", "--evidence", "e"],
+            ["--migrate-budget-file", "/x.json", "--carry", "zero", "--evidence", "bad evidence"],
+            ["--migrate-budget-file", "/x.json", "--budget-file", "/y.json", "--carry", "zero", "--evidence", "e"],
+            ["--carry", "zero", "--evidence", "e", "--max-jobs", "3"],
+        ):
+            with self.assertRaises(SystemExit, msg=str(bad)):
+                cm.parse_args(bad)
+
+    def test_migration_cli_result_is_checked(self):
+        self.assertEqual(cm.migration_result('{"ok":true,"status":"migrated","carried_committed":5}')["status"], "migrated")
+        self.assertEqual(cm.migration_result('{"ok":true,"status":"already_migrated"}')["status"], "already_migrated")
+        for bad in ('{"ok":false,"error":"budget_migration_not_drained"}', '{"ok":true,"status":"dry_run"}', "not json"):
+            with self.assertRaises(cm.ir.InstallError):
+                cm.migration_result(bad)
+
+
+class MigrationRecoveryTest(unittest.TestCase):
+    def ledger(self, *records) -> pathlib.Path:
+        import sqlite3
+        path = pathlib.Path(tempfile.mkdtemp()) / "brain.sqlite"
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE events(offset INTEGER PRIMARY KEY, event_json TEXT NOT NULL)")
+            for kind, key, record in records:
+                db.execute("INSERT INTO events(event_json) VALUES(?)", (json.dumps(
+                    {"aggregate_type": "pa_bridge", "aggregate_id": key, "payload": {"decision": kind, "record": record}}),))
+        return path
+
+    def test_reads_binding_and_predecessor_from_the_ledger(self):
+        db = self.ledger(("machine_budget_binding", "runtime", {"id": "a"}),
+                         ("machine_budget_migration", "b", {"from": "a", "to": "b"}),
+                         ("machine_budget_binding", "runtime", {"id": "b", "previous": "a"}))
+        self.assertEqual(cm.bound_budget_id(db), "b")
+        self.assertEqual(cm.migration_predecessor(db, "b"), "a")
+        self.assertIsNone(cm.migration_predecessor(db, "c"))
+        self.assertIsNone(cm.bound_budget_id(self.ledger()))
+
+    def test_a_stopped_service_is_tolerated_only_in_a_mismatched_migration_state(self):
+        errors = ["preflight_brain_active", "threshold_memory"]
+        self.assertEqual(cm.migration_preflight(errors, recovering=True), ["threshold_memory"])
+        self.assertEqual(cm.migration_preflight(errors, recovering=False), errors)
+        self.assertEqual(cm.migration_preflight(["preflight_paused"], recovering=True), ["preflight_paused"])
+
+    def test_recoverable_stopped_states(self):
+        self.assertTrue(cm.migration_recovering("b", "a", "b", lambda: "a"))     # ledger done, config not
+        self.assertTrue(cm.migration_recovering("a", "b", "b", lambda: None))    # config switched, ledger restored
+        self.assertTrue(cm.migration_recovering("b", "b", "b", lambda: "a"))     # both done, never started
+        self.assertFalse(cm.migration_recovering("a", "a", "b", lambda: None))   # first run: the service must be up
+        self.assertFalse(cm.migration_recovering("b", "b", "b", lambda: None))   # no migration record
+        self.assertFalse(cm.migration_recovering(None, "a", "b", lambda: None))
+        # Stopped before the ledger committed: only a durable intent for exactly this migration counts.
+        self.assertTrue(cm.migration_recovering("a", "a", "b", lambda: None, intent={"from": "a", "to": "b"}))
+        self.assertFalse(cm.migration_recovering("a", "a", "b", lambda: None, intent={"from": "a", "to": "c"}))
+        self.assertFalse(cm.migration_recovering("a", "a", "b", lambda: None, intent={"from": "x", "to": "b"}))
+
+    def test_intent_file_round_trip(self):
+        import unittest.mock as mock
+        path = pathlib.Path(tempfile.mkdtemp()) / "intent.json"
+        with mock.patch.object(cm, "INTENT", path):
+            self.assertIsNone(cm.read_intent())
+            cm.write_intent({"from": "a", "to": "b"})
+            self.assertEqual(cm.read_intent(), {"from": "a", "to": "b"})
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            cm.clear_intent()
+            self.assertIsNone(cm.read_intent())
+            path.write_text("not json")
+            self.assertIsNone(cm.read_intent())
+
+    def test_predecessor_choice(self):
+        # (bound id, configured id, target) -> from id passed to the CLI, or refusal
+        self.assertEqual(cm.migration_from("a", "a", "b", lambda: None), "a")          # first run
+        self.assertEqual(cm.migration_from("b", "a", "b", lambda: "a"), "a")           # ledger done, config not
+        self.assertEqual(cm.migration_from("a", "b", "b", lambda: None), "a")          # config switched, ledger restored
+        self.assertEqual(cm.migration_from("b", "b", "b", lambda: "a"), "a")           # both done: verify the record
+        for args in (("c", "a", "b", lambda: None), ("b", "b", "b", lambda: None)):
+            with self.assertRaises(cm.ir.InstallError):
+                cm.migration_from(*args)
+
+
+class MigrationRefusalTest(unittest.TestCase):
+    def test_a_cli_refusal_keeps_its_fixed_code(self):
+        from unittest.mock import patch
+        refusal = cm.ir.InstallError("command_failed:systemd-run", 'noise\n{"ok":false,"error":"budget_migration_not_drained"}')
+        with patch.object(cm.ir, "bun", side_effect=refusal):
+            with self.assertRaises(cm.ir.InstallError) as caught:
+                cm.run_migration(pathlib.Path("/r"), pathlib.Path("/s"), "a", pathlib.Path("/b.json"), "zero", "e", pathlib.Path("/w"), True)
+        self.assertEqual(caught.exception.args[0], "budget_migration_refused")
+        self.assertIn("budget_migration_not_drained", caught.exception.detail)
+        other = cm.ir.InstallError("command_timeout:systemd-run")
+        with patch.object(cm.ir, "bun", side_effect=other):
+            with self.assertRaises(cm.ir.InstallError) as caught:
+                cm.run_migration(pathlib.Path("/r"), pathlib.Path("/s"), "a", pathlib.Path("/b.json"), "zero", "e", pathlib.Path("/w"), False)
+        self.assertEqual(caught.exception.args[0], "command_timeout:systemd-run")
+
+
 class BudgetFileTest(unittest.TestCase):
     def write(self, value) -> pathlib.Path:
         d = tempfile.mkdtemp()

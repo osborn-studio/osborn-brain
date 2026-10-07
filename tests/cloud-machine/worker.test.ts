@@ -571,3 +571,31 @@ test("status exposes the latest runner health for operators", () => {
   f.worker.reportRunner(health);
   expect(f.worker.status().runner).toEqual(health);
 });
+
+test("a drained runtime can request a fresh budget reconciliation (before a budget migration)", () => {
+  const f = fixture();
+  let marks = 0;
+  let calls = 0;
+  const w = new MachineWorker({
+    ...f.options,
+    budgetReconcile: () => {
+      calls++;
+    },
+    budgetMarkReconciliationRequired: () => {
+      marks++;
+    },
+  });
+  w.requireBudgetReconciliation();
+  w.reconcileBudget(w.status().budget_reconciliation!, 0, 0, "startup");
+  w.setClaimsStopped(false);
+  // Paid work happened in this startup; the operator now drains and asks to reconcile again.
+  expect(() => w.requestBudgetReconciliation()).toThrow("budget_reconciliation_conflict");
+  w.setClaimsStopped(true);
+  w.requestBudgetReconciliation();
+  expect(marks).toBe(1);
+  const startup = w.status().budget_reconciliation!;
+  expect(startup).toBeTruthy();
+  expect(() => w.setClaimsStopped(false)).toThrow("budget_reconciliation_required");
+  w.reconcileBudget(startup, 0, 0, "provider-usage");
+  expect(calls).toBe(2);
+});

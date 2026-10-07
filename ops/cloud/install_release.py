@@ -365,8 +365,9 @@ def replace_atomic(path: P, body: bytes, mode: int, owner: tuple[int, int] | Non
         os.close(fd)
 
 
-def sandbox(*command: str, scratch: P) -> str:
-    """Run as the Brain user with no network, inside the Brain slice and resource bounds."""
+def sandbox(*command: str, scratch: P, writable: P | None = None) -> str:
+    """Run as the Brain user with no network, inside the Brain slice and resource bounds.
+    `writable` additionally opens one directory under DATA (the budget migration writes state/)."""
     return run(
         "systemd-run", "--quiet", "--wait", "--pipe", "--collect", f"--unit=osborn-brain-check-{uuid.uuid4().hex}",
         "-p", "Slice=osbornbrain.slice", "-p", f"User={BRAIN_USER}", "-p", f"Group={BRAIN_USER}",
@@ -374,15 +375,15 @@ def sandbox(*command: str, scratch: P) -> str:
         "-p", "MemoryMax=512M", "-p", "MemorySwapMax=0", "-p", "CPUQuota=25%", "-p", "TasksMax=64",
         "-p", "IOWeight=10", "-p", "Nice=10", "-p", "RuntimeMaxSec=60",
         "-p", "ProtectSystem=strict", "-p", "ProtectHome=yes", "-p", "NoNewPrivileges=yes",
-        "-p", f"ReadOnlyPaths={DATA}", "-p", f"ReadWritePaths={scratch}",
+        "-p", f"ReadOnlyPaths={DATA}", "-p", f"ReadWritePaths={scratch}" + (f" {writable}" if writable else ""),
         "-p", "InaccessiblePaths=-/var/lib/docker -/run/docker.sock",
         "-p", f"Environment=HOME={scratch} PATH=/usr/bin:/bin PYTHONDONTWRITEBYTECODE=1",
         "-p", f"WorkingDirectory={scratch}", "--", *command,
     )
 
 
-def bun(*args: str, scratch: P) -> str:
-    return sandbox(str(BASE / "bin/bun"), "--no-install", "--no-env-file", *args, scratch=scratch)
+def bun(*args: str, scratch: P, writable: P | None = None) -> str:
+    return sandbox(str(BASE / "bin/bun"), "--no-install", "--no-env-file", *args, scratch=scratch, writable=writable)
 
 
 def container_identity() -> str:
@@ -407,7 +408,9 @@ def observe(uid: int) -> dict:
     egress_uids = {pwd.getpwnam(u).pw_uid for u in EGRESS_USERS}
     return {
         "systemd_version_ok": int(run("systemctl", "--version").split()[1]) >= 255,
-        "brain_active": run("systemctl", "is-active", "osborn-brain") == "active",
+        # `is-active` exits non-zero for a stopped unit: that is an observation, not a failure.
+        "brain_active": subprocess.run(["systemctl", "is-active", "osborn-brain"], text=True,
+                                       capture_output=True, timeout=30).stdout.strip() == "active",
         "private_network": prop("osborn-brain", "PrivateNetwork"),
         "memory_max": prop("osborn-brain", "MemoryMax"),
         "cpu_quota": prop("osborn-brain", "CPUQuotaPerSecUSec"),
