@@ -150,6 +150,35 @@ def bound_budget_id(database: P) -> str | None:
     return row[0] if row and isinstance(row[0], str) else None
 
 
+def migration_predecessor(database: P, to_id: str) -> str | None:
+    with closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as db:
+        row = db.execute(
+            "SELECT json_extract(event_json,'$.payload.record.from') FROM events"
+            " WHERE json_extract(event_json,'$.aggregate_type')='pa_bridge'"
+            " AND json_extract(event_json,'$.payload.decision')='machine_budget_migration'"
+            " AND json_extract(event_json,'$.aggregate_id')=? ORDER BY offset DESC LIMIT 1", (to_id,)).fetchone()
+    return row[0] if row and isinstance(row[0], str) else None
+
+
+def migration_preflight(errors: list[str], recovering: bool) -> list[str]:
+    """Recovery of a crashed migration runs with the service stopped (it cannot start in that state)."""
+    return [e for e in errors if not (recovering and e == "preflight_brain_active")]
+
+
+def migration_from(bound, configured, target: str, predecessor) -> str:
+    """The predecessor id handed to the migration CLI (which re-checks everything in its transaction)."""
+    if bound is None:
+        ir.fail("budget_migration_unbound")
+    if bound == target:
+        previous = predecessor()
+        if not previous:
+            ir.fail("budget_migration_record_missing")
+        return previous
+    if configured not in (bound, target):
+        ir.fail("budget_migration_binding_mismatch")
+    return bound
+
+
 def run_migration(release: P, root: P, from_id: str, budget_file: P, carry: str, evidence: str, work: P,
                   dry_run: bool) -> str:
     args = [str(release / "src/cli/brain-machine-budget.ts"), "migrate", "--runtime-root", str(root), "--from", from_id,
@@ -207,35 +236,32 @@ def locked_main(a) -> int:
     uid, gid = account.pw_uid, account.pw_gid
     budget = load_budget(P(a.budget_file)) if a.budget_file else None
     migrate = load_budget(P(a.migrate_budget_file)) if a.migrate_budget_file else None
-    errors = ir.preflight_errors(ir.observe(uid))
+    old_bytes = ir.CONFIG.read_bytes()
+    old_config = json.loads(old_bytes)
+    bound = bound_budget_id(ir.STATE / "brain.sqlite") if migrate is not None else None
+    configured = (old_config.get("cloud_machine") or {}).get("budget", {}).get("id") if migrate is not None else None
+    # A crash between the ledger migration and the config replacement leaves a runtime that refuses to
+    # start; only that mismatched state may be recovered with the service stopped.
+    errors = migration_preflight(ir.preflight_errors(ir.observe(uid)),
+                                 recovering=migrate is not None and bound is not None and bound != configured)
     if errors:
         print(json.dumps({"status": "refused", "errors": errors}))
         return 2
     live = ir.read_live_units()
     release = P(ir.release_dir_from_dropin(live["osborn-brain.service.d/30-deepseek.conf"] or ""))
-    old_bytes = ir.CONFIG.read_bytes()
-    old_config = json.loads(old_bytes)
     config, changes = plan_machine_config(old_config, a.max_jobs, a.pending_feedback, budget, migrate)
     migration = None
     if migrate is not None:
-        # The ledger side always runs (also on a rerun whose config already switched), so a crash
-        # between the database migration and the config replacement converges by rerunning.
-        bound = bound_budget_id(ir.STATE / "brain.sqlite")
-        if bound is None:
-            ir.fail("budget_migration_unbound")
-        if "budget_migration" in changes and bound not in (old_config["cloud_machine"]["budget"]["id"], migrate["id"]):
-            ir.fail("budget_migration_binding_mismatch")
-        # bound == target: the ledger already migrated (a rerun); the CLI then confirms already_migrated.
-        from_id = old_config["cloud_machine"]["budget"]["id"] if bound == migrate["id"] and "budget_migration" in changes else bound
-        if bound == migrate["id"] and "budget_migration" not in changes:
-            from_id = None
+        # The ledger side always runs (also on retries), so the CLI's idempotency checks decide.
+        from_id = migration_from(bound, configured, migrate["id"],
+                                 lambda: migration_predecessor(ir.STATE / "brain.sqlite", migrate["id"]))
         migration = {"from": from_id, "to": migrate["id"], "file": a.migrate_budget_file, "carry": a.carry, "evidence": a.evidence}
     elif not changes:
         print(json.dumps({"status": "unchanged"}))
         return 0
     with ir.scratch(ir.DATA, uid, gid) as work:
         ir.runtime_check(config, release, work, uid, gid)
-        preview = dry_run_migration(release, migration, work, uid, gid) if migration and migration["from"] else None
+        preview = dry_run_migration(release, migration, work, uid, gid) if migration else None
     if a.dry_run:
         print(json.dumps({"status": "dry_run_verified", "release": str(release), "changes": changes, "migration": preview}))
         return 0
@@ -297,11 +323,8 @@ def apply(config: dict, changes: list[str], old_bytes: bytes, live: dict, uid: i
             target = backup / "migration-budget.json"
             ir.write_new(target, P(migration["file"]).read_bytes(), 0o600, (uid, gid))
             os.chown(backup, uid, gid)
-            if migration["from"]:
-                migrated = migration_result(run_migration(release, ir.STATE, migration["from"], target,
-                                                          migration["carry"], migration["evidence"], backup, False))
-            else:
-                migrated = {"ok": True, "status": "already_migrated"}
+            migrated = migration_result(run_migration(release, ir.STATE, migration["from"], target,
+                                                      migration["carry"], migration["evidence"], backup, False))
         ir.replace_atomic(ir.CONFIG, json.dumps(config).encode(), 0o600, (config_stat.st_uid, config_stat.st_gid))
         restarts = ir.prop("osborn-brain", "NRestarts")
         ir.normalize_sidecars(ir.STATE, uid, gid)

@@ -408,7 +408,9 @@ def observe(uid: int) -> dict:
     egress_uids = {pwd.getpwnam(u).pw_uid for u in EGRESS_USERS}
     return {
         "systemd_version_ok": int(run("systemctl", "--version").split()[1]) >= 255,
-        "brain_active": run("systemctl", "is-active", "osborn-brain") == "active",
+        # `is-active` exits non-zero for a stopped unit: that is an observation, not a failure.
+        "brain_active": subprocess.run(["systemctl", "is-active", "osborn-brain"], text=True,
+                                       capture_output=True, timeout=30).stdout.strip() == "active",
         "private_network": prop("osborn-brain", "PrivateNetwork"),
         "memory_max": prop("osborn-brain", "MemoryMax"),
         "cpu_quota": prop("osborn-brain", "CPUQuotaPerSecUSec"),

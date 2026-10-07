@@ -148,6 +148,43 @@ class MigrationPlanTest(unittest.TestCase):
                 cm.migration_result(bad)
 
 
+class MigrationRecoveryTest(unittest.TestCase):
+    def ledger(self, *records) -> pathlib.Path:
+        import sqlite3
+        path = pathlib.Path(tempfile.mkdtemp()) / "brain.sqlite"
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE events(offset INTEGER PRIMARY KEY, event_json TEXT NOT NULL)")
+            for kind, key, record in records:
+                db.execute("INSERT INTO events(event_json) VALUES(?)", (json.dumps(
+                    {"aggregate_type": "pa_bridge", "aggregate_id": key, "payload": {"decision": kind, "record": record}}),))
+        return path
+
+    def test_reads_binding_and_predecessor_from_the_ledger(self):
+        db = self.ledger(("machine_budget_binding", "runtime", {"id": "a"}),
+                         ("machine_budget_migration", "b", {"from": "a", "to": "b"}),
+                         ("machine_budget_binding", "runtime", {"id": "b", "previous": "a"}))
+        self.assertEqual(cm.bound_budget_id(db), "b")
+        self.assertEqual(cm.migration_predecessor(db, "b"), "a")
+        self.assertIsNone(cm.migration_predecessor(db, "c"))
+        self.assertIsNone(cm.bound_budget_id(self.ledger()))
+
+    def test_a_stopped_service_is_tolerated_only_in_a_mismatched_migration_state(self):
+        errors = ["preflight_brain_active", "threshold_memory"]
+        self.assertEqual(cm.migration_preflight(errors, recovering=True), ["threshold_memory"])
+        self.assertEqual(cm.migration_preflight(errors, recovering=False), errors)
+        self.assertEqual(cm.migration_preflight(["preflight_paused"], recovering=True), ["preflight_paused"])
+
+    def test_predecessor_choice(self):
+        # (bound id, configured id, target) -> from id passed to the CLI, or refusal
+        self.assertEqual(cm.migration_from("a", "a", "b", lambda: None), "a")          # first run
+        self.assertEqual(cm.migration_from("b", "a", "b", lambda: "a"), "a")           # ledger done, config not
+        self.assertEqual(cm.migration_from("a", "b", "b", lambda: None), "a")          # config switched, ledger restored
+        self.assertEqual(cm.migration_from("b", "b", "b", lambda: "a"), "a")           # both done: verify the record
+        for args in (("c", "a", "b", lambda: None), ("b", "b", "b", lambda: None)):
+            with self.assertRaises(cm.ir.InstallError):
+                cm.migration_from(*args)
+
+
 class BudgetFileTest(unittest.TestCase):
     def write(self, value) -> pathlib.Path:
         d = tempfile.mkdtemp()
