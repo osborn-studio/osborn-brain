@@ -316,7 +316,8 @@ export function migrateMachineBudget(
       throw new Error("budget_migration_calls_in_flight");
     const reconciled = store.latestBridgeOffset("machine_budget_reconciliation", from);
     const required = store.latestBridgeOffset("machine_budget_reconciliation_required", from) ?? -1;
-    const lastCall = Math.max(-1, ...calls.map((call) => call.offset));
+    let lastCall = -1;
+    for (const call of calls) if (call.offset > lastCall) lastCall = call.offset;
     if (reconciled === null || reconciled < required || reconciled < lastCall)
       throw new Error("budget_migration_reconciliation_required");
     if (store.latestBridgeRecord("machine_budget_violation", from))

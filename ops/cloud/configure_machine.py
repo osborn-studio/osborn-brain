@@ -183,9 +183,21 @@ def run_migration(release: P, root: P, from_id: str, budget_file: P, carry: str,
                   dry_run: bool) -> str:
     args = [str(release / "src/cli/brain-machine-budget.ts"), "migrate", "--runtime-root", str(root), "--from", from_id,
             "--to", str(budget_file), "--carry", carry, "--evidence", evidence]
-    if dry_run:
-        return ir.bun(*args, "--dry-run", scratch=work)
-    return ir.bun(*args, scratch=work, writable=root)
+    try:
+        if dry_run:
+            return ir.bun(*args, "--dry-run", scratch=work)
+        return ir.bun(*args, scratch=work, writable=root)
+    except ir.InstallError as failure:
+        # The CLI reports refusals as one JSON line on stderr with a non-zero exit: keep its fixed code.
+        if failure.args[0].startswith("command_failed"):
+            for line in reversed(failure.detail.splitlines()):
+                try:
+                    result = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(result, dict) and result.get("ok") is False:
+                    raise ir.InstallError("budget_migration_refused", json.dumps(result)[:300]) from None
+        raise
 
 
 def brain_active() -> bool:

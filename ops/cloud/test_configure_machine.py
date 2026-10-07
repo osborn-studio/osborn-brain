@@ -185,6 +185,22 @@ class MigrationRecoveryTest(unittest.TestCase):
                 cm.migration_from(*args)
 
 
+class MigrationRefusalTest(unittest.TestCase):
+    def test_a_cli_refusal_keeps_its_fixed_code(self):
+        from unittest.mock import patch
+        refusal = cm.ir.InstallError("command_failed:systemd-run", 'noise\n{"ok":false,"error":"budget_migration_not_drained"}')
+        with patch.object(cm.ir, "bun", side_effect=refusal):
+            with self.assertRaises(cm.ir.InstallError) as caught:
+                cm.run_migration(pathlib.Path("/r"), pathlib.Path("/s"), "a", pathlib.Path("/b.json"), "zero", "e", pathlib.Path("/w"), True)
+        self.assertEqual(caught.exception.args[0], "budget_migration_refused")
+        self.assertIn("budget_migration_not_drained", caught.exception.detail)
+        other = cm.ir.InstallError("command_timeout:systemd-run")
+        with patch.object(cm.ir, "bun", side_effect=other):
+            with self.assertRaises(cm.ir.InstallError) as caught:
+                cm.run_migration(pathlib.Path("/r"), pathlib.Path("/s"), "a", pathlib.Path("/b.json"), "zero", "e", pathlib.Path("/w"), False)
+        self.assertEqual(caught.exception.args[0], "command_timeout:systemd-run")
+
+
 class BudgetFileTest(unittest.TestCase):
     def write(self, value) -> pathlib.Path:
         d = tempfile.mkdtemp()
