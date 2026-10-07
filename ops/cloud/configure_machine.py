@@ -165,6 +165,15 @@ def migration_preflight(errors: list[str], recovering: bool) -> list[str]:
     return [e for e in errors if not (recovering and e == "preflight_brain_active")]
 
 
+def migration_recovering(bound, configured, target: str, predecessor) -> bool:
+    """States a crashed migration can leave behind (the service is stopped or cannot start)."""
+    if bound is None:
+        return False
+    if bound != configured:
+        return True
+    return bound == target and bool(predecessor())
+
+
 def migration_from(bound, configured, target: str, predecessor) -> str:
     """The predecessor id handed to the migration CLI (which re-checks everything in its transaction)."""
     if bound is None:
@@ -254,8 +263,9 @@ def locked_main(a) -> int:
     configured = (old_config.get("cloud_machine") or {}).get("budget", {}).get("id") if migrate is not None else None
     # A crash between the ledger migration and the config replacement leaves a runtime that refuses to
     # start; only that mismatched state may be recovered with the service stopped.
-    errors = migration_preflight(ir.preflight_errors(ir.observe(uid)),
-                                 recovering=migrate is not None and bound is not None and bound != configured)
+    recovering = migrate is not None and migration_recovering(
+        bound, configured, migrate["id"], lambda: migration_predecessor(ir.STATE / "brain.sqlite", migrate["id"]))
+    errors = migration_preflight(ir.preflight_errors(ir.observe(uid)), recovering=recovering)
     if errors:
         print(json.dumps({"status": "refused", "errors": errors}))
         return 2

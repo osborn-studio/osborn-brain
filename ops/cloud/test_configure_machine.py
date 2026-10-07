@@ -174,6 +174,14 @@ class MigrationRecoveryTest(unittest.TestCase):
         self.assertEqual(cm.migration_preflight(errors, recovering=False), errors)
         self.assertEqual(cm.migration_preflight(["preflight_paused"], recovering=True), ["preflight_paused"])
 
+    def test_recoverable_stopped_states(self):
+        self.assertTrue(cm.migration_recovering("b", "a", "b", lambda: "a"))     # ledger done, config not
+        self.assertTrue(cm.migration_recovering("a", "b", "b", lambda: None))    # config switched, ledger restored
+        self.assertTrue(cm.migration_recovering("b", "b", "b", lambda: "a"))     # both done, never started
+        self.assertFalse(cm.migration_recovering("a", "a", "b", lambda: None))   # first run: the service must be up
+        self.assertFalse(cm.migration_recovering("b", "b", "b", lambda: None))   # no migration record
+        self.assertFalse(cm.migration_recovering(None, "a", "b", lambda: None))
+
     def test_predecessor_choice(self):
         # (bound id, configured id, target) -> from id passed to the CLI, or refusal
         self.assertEqual(cm.migration_from("a", "a", "b", lambda: None), "a")          # first run
