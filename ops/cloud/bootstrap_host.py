@@ -1087,10 +1087,8 @@ def swap_in(state: P, restored: P, aside: P, moved: dict | None = None) -> dict:
     does not carry stays in place; the old SQLite sidecars always leave with the old database.
     `moved` is updated after every rename, so a failure part way through can be undone exactly."""
     moved = {"old": [], "new": []} if moved is None else moved
-    if _lstat(aside) is None:
-        aside.mkdir(mode=0o700)
     if _lstat(aside / "config") is None:
-        (aside / "config").mkdir(mode=0o700)
+        prepare_aside(aside)
     if _lstat(restored / "brain.sqlite") is None:
         fail("restore_database_missing")
     for name in (*SWAPPED, *SIDECARS):
@@ -1105,9 +1103,17 @@ def swap_in(state: P, restored: P, aside: P, moved: dict | None = None) -> dict:
     return moved
 
 
+def prepare_aside(aside: P) -> None:
+    """Every directory a swap or its rollback writes into, created before Brain is stopped."""
+    for path in (aside, aside / "config", aside / "failed-restore", aside / "failed-restore/config"):
+        if _lstat(path) is None:
+            path.mkdir(mode=0o700)
+
+
 def swap_back(state: P, aside: P, moved: dict, failed: P) -> None:
-    failed.mkdir(mode=0o700, exist_ok=True)
-    (failed / "config").mkdir(mode=0o700, exist_ok=True)
+    for path in (failed, failed / "config"):
+        if _lstat(path) is None:
+            path.mkdir(mode=0o700)
     # Sidecars in state/ belong to the new database only once it is in place; before that they are
     # old sidecars that never moved and must stay with the old database.
     current = SIDECARS if "brain.sqlite" in moved["new"] else ()
@@ -1121,7 +1127,8 @@ def swap_back(state: P, aside: P, moved: dict, failed: P) -> None:
 def swap_with_rollback(state: P, restored: P, aside: P, after, stop, start) -> dict:
     """swap_in, then `after()` (start and verify). Any failure in either, including one part way
     through the swap, stops Brain, puts the previous data back and starts it again."""
-    aside.mkdir(mode=0o700)
+    if _lstat(aside / "failed-restore/config") is None:
+        prepare_aside(aside)
     moved: dict = {"old": [], "new": []}
     try:
         swap_in(state, restored, aside, moved)
@@ -1192,10 +1199,11 @@ def restore_state(cipher_path: P, sidecar_path: P, key_dir: P, host) -> dict:
             if not ir.paused(db):
                 fail("restore_pause_failed")
         ir.normalize_sidecars(restored, uid, gid)
+        aside = DATA / f"pre-restore-{stamp}"
+        prepare_aside(aside)  # before Brain stops: a full volume fails here with Brain still running
         ir.run("systemctl", "stop", BRAIN_UNIT)
         if ir.prop(BRAIN_UNIT, "MainPID") != "0":
             fail("stop_not_verified")
-        aside = DATA / f"pre-restore-{stamp}"
 
         def after():
             ir.normalize_sidecars(STATE, uid, gid)

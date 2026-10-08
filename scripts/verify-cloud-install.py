@@ -486,7 +486,10 @@ def teardown() -> None:
         elif path.exists() or path.is_symlink():
             path.unlink()
     for user in bh.USERS:
-        run("userdel", user)
+        run("pkill", "-KILL", "-u", user, check=False)  # e.g. a leftover tunnel session of brain-console
+    time.sleep(1)
+    for user in bh.USERS:
+        run("userdel", "-f", user)
     run("systemctl", "daemon-reload")
     run("systemctl", "reset-failed", check=False)
 

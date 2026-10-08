@@ -643,6 +643,23 @@ class StateSwap(unittest.TestCase):
         self.assertEqual((self.state / "brain.sqlite").read_text(), "old")
         self.assertEqual((self.aside / "failed-restore/brain.sqlite").read_text(), "new")
 
+    def test_rollback_directories_are_prepared_before_anything_stops(self):
+        bh.prepare_aside(self.aside)
+        for sub in ("config", "failed-restore", "failed-restore/config"):
+            self.assertTrue((self.aside / sub).is_dir())
+        real = os.mkdir
+        bh.os.mkdir = lambda *a, **k: (_ for _ in ()).throw(OSError("no space"))
+        bh.pathlib.Path.mkdir, saved = (lambda *a, **k: (_ for _ in ()).throw(OSError("no space"))), bh.pathlib.Path.mkdir
+        try:
+            def after():
+                raise bh.BootstrapError("brain_not_healthy")
+            result = bh.swap_with_rollback(self.state, self.restored, self.aside, after=after, stop=lambda: None, start=lambda: None)
+        finally:
+            bh.os.mkdir = real
+            bh.pathlib.Path.mkdir = saved
+        self.assertEqual(result["status"], "rolled_back", "no directory is created after Brain stopped")
+        self.assertEqual((self.state / "brain.sqlite").read_text(), "old")
+
     def test_a_successful_swap_runs_after_once(self):
         events = []
         result = bh.swap_with_rollback(self.state, self.restored, self.aside, after=lambda: events.append("after"),
