@@ -1,0 +1,17 @@
+[Unit]
+Description=Brain personal deletion ledger (owned firewall restore, guarded start, supervision)
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/opt/brain-ledger-rehearsal/supervise.sh
+ExecStop=/usr/bin/docker compose -f /opt/brain-ledger-rehearsal/compose.yaml stop
+Restart=always
+RestartSec=15
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

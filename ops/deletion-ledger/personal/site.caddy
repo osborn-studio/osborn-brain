@@ -1,0 +1,33 @@
+# Personal deletion ledger: a separate site on the shared Daoplatform Caddy.
+# Only POST /v1/deletion-ledger reaches the API; everything else is a bare 404.
+# No access logger, CORS, cookie forwarding or upstream retries.
+ledger.osbornpa.com {
+	@ledger path /v1/deletion-ledger
+	handle @ledger {
+		request_body {
+			max_size 2048
+			read_timeout 2s
+			write_timeout 5s
+		}
+		header {
+			Cache-Control "no-store"
+			X-Content-Type-Options "nosniff"
+			-Server
+		}
+		reverse_proxy brain-ledger-rehearsal-upstream:43218 {
+			lb_try_duration 0
+			request_buffers 2048
+			header_up -Cookie
+			transport http {
+				dial_timeout 1s
+				response_header_timeout 4800ms
+				read_timeout 5s
+				write_timeout 3s
+			}
+		}
+	}
+	handle {
+		header Cache-Control "no-store"
+		respond 404
+	}
+}
