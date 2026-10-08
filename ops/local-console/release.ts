@@ -23,6 +23,8 @@ export const PRODUCT_FILES = [
   "package.json",
   "bun.lock",
   "src/cli/brain-local-runtime.ts",
+  // Operator budget migration CLI (ops/cloud/configure_machine.py --migrate-budget-file).
+  "src/cli/brain-machine-budget.ts",
   ...[
     "app.ts",
     "cli.ts",
@@ -162,6 +164,8 @@ function validateInventory(root: string, id: string, installedDependency: boolea
     );
   const precedingBudget =
     installedDependency && !Object.hasOwn(m.files, "src/cloud-machine/budget.ts");
+  const precedingBudgetCli =
+    installedDependency && !Object.hasOwn(m.files, "src/cli/brain-machine-budget.ts");
   const precedingJevEgress =
     installedDependency && !Object.hasOwn(m.files, "src/shadow-review/egress.ts");
   const paShadowFiles = ["src/shadow-review/pa-grant.ts", "src/shadow-review/pa-queue-binding.ts"];
@@ -193,6 +197,7 @@ function validateInventory(root: string, id: string, installedDependency: boolea
         (!precedingProvider || !providerFiles.includes(file)) &&
         (!precedingMachine || !file.startsWith("src/cloud-machine/")) &&
         (!precedingBudget || file !== "src/cloud-machine/budget.ts") &&
+        (!precedingBudgetCli || file !== "src/cli/brain-machine-budget.ts") &&
         (!precedingEgress || file !== "src/local-console/deepseek-egress.ts"),
     ),
     ...Object.keys(dependencyPins),
