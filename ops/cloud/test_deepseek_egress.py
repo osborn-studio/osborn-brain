@@ -201,6 +201,11 @@ class PaEgressTests(unittest.TestCase):
         self.assertEqual(egress.SOCKET, '/run/osborn-brain-pa-egress/pa.sock')
         uid = '11111111-1111-4111-8111-111111111111'
         self.assertEqual(egress.validate_request(json.dumps({'action':'claim','request_id':uid}).encode())['request_id'], uid)
+        # A claim may report the worker's configured model (item 10); only allow-listed models pass.
+        self.assertEqual(egress.validate_request(json.dumps({'action':'claim','request_id':uid,'model':'deepseek-v4-pro'}).encode())['model'], 'deepseek-v4-pro')
+        for model in ('gpt-x', None, 1):
+            with self.assertRaises(ValueError):
+                egress.validate_request(json.dumps({'action':'claim','request_id':uid,'model':model}).encode())
         self.assertEqual(egress.validate_request(json.dumps({'action':'shadow_check','job_id':uid,'grant_id':uid}).encode())['grant_id'], uid)
         for action in ('shadow_authorize','shadow_revoke'):
             with self.assertRaises(ValueError): egress.validate_request(json.dumps({'action':action,'job_id':uid,'grant_id':uid}).encode())

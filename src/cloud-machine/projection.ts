@@ -3,6 +3,7 @@ import { stableJson } from "../local-console/curation.ts";
 import type { ProviderEnvelope } from "../local-console/provider.ts";
 import type { ArticleReader } from "../local-console/reader.ts";
 import { exactKeys } from "../local-console/store.ts";
+import { type BrainModel, isBrainModel } from "./models.ts";
 import { PA_MACHINE_PROTOCOL, UUID } from "./transport.ts";
 
 export interface PaPins {
@@ -17,7 +18,7 @@ export interface PaSource {
   job_id: string;
   pins: PaPins;
   body: string;
-  model: "deepseek-flash" | "deepseek-v4-pro";
+  model: BrainModel;
   recipe: typeof PA_MACHINE_PROTOCOL;
   job: {
     id: string;
@@ -50,7 +51,7 @@ export function validatePaSource(value: unknown, owner: string): PaSource {
       !Number.isFinite(Date.parse(s.job.expires_at)) ||
       Date.parse(s.job.expires_at) <= Date.now() ||
       s.recipe !== PA_MACHINE_PROTOCOL ||
-      !["deepseek-flash", "deepseek-v4-pro"].includes(s.model) ||
+      !isBrainModel(s.model) ||
       ![s.pins.saved_id, s.pins.item_id, s.pins.revision_id].every((x) => UUID.test(x)) ||
       !(s.pins.workspace_id === null || UUID.test(s.pins.workspace_id)) ||
       !Number.isSafeInteger(s.pins.capture_epoch) ||

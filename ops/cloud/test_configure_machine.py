@@ -127,7 +127,31 @@ class MigrationPlanTest(unittest.TestCase):
         with self.assertRaises(cm.ir.InstallError):
             cm.plan_machine_config(self.bound(), budget=budget(), migrate_budget=budget(id="x2"))
 
+    def test_model_switch_is_a_budget_migration_to_the_new_model(self):
+        # Knowledge loop item 10: the only way to change the analysis model.
+        target = budget(id="deepseek-v4-pro-2026-11", model="deepseek-v4-pro")
+        new, changes = cm.plan_machine_config(self.bound(), migrate_budget=target, switch_model=True)
+        self.assertEqual(changes, ["budget_migration", "model_switch"])
+        self.assertEqual(new["provider"], {"kind": "deepseek-api", "model": "deepseek-v4-pro", "transport": "unix-egress"})
+        self.assertEqual(new["cloud_machine"]["budget"], target)
+        # Re-running after the switch completed changes nothing.
+        self.assertEqual(cm.plan_machine_config(new, migrate_budget=target, switch_model=True)[1], [])
+        # Without --switch-model a different model is still refused; with it, the model must change.
+        for kwargs, code in (
+            ({"migrate_budget": target}, "budget_model_mismatch"),
+            ({"migrate_budget": budget(id="x2"), "switch_model": True}, "model_switch_unchanged"),
+            ({"migrate_budget": budget(id="x2", model="gpt-x"), "switch_model": True}, "budget_model_invalid"),
+            ({"switch_model": True}, "model_switch_requires_migration"),
+        ):
+            with self.assertRaises(cm.ir.InstallError) as caught:
+                cm.plan_machine_config(self.bound(), **kwargs)
+            self.assertEqual(caught.exception.args[0], code)
+
     def test_arguments(self):
+        switch = cm.parse_args(["--migrate-budget-file", "/x.json", "--carry", "committed", "--evidence", "e", "--switch-model"])
+        self.assertTrue(switch.switch_model)
+        with self.assertRaises(SystemExit):
+            cm.parse_args(["--max-jobs", "3", "--switch-model"])
         ok = cm.parse_args(["--migrate-budget-file", "/x.json", "--carry", "committed", "--evidence", "usage-2026-10"])
         self.assertEqual((ok.migrate_budget_file, ok.carry, ok.evidence), ("/x.json", "committed", "usage-2026-10"))
         for bad in (

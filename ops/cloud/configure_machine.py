@@ -73,11 +73,15 @@ def load_budget(path: P) -> dict:
 
 
 def plan_machine_config(old: dict, max_jobs=None, pending_feedback=None, budget=None,
-                        migrate_budget=None) -> tuple[dict, list[str]]:
+                        migrate_budget=None, switch_model=False) -> tuple[dict, list[str]]:
     """Old config -> (new config, changed setting names). Everything else is preserved.
-    `migrate_budget` is the only way to replace a bound budget; the ledger side is the migration CLI."""
+    `migrate_budget` is the only way to replace a bound budget; the ledger side is the migration CLI.
+    `switch_model` (knowledge loop item 10) is the only way to change the analysis model: a budget
+    migration to a budget for another allow-listed model, which also sets provider.model."""
     if budget is not None and migrate_budget is not None:
         ir.fail("budget_flags_conflict")
+    if switch_model and migrate_budget is None:
+        ir.fail("model_switch_requires_migration")
     if old.get("runtime_root") != str(ir.STATE):
         ir.fail("config_runtime_root")
     provider = old.get("provider") or {}
@@ -112,8 +116,21 @@ def plan_machine_config(old: dict, max_jobs=None, pending_feedback=None, budget=
             machine["budget"] = json.loads(json.dumps(budget))
             changes.append("budget")
     if migrate_budget is not None:
-        if migrate_budget.get("model") != provider.get("model"):
+        target_model = migrate_budget.get("model")
+        if switch_model:
+            if target_model not in MODELS:
+                ir.fail("budget_model_invalid")
+            if target_model != provider.get("model"):
+                new["provider"]["model"] = target_model
+                changes_after = ["model_switch"]
+            elif machine.get("budget") != migrate_budget:
+                ir.fail("model_switch_unchanged")
+            else:
+                changes_after = []
+        elif target_model != provider.get("model"):
             ir.fail("budget_model_mismatch")
+        else:
+            changes_after = []
         current = machine.get("budget")
         if not isinstance(current, dict):
             ir.fail("budget_migration_unbound")
@@ -122,6 +139,7 @@ def plan_machine_config(old: dict, max_jobs=None, pending_feedback=None, budget=
                 ir.fail("budget_migration_same_id")
             machine["budget"] = json.loads(json.dumps(migrate_budget))
             changes.append("budget_migration")
+        changes.extend(changes_after)
     return new, changes
 
 
@@ -249,8 +267,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--migrate-budget-file")
     parser.add_argument("--carry", choices=("committed", "zero"))
     parser.add_argument("--evidence")
+    parser.add_argument("--switch-model", action="store_true",
+                        help="with --migrate-budget-file: the new budget's model becomes provider.model")
     parser.add_argument("--dry-run", action="store_true")
     a = parser.parse_args(argv)
+    if a.switch_model and a.migrate_budget_file is None:
+        parser.error("--switch-model only applies to --migrate-budget-file")
     if a.max_jobs is None and a.pending_feedback is None and a.budget_file is None and a.migrate_budget_file is None:
         parser.error("nothing to configure")
     if a.migrate_budget_file is not None:
@@ -295,7 +317,8 @@ def locked_main(a) -> int:
         return 2
     live = ir.read_live_units()
     release = P(ir.release_dir_from_dropin(live["osborn-brain.service.d/30-deepseek.conf"] or ""))
-    config, changes = plan_machine_config(old_config, a.max_jobs, a.pending_feedback, budget, migrate)
+    config, changes = plan_machine_config(old_config, a.max_jobs, a.pending_feedback, budget, migrate,
+                                          switch_model=a.switch_model)
     migration = None
     if migrate is not None:
         # The ledger side always runs (also on retries), so the CLI's idempotency checks decide.

@@ -123,6 +123,25 @@ python3 configure_machine.py --migrate-budget-file next.json --carry committed -
 - 中途崩溃：服务在账本与配置不一致时拒绝启动（保持暂停，不派发）；**重跑同一条命令即可收敛**（账本已迁 → `already_migrated` → 写配置）。
 - 迁移后照常：控制台按新预算的 committed（结转额或 0）对账 → 恢复领取 → 解除暂停。
 
+## 切换分析模型（`--switch-model`，知识闭环第 10 项）
+
+可用模型是一份经过评审的白名单：`deepseek-flash`、`deepseek-v4-pro`。它定义在 `src/cloud-machine/models.ts`，运行配置 schema、`configure_machine.py` 和 `deepseek-egress.py` 必须与它一致，由 `tests/cloud-machine/models.test.ts` 强制检查。新增模型需要改代码、评审并发布新版本，不能只改配置。
+
+一份预算只对应一个模型和一份单价，所以换模型就是做一次预算迁移：迁到为新模型准备的新预算，同时把 `provider.model` 改成新模型。两者在同一次原子配置替换中完成。
+
+```bash
+# 前提与普通预算迁移相同：空闲、停止领取、暂停、迁移前对账。
+# pro.json 是新预算：model 为 deepseek-v4-pro，单价取自 DeepSeek 官方价格页，id 必须是新的。
+python3 configure_machine.py --migrate-budget-file pro.json --carry committed --evidence usage-2026-11 --switch-model --dry-run
+python3 configure_machine.py --migrate-budget-file pro.json --carry committed --evidence usage-2026-11 --switch-model
+```
+
+- 不加 `--switch-model` 时，模型不同仍然拒绝（`budget_model_mismatch`）。加了 `--switch-model` 但模型没变，也拒绝（`model_switch_unchanged`）。
+- 中途崩溃时，重跑同一条命令即可收敛，与预算迁移相同。
+- 恢复领取后，worker 会在每次 `claim` 时把当前模型上报给 PA。PA 的新分析任务随之使用新模型，PA 设置页只读显示当前模型。PA 侧见 osborn-pa 的 `20261008150000_brain_machine_model`。
+- 切换前已排队、但指定旧模型的任务，会照旧以 `model_not_configured` 搁置。
+- 发布顺序：先部署 PA，因为旧 PA 会拒绝带 `model` 的 `claim`；再安装本版本。
+
 ## 验证
 
 - `ops/cloud/test_*.py` 随 `bun run verify` 在 macOS 和 Linux 上运行，覆盖压缩包检查、单元渲染

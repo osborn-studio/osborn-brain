@@ -120,7 +120,11 @@ def validate_pa_request(obj):
     }
     if not isinstance(obj, dict) or not isinstance(obj.get('action'), str) or obj['action'] not in fields:
         raise ValueError('invalid_request')
-    if set(obj) != fields[obj['action']] | {'action'}:
+    # A claim may report the worker's configured model (knowledge loop item 10).
+    extra = {'model'} if obj['action'] == 'claim' and 'model' in obj else set()
+    if set(obj) != fields[obj['action']] | {'action'} | extra:
+        raise ValueError('invalid_request')
+    if extra and obj['model'] not in MODELS:
         raise ValueError('invalid_request')
     for field in ('request_id', 'job_id', 'event_id', 'receipt_id', 'execution_id', 'grant_id'):
         if field in obj and (not isinstance(obj[field], str) or not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', obj[field])):

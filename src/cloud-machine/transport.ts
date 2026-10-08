@@ -1,4 +1,5 @@
 import { lstatSync } from "node:fs";
+import { isBrainModel } from "./models.ts";
 
 export const PA_MACHINE_SOCKET = "/run/osborn-brain-pa-egress/pa.sock";
 export const PA_MACHINE_PROTOCOL = "pa-brain-machine/1";
@@ -45,10 +46,19 @@ const keys: Record<string, string[]> = {
 /** Fixed capability: no host, token, cookies, redirect, arbitrary action or automatic retry. */
 export async function paMachineRequest(input: Record<string, unknown>, fetcher = fetch) {
   const action = input.action;
+  // A claim may report the worker's configured model (item 10); older PA ignores nothing silently:
+  // the field is allow-listed here, in the egress relay and in PA.
+  const reportsModel = action === "claim" && Object.hasOwn(input, "model");
+  if (reportsModel && !isBrainModel(input.model)) throw new PaTransportError("invalid_request");
+  const expected = [
+    "action",
+    ...(typeof action === "string" ? (keys[action] ?? []) : []),
+    ...(reportsModel ? ["model"] : []),
+  ];
   if (
     typeof action !== "string" ||
     !Object.hasOwn(keys, action) ||
-    Object.keys(input).sort().join("|") !== ["action", ...(keys[action] ?? [])].sort().join("|")
+    Object.keys(input).sort().join("|") !== expected.sort().join("|")
   )
     throw new PaTransportError("invalid_request");
   for (const key of ["request_id", "job_id", "event_id", "receipt_id", "execution_id", "grant_id"])

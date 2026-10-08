@@ -19,6 +19,7 @@ import runtimeSchema from "../../config/local-runtime.schema.json" with { type: 
 import semanticSchema from "../../config/local-semantic-score.schema.json" with { type: "json" };
 import { hashBytes } from "../capture/local-source.ts";
 import { MachineBudget, type MachineBudgetConfig } from "../cloud-machine/budget.ts";
+import type { BrainModel } from "../cloud-machine/models.ts";
 import { machineProcessor } from "../cloud-machine/processor.ts";
 import { startMachineRunner } from "../cloud-machine/runner.ts";
 import { checkPaEgress } from "../cloud-machine/transport.ts";
@@ -80,7 +81,7 @@ export interface RuntimeConfig {
   };
   provider?: {
     kind: "deepseek-api";
-    model: "deepseek-flash" | "deepseek-v4-pro";
+    model: BrainModel;
     transport?: "unix-egress";
   };
   dependencies: {

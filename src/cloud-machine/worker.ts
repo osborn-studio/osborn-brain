@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { LocalConsoleStore } from "../local-console/store.ts";
+import type { BrainModel } from "./models.ts";
 import { machineDigest, type PaSource, validatePaSource } from "./projection.ts";
 import type { RunnerHealth } from "./runner.ts";
 import { PaTransportError, paMachineRequest, UUID } from "./transport.ts";
@@ -73,7 +74,7 @@ export interface MachineProcessorContext {
 }
 export interface MachineWorkerOptions {
   owner: string;
-  model?: "deepseek-flash" | "deepseek-v4-pro";
+  model?: BrainModel;
   maxJobs?: number;
   /** Enable only after PA pending-feedback migration and egress rollout. */
   pendingFeedback?: boolean;
@@ -383,7 +384,11 @@ export class MachineWorker {
         });
       processingStateId = state.id;
       if (state.phase === "claiming") {
-        const reply = await this.#request({ action: "claim", request_id: state.id });
+        const reply = await this.#request({
+          action: "claim",
+          request_id: state.id,
+          ...(this.options.model ? { model: this.options.model } : {}),
+        });
         if (reply.job === null) {
           // PA binds this same request ID only when a job exists. Idle polling writes nothing further.
           return "empty";

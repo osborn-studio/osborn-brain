@@ -53,3 +53,18 @@ test("known held claims are distinguishable from unknown transport outcomes", as
     "transport_outcome_unknown",
   );
 });
+
+test("claim may report the configured model; unknown models are rejected before sending", async () => {
+  const id = "11111111-1111-4111-8111-111111111111";
+  let sent: unknown = null;
+  const fake = (async (_url: string, init?: RequestInit) => {
+    sent = JSON.parse(String(init?.body));
+    return new Response(JSON.stringify({ ok: true, job: null }));
+  }) as unknown as typeof fetch;
+  await paMachineRequest({ action: "claim", request_id: id, model: "deepseek-v4-pro" }, fake);
+  expect(sent).toEqual({ action: "claim", request_id: id, model: "deepseek-v4-pro" });
+  for (const model of ["gpt-x", null, 1])
+    await expect(
+      paMachineRequest({ action: "claim", request_id: id, model }, fake),
+    ).rejects.toThrow("invalid_request");
+});
