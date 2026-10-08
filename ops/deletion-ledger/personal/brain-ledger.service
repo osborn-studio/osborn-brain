@@ -1,0 +1,14 @@
+[Unit]
+Description=Brain personal deletion ledger (owned firewall restore + guarded start)
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/brain-ledger-rehearsal/restore-firewall.sh
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

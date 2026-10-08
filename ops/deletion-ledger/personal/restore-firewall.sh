@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Boot-time restore of the ledger's owned firewall state (iptables chains and the nft bridge
+# table do not survive a reboot), then the guarded start. Recreates exactly what
+# ../https/prepare-network.sh installed; refuses a partial state. Never flushes shared rules.
+set -euo pipefail
+[[ $(uname -s) == Linux && $(id -u) == 0 ]]
+S=/var/lib/brain-ledger-rehearsal
+[[ $(docker network inspect brain-ledger-rehearsal --format '{{index .Labels "osborn.owner"}}') == brain-ledger-rehearsal ]]
+present=0; total=0
+probe() { total=$((total + 1)); if "$@" >/dev/null 2>&1; then present=$((present + 1)); fi; }
+probe nft list table bridge brain_ledger_rehearsal
+probe iptables -S BRAIN_LEDGER_OUT
+probe iptables -S BRAIN_LEDGER_IN
+probe iptables -C DOCKER-USER -s 172.30.77.2/32 -j BRAIN_LEDGER_OUT
+probe iptables -C DOCKER-USER -d 172.30.77.2/32 -j BRAIN_LEDGER_IN
+probe iptables -C INPUT -s 172.30.77.2/32 -j BRAIN_LEDGER_OUT
+probe iptables -C OUTPUT -d 172.30.77.2/32 -j REJECT
+if [[ $present -eq 0 ]]; then
+  iptables -S DOCKER-USER >/dev/null
+  nft -f "$S/bridge-approved.rules"
+  iptables -N BRAIN_LEDGER_OUT
+  iptables -A BRAIN_LEDGER_OUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  iptables -A BRAIN_LEDGER_OUT -d 10.60.2.10/32 -p tcp --dport 5432 -j ACCEPT
+  iptables -A BRAIN_LEDGER_OUT -j REJECT
+  iptables -N BRAIN_LEDGER_IN
+  iptables -A BRAIN_LEDGER_IN -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  iptables -A BRAIN_LEDGER_IN -s 172.30.77.3/32 -p tcp --dport 43218 -j ACCEPT
+  iptables -A BRAIN_LEDGER_IN -j REJECT
+  iptables -I DOCKER-USER 1 -s 172.30.77.2/32 -j BRAIN_LEDGER_OUT
+  iptables -I DOCKER-USER 1 -d 172.30.77.2/32 -j BRAIN_LEDGER_IN
+  iptables -I INPUT 1 -s 172.30.77.2/32 -j BRAIN_LEDGER_OUT
+  iptables -I OUTPUT 1 -d 172.30.77.2/32 -j REJECT
+elif [[ $present -ne $total ]]; then
+  echo "Partial owned firewall state ($present/$total); inspect before start" >&2
+  exit 1
+fi
+# start.sh re-verifies every owned rule exactly before starting the container.
+exec /opt/brain-ledger-rehearsal/start.sh
