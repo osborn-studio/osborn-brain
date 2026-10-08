@@ -490,6 +490,44 @@ class StateSwap(unittest.TestCase):
         self.assertEqual((self.state / "brain.sqlite-wal").read_text(), "new-wal")
         self.assertEqual((self.aside / "brain.sqlite-wal").read_text(), "old-wal")
 
+    def test_a_failure_part_way_through_the_swap_restores_the_old_state(self):
+        real, calls = os.rename, []
+
+        def flaky(src, dst):
+            calls.append(src)
+            if len(calls) == 6:  # after the old data left, while the new data is moving in
+                raise OSError("disk went away")
+            real(src, dst)
+        events = []
+        bh.os.rename = flaky
+        try:
+            result = bh.swap_with_rollback(self.state, self.restored, self.aside, after=lambda: events.append("after"),
+                                           stop=lambda: events.append("stop"), start=lambda: events.append("start"))
+        finally:
+            bh.os.rename = real
+        self.assertEqual(result["status"], "rolled_back")
+        self.assertEqual(result["trigger"], "OSError")
+        self.assertEqual(events, ["stop", "start"], "after() never ran; Brain restarted on the old data")
+        self.assertEqual((self.state / "brain.sqlite").read_text(), "old")
+        self.assertEqual((self.state / "brain.sqlite-wal").read_text(), "old-wal")
+        self.assertEqual((self.state / "sources/a.md").read_text(), "old")
+        self.assertEqual((self.state / "config/local-console.json").read_text(), "old")
+
+    def test_a_failed_check_after_the_swap_rolls_back(self):
+        def after():
+            raise bh.BootstrapError("brain_not_healthy")
+        result = bh.swap_with_rollback(self.state, self.restored, self.aside, after=after, stop=lambda: None, start=lambda: None)
+        self.assertEqual((result["status"], result["trigger"]), ("rolled_back", "brain_not_healthy"))
+        self.assertEqual((self.state / "brain.sqlite").read_text(), "old")
+        self.assertEqual((self.aside / "failed-restore/brain.sqlite").read_text(), "new")
+
+    def test_a_successful_swap_runs_after_once(self):
+        events = []
+        result = bh.swap_with_rollback(self.state, self.restored, self.aside, after=lambda: events.append("after"),
+                                       stop=lambda: events.append("stop"), start=lambda: events.append("start"))
+        self.assertEqual((result["status"], events), ("swapped", ["after"]))
+        self.assertEqual((self.state / "brain.sqlite").read_text(), "new")
+
     def test_a_restore_without_a_database_is_refused(self):
         (self.restored / "brain.sqlite").unlink()
         with self.assertRaises(bh.BootstrapError):

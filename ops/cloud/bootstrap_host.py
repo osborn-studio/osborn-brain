@@ -1008,12 +1008,15 @@ SIDECARS = ("brain.sqlite-wal", "brain.sqlite-shm", "brain.sqlite-journal")
 SWAPPED = ("brain.sqlite", "sources", "artifacts", "config/local-console.json")
 
 
-def swap_in(state: P, restored: P, aside: P) -> dict:
+def swap_in(state: P, restored: P, aside: P, moved: dict | None = None) -> dict:
     """Move the current data aside (same filesystem) and the restored data in. An item the backup
-    does not carry stays in place; the old SQLite sidecars always leave with the old database."""
-    aside.mkdir(mode=0o700)
-    (aside / "config").mkdir(mode=0o700)
-    moved = {"old": [], "new": []}
+    does not carry stays in place; the old SQLite sidecars always leave with the old database.
+    `moved` is updated after every rename, so a failure part way through can be undone exactly."""
+    moved = {"old": [], "new": []} if moved is None else moved
+    if _lstat(aside) is None:
+        aside.mkdir(mode=0o700)
+    if _lstat(aside / "config") is None:
+        (aside / "config").mkdir(mode=0o700)
     if _lstat(restored / "brain.sqlite") is None:
         fail("restore_database_missing")
     for name in (*SWAPPED, *SIDECARS):
@@ -1036,6 +1039,23 @@ def swap_back(state: P, aside: P, moved: dict, failed: P) -> None:
             os.rename(state / name, failed / name)
     for name in moved["old"]:
         os.rename(aside / name, state / name)
+
+
+def swap_with_rollback(state: P, restored: P, aside: P, after, stop, start) -> dict:
+    """swap_in, then `after()` (start and verify). Any failure in either, including one part way
+    through the swap, stops Brain, puts the previous data back and starts it again."""
+    aside.mkdir(mode=0o700)
+    moved: dict = {"old": [], "new": []}
+    try:
+        swap_in(state, restored, aside, moved)
+        after()
+        return {"status": "swapped"}
+    except BaseException as failure:
+        stop()
+        swap_back(state, aside, moved, aside / "failed-restore")
+        start()
+        code = failure.args[0] if isinstance(failure, (BootstrapError, ir.InstallError)) and failure.args else type(failure).__name__
+        return {"status": "rolled_back", "trigger": code}
 
 
 def _chown_tree(root: P, uid: int, gid: int) -> None:
@@ -1064,6 +1084,7 @@ def restore_state(cipher_path: P, sidecar_path: P, key_dir: P, host) -> dict:
     stamp = f"{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{uuid.uuid4().hex[:6]}"
     work = DATA / f"restore-{stamp}"
     work.mkdir(mode=0o700)
+    keep_work = False
     try:
         (work / "extract").mkdir(mode=0o700)
         try:
@@ -1098,26 +1119,30 @@ def restore_state(cipher_path: P, sidecar_path: P, key_dir: P, host) -> dict:
         if ir.prop(BRAIN_UNIT, "MainPID") != "0":
             fail("stop_not_verified")
         aside = DATA / f"pre-restore-{stamp}"
-        moved = swap_in(STATE, restored, aside)
-        try:
+
+        def after():
             ir.normalize_sidecars(STATE, uid, gid)
             ir.run("systemctl", "start", BRAIN_UNIT)
             if not host.wait_healthy():
                 fail("brain_not_healthy")
             if not ir.paused(STATE / "brain.sqlite"):
                 fail("pause_not_preserved")
-        except BaseException as failure:
-            ir.run("systemctl", "stop", BRAIN_UNIT)
-            swap_back(STATE, aside, moved, aside / "failed-restore")
+
+        def start():
             ir.normalize_sidecars(STATE, uid, gid)
             ir.run("systemctl", "start", BRAIN_UNIT)
-            code = failure.args[0] if isinstance(failure, (BootstrapError, ir.InstallError)) else type(failure).__name__
-            return {"status": "rolled_back", "trigger": code, "pre_restore": str(aside)}
+
+        keep_work = True  # if the rollback itself fails, keep every copy for the operator
+        outcome = swap_with_rollback(STATE, restored, aside, after, lambda: ir.run("systemctl", "stop", BRAIN_UNIT), start)
+        keep_work = False
+        if outcome["status"] != "swapped":
+            return {**outcome, "pre_restore": str(aside)}
         return {"status": "restored_paused", "backup_id": meta["backup_id"], "restored_fingerprint": fingerprint,
                 "pause_forced": pause_forced, "tables": len(manifest["watermarks"]["counts"]),
                 "pre_restore": str(aside), "release": str(release)}
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        if not keep_work:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- the real host
