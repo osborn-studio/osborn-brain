@@ -30,7 +30,16 @@ ENDPOINT = '/v1/deletion-ledger'
 UPSTREAM = [{'dial': 'brain-ledger-rehearsal-upstream:43218'}]
 STATE = Path('/var/lib/brain-ledger-personal')
 TEMP = '/tmp/brain-ledger-personal.Caddyfile'
+# sha256 of the reviewed site.caddy. Any other block (e.g. weaker body limits, a 200 fallback) is
+# refused before validation; changing the site means re-review and updating this pin.
+REVIEWED_SITE_SHA256 = '2393783269bf52e1aca8ebca3993e35dcd4ba7d72c0b70e022414cdd583efce2'
 require = g.require
+
+
+def reviewed_site(path):
+    data = Path(path).read_bytes()
+    require(hashlib.sha256(data).hexdigest() == REVIEWED_SITE_SHA256, 'Site block differs from the reviewed site.caddy')
+    return data
 
 
 def _visit(value, found):
@@ -101,14 +110,17 @@ def _write_private(path, data, exclusive=False):
         os.fsync(f.fileno())
 
 
-def _switch(expected, proposed, before, reviewed):
-    """Write proposed in place (single-file bind mount), reload, verify; restore expected on failure."""
+def _switch(expected, proposed, before, reviewed, on_success=None):
+    """Write proposed in place (single-file bind mount), reload, verify and run on_success;
+    restore expected on any failure, including a failed on_success."""
     require(g.CONFIG.read_bytes() == expected and g.live() == before, 'Concurrent configuration drift')
     try:
         g.CONFIG.write_bytes(proposed)
         require(g.run('docker', 'exec', g.CONTAINER, 'cat', '/etc/caddy/Caddyfile') == proposed, 'Bind mount differs')
         g.run('docker', 'exec', g.CONTAINER, 'caddy', 'reload', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile')
         require(g.live() == reviewed, 'Reload did not produce the reviewed configuration')
+        if on_success:
+            on_success()
     except BaseException:
         print('switch_failed', file=sys.stderr)
         disk = g.CONFIG.read_bytes()
@@ -117,6 +129,14 @@ def _switch(expected, proposed, before, reviewed):
         require(g.run('docker', 'exec', g.CONTAINER, 'cat', '/etc/caddy/Caddyfile') == expected, 'Rollback bind readback failed')
         g.run('docker', 'exec', g.CONTAINER, 'caddy', 'reload', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile')
         require(g.live() == before, 'rollback_failed')
+        raise
+
+
+def _approve(path, record):
+    try:
+        _write_private(path, json.dumps(record).encode())
+    except BaseException:
+        path.unlink(missing_ok=True)  # never leave a partial approval behind the rollback
         raise
 
 
@@ -141,16 +161,19 @@ def apply(site, dry_run=False):
     require(g.run('docker', 'exec', g.CONTAINER, 'cat', '/etc/caddy/Caddyfile') == original, 'Stale bind mount')
     before = g.adapt('/etc/caddy/Caddyfile')
     require(before == g.live(), 'Running configuration differs from disk')
-    candidate = original.rstrip(b'\n') + b'\n\n' + site.read_bytes().rstrip(b'\n') + b'\n'
+    candidate = original.rstrip(b'\n') + b'\n\n' + reviewed_site(site).rstrip(b'\n') + b'\n'
     if dry_run:
         verify_site_delta(before, _validated(candidate))
         return {'site_check': HOST, 'delta_verified': True, **approval(original, candidate)}
-    _write_private(STATE / 'caddy-site-original', original, exclusive=True)
-    _write_private(STATE / 'caddy-site-candidate', candidate, exclusive=True)
+    approved = STATE / 'caddy-site-approved.json'
+    require(not approved.exists(), 'An approved site apply exists; use remove first')
+    # Snapshots from an earlier attempt that was rolled back may be replaced (no approval exists).
+    _write_private(STATE / 'caddy-site-original', original)
+    _write_private(STATE / 'caddy-site-candidate', candidate)
     proposed = _validated(candidate)
     verify_site_delta(before, proposed)
-    _switch(original, candidate, before, proposed)
-    _write_private(STATE / 'caddy-site-approved.json', json.dumps(approval(original, candidate)).encode())
+    _switch(original, candidate, before, proposed,
+            on_success=lambda: _approve(approved, approval(original, candidate)))
     return {'site_applied': HOST, 'other_config_unchanged': True, **approval(original, candidate)}
 
 
@@ -165,7 +188,7 @@ def remove():
     require(current == g.live(), 'Running config drift')
     restored = _validated(original)
     verify_site_delta(restored, current)
-    _switch(candidate, original, current, restored)
+    _switch(candidate, original, current, restored, on_success=lambda: (STATE / 'caddy-site-approved.json').unlink())
     return {'site_removed': HOST, 'other_config_unchanged': True}
 
 

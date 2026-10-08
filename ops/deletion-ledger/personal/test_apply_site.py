@@ -79,5 +79,18 @@ class SiteDeltaTests(unittest.TestCase):
             m['verify_site_delta'](existing(), after)
 
 
+class ReviewedSiteTests(unittest.TestCase):
+    def test_only_the_reviewed_site_block_is_accepted(self):
+        import tempfile
+        site = Path(__file__).with_name('site.caddy')
+        self.assertEqual(m['reviewed_site'](site), site.read_bytes())
+        weakened = site.read_bytes().replace(b'max_size 2048', b'max_size 1048576')
+        with tempfile.NamedTemporaryFile(suffix='.caddy') as f:
+            f.write(weakened)
+            f.flush()
+            with self.assertRaises(RuntimeError):
+                m['reviewed_site'](Path(f.name))
+
+
 if __name__ == '__main__':
     unittest.main()
