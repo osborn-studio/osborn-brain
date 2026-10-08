@@ -1,5 +1,6 @@
 import type { ProviderExecution, ProviderRequest } from "../local-console/provider.ts";
 import type { LocalConsoleStore } from "../local-console/store.ts";
+import { isBrainModel } from "./models.ts";
 import { machineDigest } from "./projection.ts";
 
 /** Operator-reviewed CNY tariff; values are micro-CNY per million tokens.
@@ -22,7 +23,7 @@ export function validBudgetConfig(config: MachineBudgetConfig): boolean {
     typeof config === "object" &&
     typeof config.id === "string" &&
     /^[a-zA-Z0-9_-]{1,80}$/.test(config.id) &&
-    ["deepseek-flash", "deepseek-v4-pro"].includes(config.model) &&
+    isBrainModel(config.model) &&
     [
       config.limit_micro_cny,
       config.input_micro_cny_per_million,

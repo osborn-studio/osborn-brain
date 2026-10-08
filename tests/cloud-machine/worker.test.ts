@@ -599,3 +599,22 @@ test("a drained runtime can request a fresh budget reconciliation (before a budg
   w.reconcileBudget(startup, 0, 0, "provider-usage");
   expect(calls).toBe(2);
 });
+
+test("claim reports the configured model to PA, and omits it when none is configured", async () => {
+  const f = fixture();
+  expect(await new MachineWorker({ ...f.options, model: "deepseek-flash" }).tick()).toBe(
+    "published",
+  );
+  const claim = f.calls.find((c) => c.action === "claim");
+  expect(claim).toEqual({
+    action: "claim",
+    request_id: expect.any(String),
+    model: "deepseek-flash",
+  });
+  const g = fixture();
+  expect(await g.worker.tick()).toBe("published");
+  expect(Object.keys(g.calls.find((c) => c.action === "claim") ?? {}).sort()).toEqual([
+    "action",
+    "request_id",
+  ]);
+});

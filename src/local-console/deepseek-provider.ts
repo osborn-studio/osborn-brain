@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { AnySchema, ValidateFunction } from "ajv";
+import { BRAIN_MODELS } from "../cloud-machine/models.ts";
 import { evaluateProviderCall } from "../security/provider-policy.ts";
 import {
   normalizeProviderOutput,
@@ -64,7 +65,7 @@ export class DeepSeekProvider implements PipelineProvider {
       input.input_hash !== hash(input.prompt) ||
       input.maxBudgetUsd > PROVIDER_DEFAULTS.maxBudgetUsd ||
       typeof model !== "string" ||
-      ![DEEPSEEK_MODEL, "deepseek-v4-pro"].includes(model) ||
+      !(BRAIN_MODELS as readonly string[]).includes(model) ||
       typeof hooks?.onDispatch !== "function"
     )
       throw new ProviderError("invalid_schema", "Invalid provider request.");

@@ -301,3 +301,26 @@ test("dry run works on a read-only snapshot of the real database", () => {
   expect(migrateMachineBudget(ro, f.migration, { dryRun: true }).status).toBe("dry_run");
   expect(() => migrateMachineBudget(ro, f.migration)).toThrow();
 });
+
+test("a model switch is a migration to a budget for the new model; the old model is then refused", () => {
+  // Knowledge loop item 10: configure_machine.py --switch-model drives exactly this ledger step.
+  const f = fixture();
+  f.budget.markStartup();
+  f.spend("r1");
+  f.drain();
+  f.reconcile();
+  const committed = f.budget.status().committed_micro_cny;
+  const pro: MachineBudgetConfig = {
+    ...next,
+    id: "pro",
+    model: "deepseek-v4-pro",
+    input_micro_cny_per_million: 2000000,
+  };
+  expect(migrate(f, { to: pro })).toMatchObject({
+    status: "migrated",
+    carried_committed: committed,
+  });
+  const rotated = new MachineBudget(f.reopen(), pro);
+  expect(rotated.status()).toMatchObject({ budget_id: "pro", committed_micro_cny: committed });
+  expect(() => rotated.reserve(f.request("r2"))).toThrow("budget_model_conflict");
+});
