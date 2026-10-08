@@ -18,10 +18,19 @@ assert u.scheme in ('postgres','postgresql') and u.hostname=='10.60.2.10' and u.
 assert urllib.parse.parse_qs(u.query).get('sslmode')==['verify-full'], 'sslmode'
 PY
 [[ $(docker inspect brain-ledger-rehearsal-api-1 --format '{{index .Config.Labels "com.docker.compose.project"}}' 2>/dev/null || echo brain-ledger-rehearsal) == brain-ledger-rehearsal ]]
+# Never race the supervisor: stop it (it stops the container) before replacing the config.
+UNIT=brain-ledger.service
+SUPERVISED=no
+if systemctl cat "$UNIT" >/dev/null 2>&1; then SUPERVISED=yes; systemctl stop "$UNIT"; fi
 docker compose -f "$D/compose.yaml" down
 install -o 10001 -g 10001 -m 0400 "$SRC" "$D/secrets/ledger.json.next"
 mv -f "$D/secrets/ledger.json.next" "$D/secrets/ledger.json"
-"$D/start.sh"
+if [[ $SUPERVISED == yes ]]; then
+  systemctl start "$UNIT"
+  for i in $(seq 1 30); do [[ $(docker inspect -f '{{.State.Running}}' brain-ledger-rehearsal-api-1 2>/dev/null) == true ]] && break; sleep 1; done
+else
+  "$D/start.sh"
+fi
 for i in $(seq 1 20); do
   if docker exec -e GEN="$GEN" brain-ledger-rehearsal-api-1 bun -e '
 const c=await Bun.file("/run/secrets/ledger.json").json(); const gen=Number(process.env.GEN);
