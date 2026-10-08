@@ -91,10 +91,12 @@ test("Unix relay enforces peer, framing, credential and fixed upstream boundarie
     {
       cwd: new URL("../../", import.meta.url),
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: 30_000,
     },
   );
   expect(result.error).toBeUndefined();
   expect(result.status, result.stderr).toBe(0);
   expect(result.stderr).toMatch(/Ran \d+ tests/);
-});
+  // The whole ops/cloud discovery runs here (now including bootstrap_host); shared CI runners
+  // have taken over 6 s for it, so bun's default 5 s per-test limit is too tight.
+}, 30_000);
