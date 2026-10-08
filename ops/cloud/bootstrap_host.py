@@ -313,9 +313,8 @@ def runtime_problems(config, release: str | None, uid: int | None) -> list[str]:
 
 
 def local_console_problems(config) -> list[str]:
-    ok = (isinstance(config, dict) and config.get("schema_version") == 1 and config.get("port") == 43127
-          and cm.positive_int(config.get("concurrency"), 64))
-    return [] if ok else ["local_console_invalid"]
+    """validateRuntimeConfig (src/local-console/runtime.ts) accepts exactly this object."""
+    return [] if config == LOCAL_CONSOLE and all(type(config[k]) is int for k in config) else ["local_console_invalid"]
 
 
 def _json_problems(check):
@@ -1304,9 +1303,15 @@ class SystemHost:
         return {"source": source, "fstype": fstype, "backfile": backfile}
 
     def make_image(self, path: P, size: str) -> None:
-        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
-        ir.run("truncate", "-s", size, str(path))
-        ir.run("mkfs.ext4", "-q", "-F", str(path), timeout=600)
+        """Format a private temporary file and publish it only once complete; never replace an image."""
+        temp = path.with_name(f".{path.name}.partial-{uuid.uuid4().hex}")
+        os.close(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+        try:
+            ir.run("truncate", "-s", size, str(temp))
+            ir.run("mkfs.ext4", "-q", "-F", str(temp), timeout=600)
+            os.link(temp, path)  # fails if data.img appeared meanwhile
+        finally:
+            temp.unlink(missing_ok=True)
 
     def sshd_present(self) -> bool:
         return P("/usr/sbin/sshd").is_file()

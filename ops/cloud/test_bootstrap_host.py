@@ -17,7 +17,7 @@ spec = importlib.util.spec_from_file_location("bootstrap_host", HERE / "bootstra
 bh = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bh)
 ir = bh.ir
-bh.KEY_BITS = 2048  # bun runs this discovery inside a 5 s test; RSA-4096 generation is exercised by CI's drill
+bh.KEY_BITS = 1024  # test-only speed: bun runs this discovery inside a 5 s test; CI's drill uses 4096
 
 OPENSSL = shutil.which("openssl")
 RELEASE_ID = "ab" * 32
@@ -569,6 +569,12 @@ class Engine(unittest.TestCase):
             self.assertIn("config_bun", problems)
             self.assertIn("config_curator_release", problems)
 
+    def test_local_console_config_follows_the_runtime_exactly(self):
+        self.assertEqual(bh.local_console_problems({"schema_version": 1, "port": 43127, "concurrency": 1}), [])
+        for bad in ({"schema_version": 1, "port": 43127, "concurrency": 2},
+                    {"schema_version": 1, "port": 43127, "concurrency": 1, "extra": True}, None):
+            self.assertEqual(bh.local_console_problems(bad), ["local_console_invalid"])
+
     def test_runtime_problems(self):
         good = bh.runtime_config(bundle()["cloud_machine"], "deepseek-flash", RELEASE, 990, ("/usr/bin/python3.12", "3.12.3"),
                                  bh.BUN_VERSION, "2.1.261", {"version": "v", "release_digest": "d"})
@@ -695,6 +701,35 @@ class StateSwap(unittest.TestCase):
         with self.assertRaises(bh.BootstrapError):
             bh.swap_in(self.state, self.restored, self.aside)
         self.assertEqual((self.state / "brain.sqlite").read_text(), "old")
+
+
+class SystemImage(unittest.TestCase):
+    def test_an_image_appears_only_once_formatted(self):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        real = bh.ir.run
+        seen = []
+
+        def fake(*args, **kwargs):
+            seen.append(args[0])
+            if args[0] == "mkfs.ext4":
+                raise bh.ir.InstallError("command_failed:mkfs.ext4")
+            return ""
+        bh.ir.run = fake
+        try:
+            with self.assertRaises(bh.ir.InstallError):
+                bh.SystemHost().make_image(tmp / "data.img", "3G")
+        finally:
+            bh.ir.run = real
+        self.assertEqual(seen, ["truncate", "mkfs.ext4"])
+        self.assertEqual(list(tmp.iterdir()), [], "no partial image is left at any path")
+        bh.ir.run = lambda *a, **k: ""
+        try:
+            bh.SystemHost().make_image(tmp / "data.img", "3G")
+        finally:
+            bh.ir.run = real
+        self.assertEqual([p.name for p in tmp.iterdir()], ["data.img"])
+        self.assertEqual((tmp / "data.img").stat().st_mode & 0o777, 0o600)
 
 
 class Users(unittest.TestCase):
