@@ -795,7 +795,9 @@ def resources(env: Env) -> list:
         return _json_problems(lambda v: [] if _credential_ok(field, v) else ["credential_invalid"])
 
     def runtime_body(e: Env):
-        if bundle is None or e.release is None or e.uid() is None:
+        # A plan only needs to know the file will be written; its inputs (staged release, installed
+        # binaries) may not exist until apply has run the earlier steps.
+        if e.mode == "plan" or bundle is None or e.release is None or e.uid() is None:
             return None
         pins = json.loads(e.p(f"{e.release}/config/local-curator-package.json").read_text())
         host = e.host

@@ -336,6 +336,17 @@ class Engine(unittest.TestCase):
         self.assertEqual(self.host.calls, [])
         self.assertNotIn(DEEPSEEK_KEY, json.dumps(plan))
 
+    def test_dry_run_on_a_mounted_volume_before_the_release_is_staged(self):
+        self.host.add_user("osborn-brain")
+        self.host.mounted = True
+        self.path("/var/lib/osborn-brain").mkdir(parents=True)
+        self.host.calls.clear()
+        plan = bh.plan(self.ctx, self.inputs())
+        writes = {a.get("path") for a in plan["actions"] if a["action"] == "write"}
+        self.assertIn("/var/lib/osborn-brain/state/config/runtime.json", writes)
+        self.assertIn({"action": "stage_release", "path": RELEASE}, plan["actions"])
+        self.assertEqual(self.host.calls, [])
+
     def test_apply_converges_and_a_second_run_is_a_no_op(self):
         result = bh.apply(self.ctx, self.inputs())
         self.assertEqual(result["status"], "applied")
