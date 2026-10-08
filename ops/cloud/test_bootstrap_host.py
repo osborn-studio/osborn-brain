@@ -257,8 +257,12 @@ class FakeHost:
         dropin = self.root / bh.SSHD_DROPIN.lstrip("/")
         return set(bh.SSHD_EXPECTED) if dropin.is_file() else set()
 
+    reload_error = False
+
     def reload_ssh(self):
         self.calls.append(("reload-ssh",))
+        if self.reload_error:
+            raise bh.BootstrapError("ssh_reload_failed")
 
     def cert_ok(self, pem):
         return pem.startswith(b"-----BEGIN CERTIFICATE-----")
@@ -419,6 +423,7 @@ class Engine(unittest.TestCase):
         config = json.loads(config_path.read_text())
         config["cloud_machine"]["max_jobs"] = 99
         config_path.write_text(json.dumps(config))
+        self.host.start("osborn-brain.service")  # configure_machine.py restarts Brain after its change
         self.assertEqual(bh.apply(self.ctx, self.inputs())["status"], "unchanged")
         self.assertEqual(json.loads(config_path.read_text())["cloud_machine"]["max_jobs"], 99)
         config["runtime_root"] = "/elsewhere"
@@ -526,6 +531,24 @@ class Engine(unittest.TestCase):
         result = bh.apply(self.ctx, self.inputs(bundle=None))
         self.assertEqual((result["status"], result["restart_required"]), ("restart_required", ["osborn-brain.service"]))
         self.assertIn({"action": "install_binary", "path": "/opt/osborn-brain/bin/bun", "reason": "content"}, result["actions"])
+
+    def test_a_failed_ssh_reload_is_retried_by_the_next_apply(self):
+        self.host.reload_error = True
+        with self.assertRaises(bh.BootstrapError) as caught:
+            bh.apply(self.ctx, self.inputs())
+        self.assertEqual(caught.exception.args[0], "ssh_reload_failed")
+        self.assertFalse(self.path(bh.SSHD_DROPIN).exists())
+        self.host.reload_error = False
+        self.host.calls.clear()
+        bh.apply(self.ctx, self.inputs())
+        self.assertIn(("reload-ssh",), self.host.calls)
+
+    def test_recreated_runtime_config_under_a_running_brain_requires_a_restart(self):
+        bh.apply(self.ctx, self.inputs())
+        time.sleep(0.01)
+        self.path("/var/lib/osborn-brain/state/config/runtime.json").unlink()
+        result = bh.apply(self.ctx, self.inputs())
+        self.assertEqual((result["status"], result["restart_required"]), ("restart_required", ["osborn-brain.service"]))
 
     def test_unhealthy_brain_fails_the_apply(self):
         self.host.healthy = False

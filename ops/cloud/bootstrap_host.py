@@ -753,17 +753,25 @@ class Sshd:
         if not env.sshd_changed:
             return
 
+        def revert():
+            # Undo the drop-in so the next apply rewrites it and reloads again.
+            if env.sshd_previous is not None:
+                path, previous, mode = env.sshd_previous
+                if previous is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    ir.replace_atomic(path, previous, mode, env.ids("root"))
+
         def reload():
             error = env.host.sshd_test()
             if error is not None:
-                if env.sshd_previous is not None:
-                    path, previous, mode = env.sshd_previous
-                    if previous is None:
-                        path.unlink(missing_ok=True)
-                    else:
-                        ir.replace_atomic(path, previous, mode, env.ids("root"))
+                revert()
                 fail("sshd_config_invalid", error)
-            env.host.reload_ssh()
+            try:
+                env.host.reload_ssh()
+            except (BootstrapError, ir.InstallError) as failure:
+                revert()
+                fail("ssh_reload_failed", getattr(failure, "detail", ""))
         env.act({"action": "reload_ssh"}, reload)
 
 
@@ -799,7 +807,8 @@ class Activation:
             if dropins.is_dir():
                 paths += sorted(dropins.iterdir())
             if unit == BRAIN_UNIT:  # a running process keeps executing the replaced binaries' old inodes
-                paths += [env.p(BASE / "bin/bun"), env.p(BASE / "bin/claude")]
+                paths += [env.p(BASE / "bin/bun"), env.p(BASE / "bin/claude"),
+                          env.p(STATE / "config/runtime.json"), env.p(STATE / "config/local-console.json")]
             if env.host.restart_pending(unit, paths):
                 if env.mode == "check":
                     env.issue("different", kind="unit_state", unit=unit, field="restart_pending",
