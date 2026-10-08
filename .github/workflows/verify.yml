@@ -81,7 +81,7 @@ jobs:
 
   cloud-install:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
@@ -103,7 +103,7 @@ jobs:
           python3 ops/cloud/package_release.py --release "$work/release" --release-id "$id" --out "$work/brain.tar.gz" > "$work/package.json"
           sha="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["sha256"])' "$work/package.json")"
           { echo "ARCHIVE=$work/brain.tar.gz"; echo "ARCHIVE_SHA=$sha"; echo "RELEASE_ID=$id"; } >> "$GITHUB_ENV"
-      - name: Provision a synthetic host, start Brain, dry-run, roll back and upgrade
+      - name: Bootstrap a synthetic host, upgrade, roll back, back up, then rebuild it and restore from the backup
         run: sudo env "PATH=$PATH" GITHUB_ACTIONS=true python3 scripts/verify-cloud-install.py "$ARCHIVE" "$ARCHIVE_SHA" "$RELEASE_ID"
 
   # Preserve the existing check name and require both operating systems.
