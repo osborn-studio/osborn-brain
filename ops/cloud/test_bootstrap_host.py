@@ -477,6 +477,11 @@ class Engine(unittest.TestCase):
         with self.assertRaises(bh.BootstrapError) as caught:
             bh.apply(self.ctx, self.inputs())
         self.assertEqual(caught.exception.args[0], "brain_not_healthy")
+        with self.assertRaises(bh.BootstrapError) as caught:
+            bh.apply(self.ctx, self.inputs())
+        self.assertEqual(caught.exception.args[0], "brain_not_healthy", "a retry re-verifies an already active Brain")
+        self.host.healthy = True
+        self.assertEqual(bh.apply(self.ctx, self.inputs())["status"], "unchanged")
 
     def test_malformed_runtime_config_is_reported_not_raised(self):
         for value in ({"runtime_root": "/var/lib/osborn-brain/state", "provider": [1], "service": "x", "dependencies": 3},

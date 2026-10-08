@@ -771,7 +771,9 @@ class UnitState:
 
 class Health:
     def run(self, env: Env) -> None:
-        if env.mode == "apply" and BRAIN_UNIT in env.started and not env.host.wait_healthy():
+        # Every apply, not only the one that started Brain: a retry must never report success
+        # while the running Brain is unhealthy.
+        if env.mode == "apply" and not env.host.wait_healthy():
             fail("brain_not_healthy")
 
 
