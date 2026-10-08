@@ -798,6 +798,8 @@ class Activation:
             dropins = env.p(UNIT_DIR / f"{unit}.d")
             if dropins.is_dir():
                 paths += sorted(dropins.iterdir())
+            if unit == BRAIN_UNIT:  # a running process keeps executing the replaced binaries' old inodes
+                paths += [env.p(BASE / "bin/bun"), env.p(BASE / "bin/claude")]
             if env.host.restart_pending(unit, paths):
                 if env.mode == "check":
                     env.issue("different", kind="unit_state", unit=unit, field="restart_pending",

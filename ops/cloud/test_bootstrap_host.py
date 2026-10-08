@@ -519,6 +519,14 @@ class Engine(unittest.TestCase):
         self.assertEqual(bh.apply(self.ctx, self.inputs(bundle=None))["status"], "unchanged")
         self.assertEqual(bh.check(self.ctx)["status"], "no_drift")
 
+    def test_replacing_bun_under_a_running_brain_requires_a_restart(self):
+        bh.apply(self.ctx, self.inputs())
+        time.sleep(0.01)
+        (self.binaries / "bun").write_text("#!/bin/sh\necho newer\n")
+        result = bh.apply(self.ctx, self.inputs(bundle=None))
+        self.assertEqual((result["status"], result["restart_required"]), ("restart_required", ["osborn-brain.service"]))
+        self.assertIn({"action": "install_binary", "path": "/opt/osborn-brain/bin/bun", "reason": "content"}, result["actions"])
+
     def test_unhealthy_brain_fails_the_apply(self):
         self.host.healthy = False
         with self.assertRaises(bh.BootstrapError) as caught:
