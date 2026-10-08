@@ -96,6 +96,17 @@ class BundleRules(unittest.TestCase):
             bh.validate_bundle(bundle(cloud_machine=machine))
         self.assertEqual(caught.exception.args[0], "secret_invalid:cloud_machine")
 
+    def test_the_production_credential_shape_is_accepted(self):
+        # Live /etc/osborn-brain/deepseek.json carries platform and saved_at as well (synthetic values here).
+        live = {"provider": "deepseek", "platform": "deepseek", "api_type": "standard",
+                "api_key": DEEPSEEK_KEY, "saved_at": "2026-09-23T10:00:00Z"}
+        self.assertEqual(bh.validate_bundle(bundle(deepseek=live))["deepseek"], live)
+        self.assertTrue(bh.egress_credential_ok("deepseek", json.dumps(live).encode()))
+        self.assertFalse(bh.egress_credential_ok("deepseek", json.dumps({**live, "api_type": "other"}).encode()))
+        self.assertFalse(bh.egress_credential_ok("pa-machine", json.dumps(live).encode()))
+        self.assertTrue(bh.egress_credential_ok("pa-machine", json.dumps(bundle()["pa_machine"]).encode()))
+        self.assertFalse(bh.egress_credential_ok("deepseek", b'{"provider":"deepseek","provider":"x"}'))
+
     def test_duplicate_json_keys_are_refused(self):
         raw = json.dumps(bundle())[:-1] + ', "provider_model": "deepseek-flash"}'
         with self.assertRaises(bh.BootstrapError) as caught:
@@ -394,7 +405,16 @@ class Engine(unittest.TestCase):
         self.assertIn(f"--worker-uid {self.host.uid}", egress)
         self.assertIn(RELEASE, self.path("/etc/systemd/system/osborn-brain.service.d/30-deepseek.conf").read_text())
         mount = self.path(f"/etc/systemd/system/{bh.MOUNT_UNIT}").read_text()
-        self.assertEqual(mount, "[Mount]\nWhat=/opt/osborn-brain/data.img\nWhere=/var/lib/osborn-brain\nType=ext4\nOptions=loop\n")
+        self.assertEqual(mount, "[Unit]\nDescription=Brain private bounded data\n[Mount]\nWhat=/opt/osborn-brain/data.img\n"
+                                "Where=/var/lib/osborn-brain\nType=ext4\nOptions=loop,nodev,nosuid,noexec,nofail\nTimeoutSec=15\n")
+        self.assertEqual(self.path("/etc/systemd/system/osbornbrain.slice").read_text(),
+                         (HERE / "osbornbrain.slice").read_text())
+        self.assertIn("MemoryMax=2G\n", (HERE / "osbornbrain.slice").read_text())
+        for logical, mode in (("/etc/osborn-brain", 0o700), ("/etc/systemd/system/osborn-brain.service.d", 0o700),
+                              ("/opt/osborn-brain/bin/bun", 0o555), ("/opt/osborn-brain/bin/claude", 0o555),
+                              ("/opt/osborn-brain/egress/deepseek-egress.py", 0o444),
+                              ("/var/lib/osborn-brain", 0o700), ("/var/lib/osborn-brain/intake", 0o700)):
+            self.assertEqual(self.path(logical).stat().st_mode & 0o7777, mode, logical)
         keys = self.path(bh.AUTHORIZED_KEYS).read_text()
         self.assertTrue(keys.startswith('restrict,port-forwarding,permitopen="127.0.0.1:43127"'))
         self.assertIn(bundle()["console_public_key"], keys)
@@ -435,6 +455,22 @@ class Engine(unittest.TestCase):
         report = bh.check(self.ctx, with_backup_timer=False)
         self.assertEqual(report["different"][0]["path"], "/var/lib/osborn-brain/state/config/runtime.json")
         self.assertIn("config_runtime_root", report["different"][0]["problems"])
+
+    def test_check_validates_the_installed_credential_in_place(self):
+        bh.apply(self.ctx, self.inputs())
+        live = {"provider": "deepseek", "platform": "deepseek", "api_type": "standard",
+                "api_key": DEEPSEEK_KEY, "saved_at": "2026-09-23T10:00:00Z"}
+        self.path("/etc/osborn-brain/deepseek.json").write_text(json.dumps(live))
+        real = bh.tempfile.TemporaryDirectory
+        bh.tempfile.TemporaryDirectory = lambda *a, **k: (_ for _ in ()).throw(AssertionError("check copied a secret"))
+        try:
+            report = bh.check(self.ctx)
+        finally:
+            bh.tempfile.TemporaryDirectory = real
+        self.assertEqual(report["status"], "no_drift", report)
+        self.path("/etc/osborn-brain/deepseek.json").write_text(json.dumps({**live, "api_type": "x"}))
+        problems = [d for d in bh.check(self.ctx)["different"] if d.get("path") == "/etc/osborn-brain/deepseek.json"]
+        self.assertEqual(problems[0]["problems"], ["credential_invalid"])
 
     def test_drift_is_classified_without_revealing_secrets(self):
         bh.apply(self.ctx, self.inputs())
@@ -596,6 +632,38 @@ class Engine(unittest.TestCase):
         for bad in ({"schema_version": 1, "port": 43127, "concurrency": 2},
                     {"schema_version": 1, "port": 43127, "concurrency": 1, "extra": True}, None):
             self.assertEqual(bh.local_console_problems(bad), ["local_console_invalid"])
+
+    def test_a_live_volume_root_at_0755_is_a_known_deviation_not_drift(self):
+        bh.apply(self.ctx, self.inputs())
+        os.chmod(self.path("/var/lib/osborn-brain"), 0o755)
+        report = bh.check(self.ctx)
+        self.assertEqual(report["status"], "no_drift", report)
+        self.assertEqual(report["info"]["known_deviations"],
+                         [{"path": "/var/lib/osborn-brain", "field": "mode", "expected": "0700", "actual": "0755"}])
+        self.assertEqual(bh.apply(self.ctx, self.inputs())["status"], "unchanged", "production is never tightened")
+        self.assertEqual(self.path("/var/lib/osborn-brain").stat().st_mode & 0o777, 0o755)
+        os.chmod(self.path("/var/lib/osborn-brain"), 0o775)
+        self.assertEqual(bh.check(self.ctx)["status"], "drift", "only the known value is tolerated")
+
+    def test_source_roots_follow_the_installed_runtime_config(self):
+        bh.apply(self.ctx, self.inputs())
+        config_path = self.path("/var/lib/osborn-brain/state/config/runtime.json")
+        config = json.loads(config_path.read_text())
+        self.assertEqual(config["source_roots"], ["/var/lib/osborn-brain/intake"])
+        # A host whose config names another intake directory does not need /var/lib/osborn-brain/intake.
+        other = self.path("/var/lib/osborn-brain/inbox")
+        other.mkdir(mode=0o700)
+        config["source_roots"] = ["/var/lib/osborn-brain/inbox"]
+        config_path.write_text(json.dumps(config))
+        self.host.start("osborn-brain.service")
+        os.rmdir(self.path("/var/lib/osborn-brain/intake"))
+        report = bh.check(self.ctx)
+        self.assertEqual(report["status"], "no_drift", report)
+        os.rmdir(other)
+        report = bh.check(self.ctx)
+        self.assertIn({"kind": "dir", "path": "/var/lib/osborn-brain/inbox"}, report["missing"])
+        config["source_roots"] = ["/var/lib/osborn-brain/a", "/var/lib/osborn-brain/b"]
+        self.assertIn("config_source_roots", bh.runtime_problems(config, RELEASE, None))
 
     def test_runtime_problems(self):
         good = bh.runtime_config(bundle()["cloud_machine"], "deepseek-flash", RELEASE, 990, ("/usr/bin/python3.12", "3.12.3"),

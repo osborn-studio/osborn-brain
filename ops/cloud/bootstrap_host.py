@@ -39,6 +39,7 @@ import shutil  # noqa: E402
 import sqlite3  # noqa: E402
 import stat  # noqa: E402
 import subprocess  # noqa: E402
+import tempfile  # noqa: E402
 import time  # noqa: E402
 import uuid  # noqa: E402
 from contextlib import closing  # noqa: E402
@@ -67,7 +68,11 @@ BUN_VERSION = "1.3.13"
 SECRETS_SCHEMA = "osborn-brain-host-secrets/1"
 BUNDLE_FIELDS = ("deepseek", "pa_machine", "backup_recipient_cert", "console_public_key", "provider_model", "cloud_machine")
 MOUNT_UNIT = r"var-lib-osborn\x2dbrain.mount"
-MOUNT_TEXT = f"[Mount]\nWhat={BASE}/data.img\nWhere={DATA}\nType=ext4\nOptions=loop\n"
+# Verbatim from the live host (2026-10-08 read-only check): the production definition is canonical.
+MOUNT_TEXT = (f"[Unit]\nDescription=Brain private bounded data\n[Mount]\nWhat={BASE}/data.img\nWhere={DATA}\n"
+              "Type=ext4\nOptions=loop,nodev,nosuid,noexec,nofail\nTimeoutSec=15\n")
+# Modes the live host uses and a fresh build reproduces; DATA itself is 0755 live (known deviation).
+KNOWN_DEVIATIONS = {str(DATA): {0o755}}
 SSHD_DROPIN = "/etc/ssh/sshd_config.d/60-osborn-brain-console.conf"
 AUTHORIZED_KEYS = "/etc/ssh/osborn-brain-console/authorized_keys"
 SSHD_EXPECTED = (
@@ -77,7 +82,7 @@ SSHD_EXPECTED = (
 )
 BRAIN_UNIT = "osborn-brain.service"
 TIMER_UNIT = "osborn-brain-backup.timer"
-COPIED_UNITS = ("osborn-brain-console.socket", "osborn-brain-console.service",
+COPIED_UNITS = ("osbornbrain.slice", "osborn-brain-console.socket", "osborn-brain-console.service",
                 "osborn-brain-backup.service", TIMER_UNIT)
 STATE_LEAVES = ("sources", "artifacts", "receipts", "logs", "config", "backups", "provider-work", "curator-work")
 LOCAL_CONSOLE = {"schema_version": 1, "port": 43127, "concurrency": 1}
@@ -115,16 +120,51 @@ def _no_duplicates(pairs):
     return dict(pairs)
 
 
-def _credential_ok(field: str, value) -> bool:
-    """The egress relay's own credential rules (deepseek-egress.py load_credential)."""
-    if not isinstance(value, dict) or set(value) != {"provider", "api_type", "api_key"}:
+def _relay_accepts(relay, path: str) -> bool:
+    previous = os.environ.get("CREDENTIALS_DIRECTORY")
+    os.environ["CREDENTIALS_DIRECTORY"] = os.path.dirname(path)
+    try:
+        relay.read_key(path)
+        return True
+    except Exception:
         return False
-    key = value["api_key"]
-    if field == "pa_machine":
-        return (value["provider"] == "pa-machine" and value["api_type"] == "worker" and isinstance(key, str)
-                and re.fullmatch(r"[A-Za-z0-9._-]{32,256}", key) is not None)
-    return (value["provider"] == "deepseek" and value["api_type"] == "standard" and isinstance(key, str)
-            and 12 <= len(key) <= 1024 and all(33 <= ord(c) <= 126 for c in key))
+    finally:
+        if previous is None:
+            os.environ.pop("CREDENTIALS_DIRECTORY", None)
+        else:
+            os.environ["CREDENTIALS_DIRECTORY"] = previous
+
+
+def egress_credential_ok(purpose: str, raw: bytes | None = None, path: P | None = None) -> bool:
+    """Exactly the relay's own rule (deepseek-egress.py read_key; the production file carries extra
+    fields such as platform and saved_at, which it accepts). An installed file is read in place, so
+    --check writes nothing; bundle bytes go to a private RAM-backed directory when one exists."""
+    relay = _load_egress()
+    relay.configure_purpose(purpose)
+    if path is not None:
+        real = os.path.realpath(path)
+        return os.path.basename(real) == relay.CREDENTIAL and _relay_accepts(relay, real)
+    ram = "/dev/shm" if os.path.isdir("/dev/shm") else None
+    with tempfile.TemporaryDirectory(dir=ram) as temp:
+        target = os.path.join(os.path.realpath(temp), relay.CREDENTIAL)
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+        return _relay_accepts(relay, target)
+
+
+def _load_egress():
+    spec = importlib.util.spec_from_file_location("deepseek_egress_rules", HERE / "deepseek-egress.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+EGRESS_PURPOSE = {"deepseek": "deepseek", "pa_machine": "pa-machine"}
+
+
+def _credential_ok(field: str, value) -> bool:
+    return isinstance(value, dict) and egress_credential_ok(EGRESS_PURPOSE[field], json.dumps(value).encode())
 
 
 def _cert_text_ok(value) -> bool:
@@ -300,6 +340,9 @@ def runtime_problems(config, release: str | None, uid: int | None) -> list[str]:
         problems.append("config_provider")
     if not isinstance(config.get("cloud_machine"), dict):
         problems.append("config_cloud_machine")
+    roots = config.get("source_roots")
+    if not (isinstance(roots, list) and len(roots) == 1 and isinstance(roots[0], str)):
+        problems.append("config_source_roots")  # runtime.ts: a cloud machine has exactly one
     if uid is not None and obj(config.get("service")).get("uid") != uid:
         problems.append("config_service_uid")
     deps = obj(config.get("dependencies"))
@@ -398,6 +441,8 @@ class Env:
         self.sshd_changed = False
         self.sshd_previous = None
         self.restart_required: list[str] = []
+        self.deviations: list[dict] = []
+        self.fresh_volume = False  # data.img created in this run: build to the strict modes
         self.started: set[str] = set()
         self.archive_data = None
         self.release, self.release_installed = self._release()
@@ -484,7 +529,11 @@ class Node:
         self.path, self.mode, self.owner = str(path), mode, owner
 
     def fix_meta(self, env: Env, info) -> None:
-        if info.st_mode & 0o7777 != self.mode:
+        actual = info.st_mode & 0o7777
+        if actual != self.mode and actual in KNOWN_DEVIATIONS.get(self.path, ()) and not env.fresh_volume:
+            # Accepted on production; tightening it is an owner-approved step, never done here.
+            env.deviations.append({"path": self.path, "field": "mode", "expected": f"{self.mode:04o}", "actual": f"{actual:04o}"})
+        elif actual != self.mode:
             if env.mode == "check":
                 env.issue("different", kind=self.kind, path=self.path, field="mode",
                           expected=f"{self.mode:04o}", actual=f"{info.st_mode & 0o7777:04o}")
@@ -600,7 +649,7 @@ class Binary(Node):
     kind = "file"
 
     def __init__(self, path, source_attr: str):
-        super().__init__(path, 0o755, "root")
+        super().__init__(path, 0o555, "root")
         self.source_attr = source_attr
 
     def run(self, env: Env) -> None:
@@ -676,6 +725,7 @@ class Image(Node):
                 env.issue("missing", kind="file", path=self.path)
                 return
             size = env.inputs.data_size
+            env.fresh_volume = True
             env.act({"action": "make_image", "path": self.path, "size": size}, lambda: env.host.make_image(path, size))
             return
         if not stat.S_ISREG(info.st_mode):
@@ -801,6 +851,31 @@ class UnitState:
                 env.act({"action": "start", "unit": self.unit}, start)
 
 
+def configured_source_roots(env: Env) -> list[str]:
+    """The intake directories the installed runtime.json names; a fresh build uses DATA/intake."""
+    try:
+        roots = json.loads(env.p(STATE / "config/runtime.json").read_text()).get("source_roots")
+    except (OSError, ValueError, AttributeError):
+        return [str(DATA / "intake")]
+    if isinstance(roots, list) and roots and all(isinstance(r, str) and r.startswith("/") for r in roots):
+        return roots
+    return [str(DATA / "intake")]
+
+
+class SourceRoots:
+    """runtime.ts requires the single cloud source root to exist as a private directory; it is
+    created only on the Brain volume, and only the roots the configuration actually names."""
+
+    under_data = True
+
+    def run(self, env: Env) -> None:
+        for root in configured_source_roots(env):
+            on_volume = root.startswith(str(DATA) + "/")
+            if env.mode == "apply" and not on_volume and _lstat(env.p(root)) is None:
+                fail("source_root_outside_volume")
+            Dir(root, 0o700, BRAIN_USER, under_data=True).run(env)
+
+
 class Activation:
     """A unit file changed under a running unit takes effect only after a restart, which bootstrap
     never does on its own: report it instead of claiming convergence."""
@@ -860,8 +935,9 @@ def resources(env: Env) -> list:
     def secret(field: str, serialize):
         return lambda _env: None if bundle is None else serialize(bundle[field])
 
-    def credential_problems(field):
-        return _json_problems(lambda v: [] if _credential_ok(field, v) else ["credential_invalid"])
+    def credential_problems(field, logical):
+        # Validated in place (never copied): the installed file is what the relay will read.
+        return lambda _raw: [] if egress_credential_ok(EGRESS_PURPOSE[field], path=env.p(logical)) else ["credential_invalid"]
 
     def runtime_body(e: Env):
         # A plan only needs to know the file will be written; its inputs (staged release, installed
@@ -893,19 +969,19 @@ def resources(env: Env) -> list:
         *(User(name, star=(name == CONSOLE_USER)) for name in USERS),
         Dir("/opt", 0o755),
         Dir(BASE, 0o755), Dir(BASE / "bin", 0o755), Dir(BASE / "egress", 0o755), Dir(BASE / "backup", 0o755),
-        Dir("/etc/osborn-brain", 0o755), Dir("/var/backups/osborn-brain", 0o700),
+        Dir("/etc/osborn-brain", 0o700), Dir("/var/backups/osborn-brain", 0o700),
         Dir("/etc/ssh/sshd_config.d", 0o755), Dir("/etc/ssh/osborn-brain-console", 0o755),
-        Dir(UNIT_DIR / "osborn-brain.service.d", 0o755),
+        Dir(UNIT_DIR / "osborn-brain.service.d", 0o700),
         Binary(BASE / "bin/bun", "bun"), Binary(BASE / "bin/claude", "claude"),
         Release(),
-        File(BASE / "egress/deepseek-egress.py", 0o644, "root", cloud["deepseek-egress.py"]),
+        File(BASE / "egress/deepseek-egress.py", 0o444, "root", cloud["deepseek-egress.py"]),
         File(BASE / "backup/backup_export.py", 0o644, "root", cloud["backup_export.py"]),
         File(ir.LOGROTATE, 0o644, "root", cloud["osborn-brain.logrotate"]),
         File(SSHD_DROPIN, 0o644, "root", cloud["sshd-osborn-brain-console.conf"], sshd=True),
         File("/etc/osborn-brain/deepseek.json", 0o600, "root", secret("deepseek", lambda v: json.dumps(v, sort_keys=True)),
-             policy="operator", problems=credential_problems("deepseek"), secret=True),
+             policy="operator", problems=credential_problems("deepseek", "/etc/osborn-brain/deepseek.json"), secret=True),
         File("/etc/osborn-brain/pa-machine.json", 0o600, "root", secret("pa_machine", lambda v: json.dumps(v, sort_keys=True)),
-             policy="operator", problems=credential_problems("pa_machine"), secret=True),
+             policy="operator", problems=credential_problems("pa_machine", "/etc/osborn-brain/pa-machine.json"), secret=True),
         File("/etc/osborn-brain/backup-recipient.pem", 0o644, "root", secret("backup_recipient_cert", str),
              policy="operator", problems=lambda raw: [] if env.host.cert_ok(raw) else ["certificate_invalid"]),
         File(AUTHORIZED_KEYS, 0o644, "root",
@@ -917,7 +993,7 @@ def resources(env: Env) -> list:
         Sshd(),
         Mount(),
         Dir(DATA, 0o700, BRAIN_USER, under_data=True),
-        Dir(DATA / "intake", 0o700, BRAIN_USER, under_data=True),
+        SourceRoots(),
         Dir(STATE, 0o700, BRAIN_USER, under_data=True),
         *(Dir(STATE / leaf, 0o700, BRAIN_USER, under_data=True) for leaf in STATE_LEAVES),
         File(STATE / "config/runtime.json", 0o600, BRAIN_USER, runtime_body, policy="create_only", under_data=True,
@@ -1016,6 +1092,7 @@ def check(ctx: Context, with_backup_timer: bool = False) -> dict:
             "release": env.release,
             "releases": sorted(p.name for p in base.iterdir() if p.name.startswith("release-")) if base.is_dir() else [],
             "data_mounted": env.data_ready(),
+            "known_deviations": env.deviations,
             "backup_timer": dict(zip(("enabled", "active"), ctx.host.unit_state(TIMER_UNIT))),
         },
     }

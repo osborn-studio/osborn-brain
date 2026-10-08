@@ -1,0 +1,11 @@
+[Unit]
+Description=Brain aggregate resource budget
+[Slice]
+CPUAccounting=yes
+MemoryAccounting=yes
+CPUQuota=60%
+MemoryHigh=1792M
+MemoryMax=2G
+MemorySwapMax=0
+TasksMax=160
+IOWeight=10

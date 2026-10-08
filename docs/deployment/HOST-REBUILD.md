@@ -40,7 +40,7 @@ Bundle template (built in a private directory on the Mac, never committed):
 ```json
 {
   "schema": "osborn-brain-host-secrets/1",
-  "deepseek": {"provider": "deepseek", "api_type": "standard", "api_key": "<1>"},
+  "deepseek": {"provider": "deepseek", "platform": "deepseek", "api_type": "standard", "api_key": "<1>", "saved_at": "<time>"},
   "pa_machine": {"provider": "pa-machine", "api_type": "worker", "api_key": "<2>"},
   "backup_recipient_cert": "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----\n",
   "console_public_key": "ssh-ed25519 AAAA…",
@@ -205,10 +205,23 @@ TTL beforehand. `daoplatform.ai` belongs to Daoplatform's owner.
 HOST$ sudo python3 -I $T/bootstrap_host.py --check --with-backup-timer
 ```
 
-It takes no lock, writes nothing (bytecode writing is disabled), never prints secret values and exits 0
-(no drift) or 3 (drift). Expect findings on the first run: the mount unit was hand-written on the live host,
-and anything the repository does not describe (for example Jev egress units or `typesafe.json`, if present)
-is listed under `extra`.
+It takes no lock, writes nothing (bytecode writing is disabled; installed credentials are validated in
+place with the relay's own `read_key`), never prints secret values and exits 0 (no drift) or 3 (drift).
+Anything the repository does not describe (for example Jev egress units or `typesafe.json`) is listed under `extra`.
+
+### Live host as the reference (first read-only check, 2026-10-08)
+
+The first `--check` on `lhins-cafjip8t` (release `release-retry-791040a9fb5d`) reported drift; the expected
+state now follows production:
+
+| Finding | Resolution |
+|---|---|
+| `deepseek.json` `credential_invalid` | The live file also carries `platform` and `saved_at`. Bootstrap now validates credentials with `deepseek-egress.py`'s own `read_key`, which accepts them; the bundle accepts the same shape, so the live file can be pasted verbatim |
+| extra `osbornbrain.slice` | Added verbatim as `ops/cloud/osbornbrain.slice` (aggregate CPU 60%, memory 2G) and installed by bootstrap |
+| mount unit differs | The live definition (`nodev,nosuid,noexec,nofail`, `TimeoutSec=15`) is now canonical |
+| stricter live modes | Expected now: `/etc/osborn-brain` 0700, `osborn-brain.service.d` 0700, `bun`/`claude` 0555, `deepseek-egress.py` 0444. `install_release.py` never rewrites these paths (it writes unit files inside the drop-in directory, and only compares the relay's content), so the two scripts agree |
+| `/var/lib/osborn-brain` 0755 (expected 0700) | **Known deviation:** `--check` reports it under `info.known_deviations`, not as drift, and `apply` never changes it on an existing volume. A fresh volume is built 0700 (CI exercises Brain, backup and restore that way). Tightening the live host to 0700 is an owner-approved step: `chmod 0700 /var/lib/osborn-brain` in a window, then `--check` |
+| `/var/lib/osborn-brain/intake` missing | `runtime.ts` requires the cloud machine's single `source_roots` entry to exist as a private directory (`ima_inbox` is refused for cloud machines). Bootstrap now expects exactly the roots the installed `runtime.json` names, and creates `DATA/intake` only for a fresh build's own config. If the live config names `DATA/intake` while it is missing, Brain cannot restart: that remains drift |
 
 ## Phase 2 (owner-approved): live drill on a temporary instance
 
@@ -227,8 +240,8 @@ Requires explicit owner approval because it creates a paid resource. Proposed sh
 
 - No real host has been rebuilt; CI runs on a GitHub runner with stubbed egress relays and a synthetic `claude`.
   The real `bun`/`claude` download and checksum steps are manual.
-- The live host's mount unit, `osbornbrain.slice` handling and any hand-made files have never been compared;
-  run the read-only `--check` first.
+- After the alignment above the live host has not been re-checked; run the read-only `--check` again and expect
+  only `known_deviations` in `info`.
 - `backup_pull.py`'s `TatFetcher` defaults to instance `lhins-cafjip8t`; a new instance id needs a code change
   (and a reinstall of the pull agent) before the Mac pulls from it.
 - The ledger steps (5), the tunnel host key pinning (7) and DNS (8) are documentation only. The build command of

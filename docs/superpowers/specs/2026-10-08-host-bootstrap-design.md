@@ -49,6 +49,11 @@ Resource policies:
 - The release drop-in is rendered for the release it already points at (as `--check-drift` does);
   only a host with no release stages the archive given to `apply`.
 
+The live host is the reference (first read-only check, 2026-10-08): its mount unit, `osbornbrain.slice`,
+stricter modes and credential format are canonical; its 0755 Brain volume root is a known deviation
+reported as info, never drift, and never changed by `apply`; source roots follow the installed `runtime.json`.
+See HOST-REBUILD.md.
+
 "Extra" means anything in Brain's namespaces that the list does not name: `osborn-brain*` units
 and drop-ins in `/etc/systemd/system`, files in `/etc/osborn-brain`, `/opt/osborn-brain/{bin,egress,backup}`,
 `osborn*` sshd drop-ins and `osborn-brain*` users.
