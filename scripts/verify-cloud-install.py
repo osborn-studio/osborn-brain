@@ -467,9 +467,16 @@ def teardown() -> None:
     units = ("osborn-brain-backup.timer", "osborn-brain-backup.service", "osborn-brain-console.socket",
              "osborn-brain-console.service", "osborn-brain.service", "osborn-brain-egress.socket",
              "osborn-brain-egress.service", "osborn-brain-pa-egress.socket", "osborn-brain-pa-egress.service", bh.MOUNT_UNIT)
+    # Stop first: the mount unit has no [Install] section, and `disable --now` refuses such units.
     for unit in units:
-        run("systemctl", "disable", "--now", unit, check=False)
-    expect(run("findmnt", "-n", "--mountpoint", str(DATA), check=False).returncode != 0, "the Brain volume is unmounted")
+        run("systemctl", "stop", unit, check=False)
+    for unit in units[:-1]:
+        run("systemctl", "disable", unit, check=False)
+    mounted = run("findmnt", "-n", "--mountpoint", str(DATA), check=False)
+    if mounted.returncode == 0:
+        print(mounted.stdout, run("systemctl", "status", "--no-pager", bh.MOUNT_UNIT, check=False).stdout[-2000:],
+              run("fuser", "-vm", str(DATA), check=False).stderr[-2000:], sep="\n", flush=True)
+    expect(mounted.returncode != 0, "the Brain volume is unmounted")
     for path in [*UNITS.glob("osborn-brain*"), UNITS / bh.MOUNT_UNIT, BASE, pathlib.Path("/etc/osborn-brain"),
                  pathlib.Path("/var/backups/osborn-brain"), pathlib.Path("/etc/ssh/osborn-brain-console"),
                  pathlib.Path(bh.SSHD_DROPIN), ir.LOGROTATE, DATA]:

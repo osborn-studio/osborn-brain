@@ -16,6 +16,7 @@ spec = importlib.util.spec_from_file_location("bootstrap_host", HERE / "bootstra
 bh = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bh)
 ir = bh.ir
+bh.KEY_BITS = 2048  # bun runs this discovery inside a 5 s test; RSA-4096 generation is exercised by CI's drill
 
 OPENSSL = shutil.which("openssl")
 RELEASE_ID = "ab" * 32
@@ -238,8 +239,10 @@ class FakeHost:
     def sshd_present(self):
         return True
 
+    sshd_error = None
+
     def sshd_test(self):
-        return None
+        return self.sshd_error
 
     def sshd_effective(self, user):
         dropin = self.root / bh.SSHD_DROPIN.lstrip("/")
@@ -450,6 +453,24 @@ class Engine(unittest.TestCase):
         rotated = bundle(deepseek={"provider": "deepseek", "api_type": "standard", "api_key": DEEPSEEK_KEY + "2"})
         result = bh.apply(self.ctx, self.inputs(bundle=rotated))
         self.assertEqual(result["actions"], [{"action": "write", "path": "/etc/osborn-brain/deepseek.json", "reason": "content"}])
+
+    def test_a_rejected_sshd_config_is_reverted_so_a_retry_reloads(self):
+        self.host.sshd_error = "Bad configuration option"
+        with self.assertRaises(bh.BootstrapError) as caught:
+            bh.apply(self.ctx, self.inputs())
+        self.assertEqual(caught.exception.args[0], "sshd_config_invalid")
+        self.assertFalse(self.path(bh.SSHD_DROPIN).exists(), "the rejected drop-in was removed again")
+        self.host.sshd_error = None
+        bh.apply(self.ctx, self.inputs())
+        self.assertIn(("reload-ssh",), self.host.calls)
+
+    def test_a_rejected_sshd_change_restores_the_previous_drop_in(self):
+        bh.apply(self.ctx, self.inputs())
+        self.path(bh.SSHD_DROPIN).write_text("# previous\n")
+        self.host.sshd_error = "Bad configuration option"
+        with self.assertRaises(bh.BootstrapError):
+            bh.apply(self.ctx, self.inputs())
+        self.assertEqual(self.path(bh.SSHD_DROPIN).read_text(), "# previous\n")
 
     def test_unhealthy_brain_fails_the_apply(self):
         self.host.healthy = False

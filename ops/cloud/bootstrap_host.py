@@ -197,6 +197,9 @@ def _openssl(*args: str, data: bytes | None = None) -> bytes:
     return result.stdout
 
 
+KEY_BITS = 4096  # unit tests lower this; the CI drill and real hosts use 4096
+
+
 def keygen(out: P) -> dict:
     """A one-time RSA-4096 key that never leaves this directory; the operator encrypts to cert.pem."""
     try:
@@ -206,7 +209,7 @@ def keygen(out: P) -> dict:
     os.chmod(out, 0o700)
     old = os.umask(0o077)
     try:
-        _openssl("req", "-x509", "-newkey", "rsa:4096", "-nodes", "-keyout", str(out / "key.pem"),
+        _openssl("req", "-x509", "-newkey", f"rsa:{KEY_BITS}", "-nodes", "-keyout", str(out / "key.pem"),
                  "-out", str(out / "cert.pem"), "-days", "2", "-subj", "/CN=osborn-brain-host-bootstrap-once")
     finally:
         os.umask(old)
@@ -394,6 +397,7 @@ class Env:
         self.different: list[dict] = []
         self.units_changed = False
         self.sshd_changed = False
+        self.sshd_previous = None
         self.started: set[str] = set()
         self.archive_data = None
         self.release, self.release_installed = self._release()
@@ -542,7 +546,11 @@ class File(Node):
         return value.encode() if isinstance(value, str) else value
 
     def write(self, env: Env, body: bytes) -> None:
-        ir.replace_atomic(env.p(self.path), body, self.mode, env.ids(self.owner))
+        path = env.p(self.path)
+        if self.sshd:
+            # Kept so a drop-in sshd rejects can be reverted: a retry then rewrites and reloads it.
+            env.sshd_previous = (path, path.read_bytes() if _lstat(path) is not None else None, self.mode)
+        ir.replace_atomic(path, body, self.mode, env.ids(self.owner))
         if self.unit:
             env.units_changed = True
         if self.sshd:
@@ -729,6 +737,12 @@ class Sshd:
         def reload():
             error = env.host.sshd_test()
             if error is not None:
+                if env.sshd_previous is not None:
+                    path, previous, mode = env.sshd_previous
+                    if previous is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        ir.replace_atomic(path, previous, mode, env.ids("root"))
                 fail("sshd_config_invalid", error)
             env.host.reload_ssh()
         env.act({"action": "reload_ssh"}, reload)
