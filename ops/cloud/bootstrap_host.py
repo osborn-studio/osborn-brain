@@ -87,6 +87,11 @@ DATA_SIZE = re.compile(r"^[1-9][0-9]{0,4}G$")
 MACHINE_KEYS = {"owner", "producer_commit", "max_jobs", "pending_feedback", "budget"}
 
 
+def is_dynamic_uid(uid: int) -> bool:
+    """systemd DynamicUser= range (e.g. the console bridge while it runs): not a real account."""
+    return 61184 <= uid <= 65519
+
+
 class BootstrapError(Exception):
     """A refusal with stable, secret-free codes (args[0] joins them with commas)."""
 
@@ -283,20 +288,23 @@ def runtime_problems(config, release: str | None, uid: int | None) -> list[str]:
     """Invariants of an installed runtime.json (its bytes legitimately change after bootstrap)."""
     if not isinstance(config, dict) or config.get("runtime_root") != str(STATE):
         return ["config_runtime_root"]
+    def obj(value) -> dict:
+        return value if isinstance(value, dict) else {}
+
     problems = []
-    provider = config.get("provider") or {}
+    provider = obj(config.get("provider"))
     if provider.get("kind") != "deepseek-api" or provider.get("transport") != "unix-egress":
         problems.append("config_provider")
     if not isinstance(config.get("cloud_machine"), dict):
         problems.append("config_cloud_machine")
-    if uid is not None and (config.get("service") or {}).get("uid") != uid:
+    if uid is not None and obj(config.get("service")).get("uid") != uid:
         problems.append("config_service_uid")
-    deps = config.get("dependencies") or {}
-    if (deps.get("bun") or {}).get("path") != str(BASE / "bin/bun"):
+    deps = obj(config.get("dependencies"))
+    if obj(deps.get("bun")).get("path") != str(BASE / "bin/bun"):
         problems.append("config_bun")
-    if (deps.get("claude") or {}).get("path") != str(BASE / "bin/claude"):
+    if obj(deps.get("claude")).get("path") != str(BASE / "bin/claude"):
         problems.append("config_claude")
-    if release is not None and (deps.get("curator") or {}).get("package_root") != f"{release}/curator":
+    if release is not None and obj(deps.get("curator")).get("package_root") != f"{release}/curator":
         problems.append("config_curator_release")
     return problems
 
@@ -446,7 +454,7 @@ class User:
             if self.star:
                 env.act({"action": "unlock_user", "name": self.name}, lambda: env.host.set_password_star(self.name))
             return
-        if info["uid"] >= 1000 or info["uid"] == 0:
+        if not env.host.is_system_uid(info["uid"]):
             if env.mode == "check":
                 env.issue("different", kind="user", name=self.name, field="system", expected="system uid", actual=info["uid"])
             else:
@@ -1034,7 +1042,10 @@ def swap_in(state: P, restored: P, aside: P, moved: dict | None = None) -> dict:
 def swap_back(state: P, aside: P, moved: dict, failed: P) -> None:
     failed.mkdir(mode=0o700, exist_ok=True)
     (failed / "config").mkdir(mode=0o700, exist_ok=True)
-    for name in dict.fromkeys((*moved["new"], *SIDECARS)):
+    # Sidecars in state/ belong to the new database only once it is in place; before that they are
+    # old sidecars that never moved and must stay with the old database.
+    current = SIDECARS if "brain.sqlite" in moved["new"] else ()
+    for name in dict.fromkeys((*moved["new"], *current)):
         if _lstat(state / name) is not None:
             os.rename(state / name, failed / name)
     for name in moved["old"]:
@@ -1171,7 +1182,10 @@ class SystemHost:
         return {"uid": entry.pw_uid, "gid": entry.pw_gid, "shell": entry.pw_shell, "password": password}
 
     def list_users(self) -> list[str]:
-        return sorted(p.pw_name for p in pwd.getpwall())
+        return sorted(p.pw_name for p in pwd.getpwall() if not is_dynamic_uid(p.pw_uid))
+
+    def is_system_uid(self, uid: int) -> bool:
+        return 0 < uid < 1000
 
     def add_user(self, name: str) -> None:
         ir.run("useradd", "--system", "--no-create-home", "--shell", NOLOGIN, name)

@@ -191,6 +191,9 @@ class FakeHost:
     def list_users(self):
         return sorted(self.users)
 
+    def is_system_uid(self, uid):
+        return True  # the test runner's own uid stands in for system accounts
+
     def add_user(self, name):
         self.calls.append(("useradd", name))
         self.users[name] = {"uid": self.uid, "gid": self.gid, "shell": "/usr/sbin/nologin", "password": "!"}
@@ -443,6 +446,14 @@ class Engine(unittest.TestCase):
             bh.apply(self.ctx, self.inputs())
         self.assertEqual(caught.exception.args[0], "brain_not_healthy")
 
+    def test_malformed_runtime_config_is_reported_not_raised(self):
+        for value in ({"runtime_root": "/var/lib/osborn-brain/state", "provider": [1], "service": "x", "dependencies": 3},
+                      {"runtime_root": "/var/lib/osborn-brain/state", "dependencies": {"bun": [], "claude": 1, "curator": "x"}}):
+            problems = bh.runtime_problems(value, RELEASE, 990)
+            self.assertIn("config_provider", problems)
+            self.assertIn("config_bun", problems)
+            self.assertIn("config_curator_release", problems)
+
     def test_runtime_problems(self):
         good = bh.runtime_config(bundle()["cloud_machine"], "deepseek-flash", RELEASE, 990, ("/usr/bin/python3.12", "3.12.3"),
                                  bh.BUN_VERSION, "2.1.261", {"version": "v", "release_digest": "d"})
@@ -513,6 +524,25 @@ class StateSwap(unittest.TestCase):
         self.assertEqual((self.state / "sources/a.md").read_text(), "old")
         self.assertEqual((self.state / "config/local-console.json").read_text(), "old")
 
+    def test_old_sidecars_that_never_moved_stay_with_the_old_database(self):
+        real, calls = os.rename, []
+
+        def flaky(src, dst):
+            calls.append(src)
+            if len(calls) == 2:  # the old database left, its WAL has not
+                raise OSError("disk went away")
+            real(src, dst)
+        bh.os.rename = flaky
+        try:
+            result = bh.swap_with_rollback(self.state, self.restored, self.aside, after=lambda: None,
+                                           stop=lambda: None, start=lambda: None)
+        finally:
+            bh.os.rename = real
+        self.assertEqual(result["status"], "rolled_back")
+        self.assertEqual((self.state / "brain.sqlite").read_text(), "old")
+        self.assertEqual((self.state / "brain.sqlite-wal").read_text(), "old-wal")
+        self.assertFalse((self.aside / "failed-restore/brain.sqlite-wal").exists())
+
     def test_a_failed_check_after_the_swap_rolls_back(self):
         def after():
             raise bh.BootstrapError("brain_not_healthy")
@@ -533,6 +563,14 @@ class StateSwap(unittest.TestCase):
         with self.assertRaises(bh.BootstrapError):
             bh.swap_in(self.state, self.restored, self.aside)
         self.assertEqual((self.state / "brain.sqlite").read_text(), "old")
+
+
+class Users(unittest.TestCase):
+    def test_systemd_dynamic_users_are_not_accounts(self):
+        self.assertTrue(bh.is_dynamic_uid(61184))
+        self.assertTrue(bh.is_dynamic_uid(65519))
+        self.assertFalse(bh.is_dynamic_uid(998))
+        self.assertFalse(bh.is_dynamic_uid(65534))
 
 
 class Cli(unittest.TestCase):
