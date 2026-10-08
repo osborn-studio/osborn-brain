@@ -29,7 +29,7 @@ if [[ $SUPERVISED == yes ]]; then
   systemctl start "$UNIT"
   for i in $(seq 1 30); do [[ $(docker inspect -f '{{.State.Running}}' brain-ledger-rehearsal-api-1 2>/dev/null) == true ]] && break; sleep 1; done
 else
-  "$D/start.sh"
+  bash "$D/start.sh"
 fi
 for i in $(seq 1 20); do
   if docker exec -e GEN="$GEN" brain-ledger-rehearsal-api-1 bun -e '

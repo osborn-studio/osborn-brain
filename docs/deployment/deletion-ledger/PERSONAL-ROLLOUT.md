@@ -1,6 +1,6 @@
 # Personal deletion ledger rollout (owner beta)
 
-Status (2026-10-08): **personal namespace provisioned; service cutover and PA enablement pending.**
+Status (2026-10-08): **personal ledger live at `https://ledger.osbornpa.com/v1/deletion-ledger`; HTTPS acceptance passed; PA enablement in progress.**
 Owner decisions (PA knowledge loop item 8): renew the Singapore database, serve the ledger at
 `ledger.osbornpa.com`, Brain-side operations by the agent, enable the reading plan and the daily
 loop only (no daily automation). Follows [owner beta rollout](OWNER-BETA-ROLLOUT.md) and the
@@ -18,32 +18,36 @@ loop only (no daily automation). Follows [owner beta rollout](OWNER-BETA-ROLLOUT
 
 Private evidence: `~/.osborn/verification/brain-ledger-personal-20261008/` (no secrets in Git).
 
+## Executed (2026-10-08, from merged main a7b4220)
+
+| Step | Result |
+|---|---|
+| Tooling upload | six files hash-verified against main before install; host `apply-caddy.py` already equal to the repo |
+| Synthetic route | `switch-caddy.py off`: `daoplatform.ai` root 200, `/v1/deletion-ledger` 404; synthetic DB and credentials retained |
+| Personal config | built on the operator Mac, sent encrypted to a one-time host RSA-4096 key (OAEP-SHA256), installed by `install-config.sh` (0400, UID 10001); key and plaintext shredded |
+| Supervision | `brain-ledger.service` enabled; first start failed because host `start.sh` is mode 0644 (the rehearsal always ran `bash start.sh`). Both scripts now invoke it through `bash` (this change); host copies patched identically |
+| Site | `apply-site.py check` then `apply`: only the new host route and TLS subject; Let's Encrypt certificate for `ledger.osbornpa.com` (valid to 2027-01-06) |
+
+### HTTPS acceptance (operator Mac, synthetic random subject)
+
+| Check | Result |
+|---|---|
+| `latest` / `advance` / same-operation retry | durable receipts, retention 36500 days, `Cache-Control: no-store`; retry returned the same receipt |
+| Conflicting operation | **503** — by design in managed mode an unproven conflict never maps to a durable 409 (`managed.test.ts`); no receipt issued |
+| No auth / bad token | 401 / 401 |
+| GET / other path | 404 / 404 |
+| Body > 2048 bytes / wrong content type | 413 / 400 |
+| Wrong namespace / wrong generation | 409 / 503 |
+| 20 sequential `latest` | p50 401 ms, p95 406 ms (Mac → Singapore) |
+| Declared 2048-byte body, none sent | HTTP 200 with a zero-byte body and no receipt (known Caddy 2.8 case); PA treats it as `LEDGER_UNAVAILABLE` |
+| `systemctl restart brain-ledger` then `latest` | epoch 2 read back (durable across restart) |
+
 ## Remaining order
 
-1. **Retire the synthetic route** on `daoplatform.ai`: `switch-caddy.py off` (reviewed). The synthetic
-   database and its credentials stay as recovery evidence; nothing deletes them.
-2. **Install the personal config** (`personal/install-config.sh <file> 1`): the JSON
-   `{databaseUrl, token, namespace}` travels encrypted to a one-time host RSA key, is installed
-   0400 for UID 10001, and the script restarts only the ledger container and requires an
-   authenticated durable `latest` at generation 1 inside the container.
-3. **Boot persistence and supervision**: install `personal/supervise.sh` and
-   `personal/brain-ledger.service` (enable). Every (re)start recreates exactly the owned chains and
-   bridge table that `prepare-network.sh` installed (refusing partial state), runs the guarded
-   `start.sh`, then waits on the container; `Restart=always` brings it back after an exit or a
-   transient database outage at boot. Docker's restart policy stays `no` so the API never starts
-   before its firewall rules.
-4. **HTTPS site** after DNS `ledger A 43.160.195.112`: `personal/apply-site.py check site.caddy`, then
-   `apply`. The only accepted delta is one host route for `ledger.osbornpa.com` (one proxy to the
-   ledger upstream under the exact path, 404 otherwise) and the TLS subject; `remove` restores the
-   exact pre-apply file. Its private state (`/var/lib/brain-ledger-personal`, root 0700) is created on
-   first run. Certificates come from Caddy's existing automatic HTTPS.
-5. **Acceptance over HTTPS**: missing/bad auth 401, wrong method/path 404, >2048 bytes 413, wrong
-   namespace 409, old generation rejected, duplicate operation returns the same receipt, durable
-   readback after a container restart, and the PA client's empty-200 handling (`LEDGER_UNAVAILABLE`).
-6. **PA**: owner sets `BRAIN_READING_LEDGER_{URL,TOKEN,INDEX_KEY,NAMESPACE}`,
-   `BRAIN_READING_BACKUP_WINDOW_DAYS`, `BRAIN_READING_RUNTIME_GENERATION=1`; after acceptance
-   `BRAIN_READING_LEDGER_VERIFIED=on`; policy registration SQL; then `BRAIN_READING_ENABLED=owner`
-   and `BRAIN_DAILY_LOOP_ENABLED=owner`. `BRAIN_DAILY_AUTOMATION` and learning stay off.
+1. PA: owner adds `BRAIN_READING_LEDGER_TOKEN` and `BRAIN_READING_LEDGER_INDEX_KEY` (index key escrowed by the owner);
+   URL, namespace, `BACKUP_WINDOW_DAYS=30` (PA export retention), `RUNTIME_GENERATION=1` and `LEDGER_VERIFIED=on`
+   are set. Then deploy, policy registration SQL, `BRAIN_READING_ENABLED=owner`, `BRAIN_DAILY_LOOP_ENABLED=owner`.
+   `BRAIN_DAILY_AUTOMATION` and learning stay off.
 
 ## Accepted for the beta, open gates
 
