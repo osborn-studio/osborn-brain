@@ -274,6 +274,13 @@ class FakeHost:
     def wait_healthy(self):
         return self.healthy
 
+    staged_id = RELEASE_ID
+
+    def verify_release(self, release, release_id, uid, gid):
+        self.calls.append(("verify_release", release_id))
+        if release_id != self.staged_id:
+            raise ir.InstallError("release_not_verified")
+
 
 class Engine(unittest.TestCase):
     def setUp(self):
@@ -471,6 +478,20 @@ class Engine(unittest.TestCase):
         with self.assertRaises(bh.BootstrapError):
             bh.apply(self.ctx, self.inputs())
         self.assertEqual(self.path(bh.SSHD_DROPIN).read_text(), "# previous\n")
+
+    def test_a_release_that_is_not_the_requested_id_never_starts(self):
+        self.host.staged_id = "cd" * 32
+        with self.assertRaises(bh.BootstrapError) as caught:
+            bh.apply(self.ctx, self.inputs())
+        self.assertEqual(caught.exception.args[0], "release_not_verified")
+        self.assertFalse(self.path("/etc/systemd/system/osborn-brain.service.d/30-deepseek.conf").exists())
+        self.assertNotIn(("start", "osborn-brain.service"), self.host.calls)
+        with self.assertRaises(bh.BootstrapError) as caught:
+            bh.apply(self.ctx, self.inputs())
+        self.assertEqual(caught.exception.args[0], "release_not_verified", "a retry verifies the reused directory again")
+        self.host.staged_id = RELEASE_ID
+        self.assertEqual(bh.apply(self.ctx, self.inputs())["status"], "applied")
+        self.assertEqual(bh.apply(self.ctx, self.inputs())["status"], "unchanged")
 
     def test_unhealthy_brain_fails_the_apply(self):
         self.host.healthy = False

@@ -687,14 +687,32 @@ class Image(Node):
 
 
 class Reload:
+    def __init__(self, report: bool = True):
+        self.report = report
+
     def run(self, env: Env) -> None:
-        stale = [u for u in managed_unit_names() if env.host.need_reload(u)]
         if env.mode == "check":
-            for unit in stale:
-                env.issue("different", kind="unit_state", unit=unit, field="need_daemon_reload", expected="no", actual="yes")
+            if self.report:
+                for unit in managed_unit_names():
+                    if env.host.need_reload(unit):
+                        env.issue("different", kind="unit_state", unit=unit, field="need_daemon_reload", expected="no", actual="yes")
             return
-        if env.units_changed or stale:
+        if env.units_changed or (env.mode == "apply" and any(env.host.need_reload(u) for u in managed_unit_names())):
             env.act({"action": "daemon_reload"}, env.host.daemon_reload)
+            env.units_changed = False
+
+
+class VerifyRelease:
+    """The release bootstrap chose from the archive must carry exactly the requested id (Brain's own
+    validateRelease, as install_release.py does) before the service points at it or starts."""
+
+    def run(self, env: Env) -> None:
+        if env.mode != "apply" or env.release_installed:
+            return
+        try:
+            env.host.verify_release(env.p(env.release), env.inputs.archive.release_id, *env.ids(BRAIN_USER))
+        except ir.InstallError as error:
+            fail(error.args[0], error.detail)
 
 
 class Mount:
@@ -827,8 +845,10 @@ def resources(env: Env) -> list:
     def unit_file(name: str):
         return File(UNIT_DIR / name, 0o644, "root", lambda e, n=name: unit_bodies(e)[n], unit=True)
 
+    pointer = "osborn-brain.service.d/30-deepseek.conf"  # written only after VerifyRelease
     for name in (*ir.MANAGED_UNITS, *ir.VERIFIED_EGRESS, *COPIED_UNITS, MOUNT_UNIT):
-        units.append(unit_file(name))
+        if name != pointer:
+            units.append(unit_file(name))
 
     keys_problems = lambda raw: [] if re.fullmatch(  # noqa: E731
         re.escape(cloud["console-tunnel.authorized_keys.in"].split("@PUBLIC_KEY@")[0]) + r"\S+ \S+"
@@ -871,6 +891,9 @@ def resources(env: Env) -> list:
              under_data=True, problems=_json_problems(local_console_problems)),
         *(File(STATE / "logs" / name, 0o600, BRAIN_USER, b"", policy="create_only", under_data=True)
           for name in ("service.stdout.log", "service.stderr.log")),
+        VerifyRelease(),
+        unit_file(pointer),
+        Reload(report=False),
         UnitState("osborn-brain-egress.socket"),
         UnitState("osborn-brain-pa-egress.socket"),
         UnitState(BRAIN_UNIT),
@@ -1276,6 +1299,10 @@ class SystemHost:
 
     def stage_release(self, data, members, target: P, uid: int, gid: int) -> None:
         ir.stage_release(data, members, target, uid, gid)
+
+    def verify_release(self, release: P, release_id: str, uid: int, gid: int) -> None:
+        with ir.scratch(DATA, uid, gid) as work:
+            ir.verify_release(release, release_id, work)
 
     def wait_healthy(self, seconds: int = 90) -> bool:
         deadline = time.monotonic() + seconds
