@@ -870,10 +870,23 @@ class SourceRoots:
 
     def run(self, env: Env) -> None:
         for root in configured_source_roots(env):
-            on_volume = root.startswith(str(DATA) + "/")
-            if env.mode == "apply" and not on_volume and _lstat(env.p(root)) is None:
+            if not on_brain_volume(env, root):
+                # runtime.json is Brain-writable: never chmod/chown a path it names off the volume.
+                if env.mode == "check":
+                    env.issue("different", kind="dir", path=root, field="location",
+                              expected="a directory on the Brain volume", actual="outside")
+                    continue
                 fail("source_root_outside_volume")
             Dir(root, 0o700, BRAIN_USER, under_data=True).run(env)
+
+
+def on_brain_volume(env: Env, root: str) -> bool:
+    """A normalized path strictly below DATA with no symlink in any component."""
+    normal = os.path.normpath(root)
+    if normal != root or not normal.startswith(str(DATA) + "/"):
+        return False
+    volume = os.path.realpath(env.p(DATA))
+    return os.path.realpath(env.p(root)) == os.path.join(volume, os.path.relpath(normal, str(DATA)))
 
 
 class Activation:

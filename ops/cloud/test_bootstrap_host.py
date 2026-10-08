@@ -665,6 +665,25 @@ class Engine(unittest.TestCase):
         config["source_roots"] = ["/var/lib/osborn-brain/a", "/var/lib/osborn-brain/b"]
         self.assertIn("config_source_roots", bh.runtime_problems(config, RELEASE, None))
 
+    def test_a_source_root_off_the_brain_volume_is_never_touched(self):
+        bh.apply(self.ctx, self.inputs())
+        config_path = self.path("/var/lib/osborn-brain/state/config/runtime.json")
+        config = json.loads(config_path.read_text())
+        target = self.path("/etc/ssh")
+        before = target.stat().st_mode & 0o7777
+        (self.path("/var/lib/osborn-brain") / "link").symlink_to(self.path("/etc"))
+        for root in ("/etc/ssh", "/var/lib/osborn-brain/../../../etc/ssh", "/var/lib/osborn-brain/link/ssh"):
+            config["source_roots"] = [root]
+            config_path.write_text(json.dumps(config))
+            self.host.start("osborn-brain.service")
+            with self.assertRaises(bh.BootstrapError) as caught:
+                bh.apply(self.ctx, self.inputs(bundle=None))
+            self.assertEqual(caught.exception.args[0], "source_root_outside_volume", root)
+            self.assertEqual(target.stat().st_mode & 0o7777, before, root)
+            different = [d for d in bh.check(self.ctx)["different"] if d.get("field") == "location"]
+            self.assertEqual(different, [{"kind": "dir", "path": root, "field": "location",
+                                          "expected": "a directory on the Brain volume", "actual": "outside"}])
+
     def test_runtime_problems(self):
         good = bh.runtime_config(bundle()["cloud_machine"], "deepseek-flash", RELEASE, 990, ("/usr/bin/python3.12", "3.12.3"),
                                  bh.BUN_VERSION, "2.1.261", {"version": "v", "release_digest": "d"})
