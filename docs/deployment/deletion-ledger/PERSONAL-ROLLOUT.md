@@ -32,7 +32,8 @@ Private evidence: `~/.osborn/verification/brain-ledger-personal-20261008/` (no s
 4. **HTTPS site** after DNS `ledger A 43.160.195.112`: `personal/apply-site.py check site.caddy`, then
    `apply`. The only accepted delta is one host route for `ledger.osbornpa.com` (one proxy to the
    ledger upstream under the exact path, 404 otherwise) and the TLS subject; `remove` restores the
-   exact pre-apply file. Certificates come from Caddy's existing automatic HTTPS.
+   exact pre-apply file. Its private state (, root 0700) is created on
+   first run. Certificates come from Caddy's existing automatic HTTPS.
 5. **Acceptance over HTTPS**: missing/bad auth 401, wrong method/path 404, >2048 bytes 413, wrong
    namespace 409, old generation rejected, duplicate operation returns the same receipt, durable
    readback after a container restart, and the PA client's empty-200 handling (`LEDGER_UNAVAILABLE`).

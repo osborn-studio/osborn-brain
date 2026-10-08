@@ -92,6 +92,9 @@ def verify_site_delta(before, after):
 
 
 def private_state():
+    if not STATE.exists():
+        STATE.mkdir(mode=0o700)  # first run: root-owned private state for snapshots/approval
+        os.chmod(STATE, 0o700)
     st = STATE.stat()
     require(st.st_uid == 0 and st.st_mode & 0o777 == 0o700, 'State must be root-owned 0700')
 
