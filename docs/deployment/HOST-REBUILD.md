@@ -237,5 +237,6 @@ Requires explicit owner approval because it creates a paid resource. Proposed sh
   external evidence. PA-side claims made after the export are reconciled by hand.
 - A rebuilt Brain gets a new host SSH key and IP; anything pinned to the old ones (known_hosts, firewall
   allowlists outside this repository) must be updated by hand.
-- `apply` does not restart a running Brain when a unit file changes (it reloads systemd only); use
-  `install_release.py` for changes to a running host.
+- `apply` never restarts a running unit. When it repairs the file of a unit that is already active, it reloads
+  systemd and reports `"status": "restart_required"` (exit 3) with the units to restart; `--check` reports
+  `restart_pending` until they are restarted. On a running host prefer `install_release.py`.

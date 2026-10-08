@@ -9,6 +9,7 @@ import pathlib
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -185,6 +186,13 @@ class FakeHost:
         self.mounted = False
         self.calls = []
         self.healthy = True
+        self.started_at = {}
+
+    def restart_pending(self, unit, paths):
+        if unit not in self.active:
+            return False
+        since = self.started_at.get(unit, 0)
+        return any(p.exists() and p.stat().st_mtime > since for p in paths)
 
     def user(self, name):
         return self.users.get(name)
@@ -223,6 +231,7 @@ class FakeHost:
     def start(self, unit):
         self.calls.append(("start", unit))
         self.active.add(unit)
+        self.started_at[unit] = time.time()
         if unit == bh.MOUNT_UNIT:
             self.mounted = True
 
@@ -492,6 +501,23 @@ class Engine(unittest.TestCase):
         self.host.staged_id = RELEASE_ID
         self.assertEqual(bh.apply(self.ctx, self.inputs())["status"], "applied")
         self.assertEqual(bh.apply(self.ctx, self.inputs())["status"], "unchanged")
+
+    def test_a_unit_repaired_under_a_running_service_is_not_reported_as_converged(self):
+        bh.apply(self.ctx, self.inputs())
+        unit = self.path("/etc/systemd/system/osborn-brain.service.d/40-resources.conf")
+        unit.write_text("[Service]\nMemoryMax=8G\n")
+        os.utime(unit, (time.time() - 3600, time.time() - 3600))  # the drift predates the running instance
+        result = bh.apply(self.ctx, self.inputs(bundle=None))
+        self.assertEqual(result["status"], "restart_required")
+        self.assertEqual(result["restart_required"], ["osborn-brain.service"])
+        report = bh.check(self.ctx)
+        self.assertIn({"kind": "unit_state", "unit": "osborn-brain.service", "field": "restart_pending",
+                       "expected": "running the installed definition", "actual": "older"}, report["different"])
+        again = bh.apply(self.ctx, self.inputs(bundle=None))
+        self.assertEqual((again["status"], again["actions"]), ("restart_required", []), "a retry still says so")
+        self.host.start("osborn-brain.service")  # the operator restarts it
+        self.assertEqual(bh.apply(self.ctx, self.inputs(bundle=None))["status"], "unchanged")
+        self.assertEqual(bh.check(self.ctx)["status"], "no_drift")
 
     def test_unhealthy_brain_fails_the_apply(self):
         self.host.healthy = False

@@ -398,6 +398,7 @@ class Env:
         self.units_changed = False
         self.sshd_changed = False
         self.sshd_previous = None
+        self.restart_required: list[str] = []
         self.started: set[str] = set()
         self.archive_data = None
         self.release, self.release_installed = self._release()
@@ -787,6 +788,24 @@ class UnitState:
                 env.act({"action": "start", "unit": self.unit}, start)
 
 
+class Activation:
+    """A unit file changed under a running unit takes effect only after a restart, which bootstrap
+    never does on its own: report it instead of claiming convergence."""
+
+    def run(self, env: Env) -> None:
+        for unit in managed_unit_names():
+            paths = [env.p(UNIT_DIR / unit)]
+            dropins = env.p(UNIT_DIR / f"{unit}.d")
+            if dropins.is_dir():
+                paths += sorted(dropins.iterdir())
+            if env.host.restart_pending(unit, paths):
+                if env.mode == "check":
+                    env.issue("different", kind="unit_state", unit=unit, field="restart_pending",
+                              expected="running the installed definition", actual="older")
+                else:
+                    env.restart_required.append(unit)
+
+
 class Health:
     def run(self, env: Env) -> None:
         # Every apply, not only the one that started Brain: a retry must never report success
@@ -898,6 +917,7 @@ def resources(env: Env) -> list:
         UnitState("osborn-brain-pa-egress.socket"),
         UnitState(BRAIN_UNIT),
         UnitState("osborn-brain-console.socket"),
+        Activation(),
         Health(),
     ]
     if env.inputs.with_backup_timer:
@@ -1047,7 +1067,10 @@ def apply(ctx: Context, inputs: Inputs) -> dict:
     env = Env(ctx, inputs, "apply")
     preflight(env)
     _run(env)
-    return {"status": "applied" if env.actions else "unchanged", "release": env.release, "actions": env.actions}
+    result = {"status": "applied" if env.actions else "unchanged", "release": env.release, "actions": env.actions}
+    if env.restart_required:
+        result.update(status="restart_required", restart_required=env.restart_required)
+    return result
 
 
 # ---------------------------------------------------------------- restore
@@ -1304,6 +1327,16 @@ class SystemHost:
         with ir.scratch(DATA, uid, gid) as work:
             ir.verify_release(release, release_id, work)
 
+    def restart_pending(self, unit: str, paths: list[P]) -> bool:
+        """True when an active unit's file or drop-in is newer than the unit's activation."""
+        if _cmd("systemctl", "is-active", unit).stdout.strip() != "active":
+            return False
+        value = _cmd("systemctl", "show", unit, "--value", "-p", "ActiveEnterTimestampMonotonic").stdout.strip()
+        if not value.isdigit() or value == "0":
+            return False
+        since = time.time() - (time.monotonic() - int(value) / 1e6)  # systemd and Python share CLOCK_MONOTONIC
+        return any(path.is_file() and path.stat().st_mtime > since for path in paths)
+
     def wait_healthy(self, seconds: int = 90) -> bool:
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
@@ -1421,8 +1454,9 @@ def main(argv: list[str]) -> int:
         return 0
     with ir.deployment_lock(ir.LOCK):
         if a.mode == "apply":
-            print(json.dumps(apply(ctx, _inputs(a))))
-            return 0
+            result = apply(ctx, _inputs(a))
+            print(json.dumps(result))
+            return 3 if result["status"] == "restart_required" else 0
         result = restore_state(P(a.bundle), P(a.sidecar), P(a.key_dir), ctx.host)
         print(json.dumps(result))
         return 0 if result["status"] == "restored_paused" else 1

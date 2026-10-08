@@ -37,6 +37,7 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import closing
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 CLOUD = REPO / "ops/cloud"
@@ -360,7 +361,7 @@ def console(method: str, path: str, body: dict | None = None) -> dict:
 
 
 def budget_bindings() -> int:
-    with sqlite3.connect(f"file:{STATE / 'brain.sqlite'}?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(f"file:{STATE / 'brain.sqlite'}?mode=ro", uri=True)) as db:
         return db.execute("SELECT count(*) FROM events WHERE json_extract(event_json,'$.aggregate_type')='pa_bridge' "
                           "AND json_extract(event_json,'$.payload.decision')='machine_budget_binding'").fetchone()[0]
 
@@ -524,7 +525,7 @@ def verify_rebuild(keys: dict, export: pathlib.Path, drill_db: pathlib.Path, arc
     expect(out["restored_fingerprint"] == bp.logical_fingerprint(drill_db),
            "the restored database is row-for-row the database the drill restored from the same export")
     expect(not out["pause_forced"] and wait_healthy() and ir.paused(STATE / "brain.sqlite"), "healthy and still hard-paused")
-    with sqlite3.connect(f"file:{STATE / 'brain.sqlite'}?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(f"file:{STATE / 'brain.sqlite'}?mode=ro", uri=True)) as db:
         expect(db.execute("pragma integrity_check").fetchone()[0] == "ok", "restored database integrity")
     expect(budget_bindings() == bindings, "the budget ledger came back with both bindings (original and migration)")
 
@@ -596,7 +597,7 @@ def main(argv: list[str]) -> int:
     expect(code == 0 and out["differs"] == [], f"no drift after the upgrade ({out})")
     code, out = installer(*common)
     expect(code == 2 and out["errors"] == ["release_already_current"], "re-installing the current release is refused")
-    with sqlite3.connect(f"file:{STATE / 'brain.sqlite'}?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(f"file:{STATE / 'brain.sqlite'}?mode=ro", uri=True)) as db:
         expect(db.execute("pragma integrity_check").fetchone()[0] == "ok", "database integrity after all steps")
     expect(not list(DATA.glob("install-*")), "no installer scratch data left on the Brain volume")
 
