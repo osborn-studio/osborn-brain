@@ -37,5 +37,5 @@ elif [[ $present -ne $total ]]; then
   exit 1
 fi
 # start.sh re-verifies every owned rule exactly before starting the container.
-/opt/brain-ledger-rehearsal/start.sh
+bash /opt/brain-ledger-rehearsal/start.sh
 exec docker wait brain-ledger-rehearsal-api-1
