@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Boot-time restore of the ledger's owned firewall state (iptables chains and the nft bridge
-# table do not survive a reboot), then the guarded start. Recreates exactly what
-# ../https/prepare-network.sh installed; refuses a partial state. Never flushes shared rules.
+# systemd supervisor for the personal ledger (brain-ledger.service). Each (re)start first restores
+# the owned firewall state, which does not survive a reboot (recreating exactly what
+# ../https/prepare-network.sh installed; refusing a partial state; never flushing shared rules),
+# then runs the guarded start.sh and blocks until the container exits, so systemd restarts it.
+# Docker's own restart policy stays "no": it would start the API before these rules exist.
 set -euo pipefail
 [[ $(uname -s) == Linux && $(id -u) == 0 ]]
 S=/var/lib/brain-ledger-rehearsal
@@ -35,4 +37,5 @@ elif [[ $present -ne $total ]]; then
   exit 1
 fi
 # start.sh re-verifies every owned rule exactly before starting the container.
-exec /opt/brain-ledger-rehearsal/start.sh
+/opt/brain-ledger-rehearsal/start.sh
+exec docker wait brain-ledger-rehearsal-api-1

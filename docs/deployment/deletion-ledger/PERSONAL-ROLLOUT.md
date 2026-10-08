@@ -26,13 +26,16 @@ Private evidence: `~/.osborn/verification/brain-ledger-personal-20261008/` (no s
    `{databaseUrl, token, namespace}` travels encrypted to a one-time host RSA key, is installed
    0400 for UID 10001, and the script restarts only the ledger container and requires an
    authenticated durable `latest` at generation 1 inside the container.
-3. **Boot persistence**: install `personal/restore-firewall.sh` and `personal/brain-ledger.service`
-   (enable). At boot it recreates exactly the owned chains/bridge table that `prepare-network.sh`
-   installed (refusing partial state) and runs the guarded `start.sh`.
+3. **Boot persistence and supervision**: install `personal/supervise.sh` and
+   `personal/brain-ledger.service` (enable). Every (re)start recreates exactly the owned chains and
+   bridge table that `prepare-network.sh` installed (refusing partial state), runs the guarded
+   `start.sh`, then waits on the container; `Restart=always` brings it back after an exit or a
+   transient database outage at boot. Docker's restart policy stays `no` so the API never starts
+   before its firewall rules.
 4. **HTTPS site** after DNS `ledger A 43.160.195.112`: `personal/apply-site.py check site.caddy`, then
    `apply`. The only accepted delta is one host route for `ledger.osbornpa.com` (one proxy to the
    ledger upstream under the exact path, 404 otherwise) and the TLS subject; `remove` restores the
-   exact pre-apply file. Its private state (, root 0700) is created on
+   exact pre-apply file. Its private state (`/var/lib/brain-ledger-personal`, root 0700) is created on
    first run. Certificates come from Caddy's existing automatic HTTPS.
 5. **Acceptance over HTTPS**: missing/bad auth 401, wrong method/path 404, >2048 bytes 413, wrong
    namespace 409, old generation rejected, duplicate operation returns the same receipt, durable

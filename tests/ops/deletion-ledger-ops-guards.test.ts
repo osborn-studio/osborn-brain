@@ -13,7 +13,7 @@ for (const dir of ["ops/deletion-ledger/https", "ops/deletion-ledger/personal"])
 }
 
 test("personal ledger shell scripts parse", () => {
-  for (const file of ["restore-firewall.sh", "install-config.sh"]) {
+  for (const file of ["supervise.sh", "install-config.sh"]) {
     const r = spawnSync("bash", ["-n", `ops/deletion-ledger/personal/${file}`], {
       encoding: "utf8",
     });
