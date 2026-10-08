@@ -253,9 +253,11 @@ class FakeHost:
     def sshd_test(self):
         return self.sshd_error
 
+    overridden = False
+
     def sshd_effective(self, user):
         dropin = self.root / bh.SSHD_DROPIN.lstrip("/")
-        return set(bh.SSHD_EXPECTED) if dropin.is_file() else set()
+        return set(bh.SSHD_EXPECTED) if dropin.is_file() and not self.overridden else {"allowtcpforwarding yes"}
 
     reload_error = False
 
@@ -267,8 +269,10 @@ class FakeHost:
     def cert_ok(self, pem):
         return pem.startswith(b"-----BEGIN CERTIFICATE-----")
 
+    claude_version = "2.1.261"
+
     def tool_version(self, path, kind):
-        return {"bun": bh.BUN_VERSION, "claude": "2.1.261"}[kind]
+        return {"bun": bh.BUN_VERSION, "claude": self.claude_version}[kind]
 
     def python(self):
         return "/usr/bin/python3.12", "3.12.3"
@@ -549,6 +553,24 @@ class Engine(unittest.TestCase):
         self.path("/var/lib/osborn-brain/state/config/runtime.json").unlink()
         result = bh.apply(self.ctx, self.inputs())
         self.assertEqual((result["status"], result["restart_required"]), ("restart_required", ["osborn-brain.service"]))
+
+    def test_an_earlier_sshd_rule_that_overrides_the_drop_in_is_refused(self):
+        self.host.overridden = True
+        with self.assertRaises(bh.BootstrapError) as caught:
+            bh.apply(self.ctx, self.inputs())
+        self.assertEqual(caught.exception.args[0], "sshd_policy_not_effective")
+        self.assertFalse(self.path(bh.SSHD_DROPIN).exists())
+        self.assertNotIn(("reload-ssh",), self.host.calls)
+
+    def test_a_claude_of_another_version_than_runtime_json_records_is_refused(self):
+        bh.apply(self.ctx, self.inputs())
+        before = self.path("/opt/osborn-brain/bin/claude").read_bytes()
+        self.host.claude_version = "2.2.0"
+        (self.binaries / "claude").write_text("#!/bin/sh\necho newer\n")
+        with self.assertRaises(bh.BootstrapError) as caught:
+            bh.apply(self.ctx, self.inputs(bundle=None))
+        self.assertIn("claude_version_mismatch", caught.exception.errors)
+        self.assertEqual(self.path("/opt/osborn-brain/bin/claude").read_bytes(), before)
 
     def test_unhealthy_brain_fails_the_apply(self):
         self.host.healthy = False

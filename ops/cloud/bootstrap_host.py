@@ -766,6 +766,12 @@ class Sshd:
             if error is not None:
                 revert()
                 fail("sshd_config_invalid", error)
+            # sshd keeps the first value it reads: an earlier matching rule can silently override the
+            # drop-in, so require the effective policy before reloading.
+            lines = env.host.sshd_effective(CONSOLE_USER) or set()
+            if any(line not in lines for line in SSHD_EXPECTED):
+                revert()
+                fail("sshd_policy_not_effective")
             try:
                 env.host.reload_ssh()
             except (BootstrapError, ir.InstallError) as failure:
@@ -1032,6 +1038,14 @@ def preflight(env: Env) -> None:
             errors.append("secret_missing:cloud_machine")
     elif not host.cert_ok(inputs.bundle["backup_recipient_cert"].encode()):
         errors.append("secret_invalid:backup_recipient_cert")
+    recorded = {}
+    config_path = env.p(STATE / "config/runtime.json")
+    if env.data_ready() and config_path.is_file():
+        try:
+            deps = json.loads(config_path.read_text()).get("dependencies") or {}
+            recorded = {k: (deps.get(k) or {}).get("version") for k in ("bun", "claude")}
+        except (ValueError, AttributeError):
+            recorded = {}
     for kind in ("bun", "claude"):
         source = getattr(inputs, kind)
         if source is None:
@@ -1039,8 +1053,13 @@ def preflight(env: Env) -> None:
                 errors.append(f"{kind}_missing")
         elif not P(source).is_file():
             errors.append(f"{kind}_missing")
-        elif kind == "bun" and host.tool_version(P(source), "bun") != BUN_VERSION:
-            errors.append("bun_version")
+        else:
+            version = host.tool_version(P(source), kind)
+            if kind == "bun" and version != BUN_VERSION:
+                errors.append("bun_version")
+            elif recorded.get(kind) and version != recorded[kind]:
+                # The runtime refuses a dependency whose version differs from runtime.json.
+                errors.append(f"{kind}_version_mismatch")
     if not exists(BASE / "data.img"):
         if inputs.data_size is None:
             errors.append("data_size_required")
