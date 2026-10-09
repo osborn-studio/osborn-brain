@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 """CI only: disposable Ubuntu runner, run as root. Never run on a real host.
 
-Provisions a machine shaped like the Daoplatform Brain host (users, loop-backed
-data volume, the repository's systemd units), starts Brain from a packaged
-release, then exercises ops/cloud/install_release.py end to end:
+Provisions a machine shaped like the Daoplatform Brain host with
+ops/cloud/bootstrap_host.py (users, loop-backed data volume, the repository's
+systemd units, credentials from a sealed synthetic operator bundle), starts Brain
+from a packaged release, then exercises ops/cloud/install_release.py end to end:
 
   1. --check-drift reports no unit differences
   2. --dry-run stages and verifies the next release without switching
   3. a forced post-switch failure rolls back to the running release
   4. a real upgrade switches, keeps Brain paused and healthy
 
-The egress relays are replaced by accept-and-close stubs (drop-ins) so the
+After the console, tunnel and backup checks it rebuilds the host: a complete
+teardown, bootstrap from scratch, restore from the real encrypted export, budget
+reconciliation and drift checks (docs/deployment/HOST-REBUILD.md).
+
+The egress relays are replaced by accept-and-close stubs (runtime drop-ins under
+/run/systemd/system, outside what bootstrap_host.py --check inspects) so the
 synthetic worker never reaches DeepSeek or PA; their real unit files are still
 installed byte-for-byte and checked with systemd-analyze.
 
@@ -24,7 +30,6 @@ import importlib.util
 import json
 import os
 import pathlib
-import pwd
 import shutil
 import sqlite3
 import subprocess
@@ -32,12 +37,17 @@ import sys
 import tempfile
 import time
 import uuid
+from contextlib import closing
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 CLOUD = REPO / "ops/cloud"
-spec = importlib.util.spec_from_file_location("install_release", CLOUD / "install_release.py")
-ir = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(ir)
+spec = importlib.util.spec_from_file_location("bootstrap_host", CLOUD / "bootstrap_host.py")
+bh = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bh)
+ir, bp = bh.ir, bh.bp
+WORK = pathlib.Path(tempfile.mkdtemp(prefix="ci-host-"))
+os.chmod(WORK, 0o700)
+STUBBED = ("osborn-brain-egress.service", "osborn-brain-pa-egress.service")
 
 BASE, DATA, STATE, UNITS = ir.BASE, ir.DATA, ir.STATE, ir.UNIT_DIR
 STUB = '[Service]\nExecStart=\nExecStart=/usr/bin/python3 -I -c "import socket; s = socket.socket(fileno=3); c, _ = s.accept(); c.close()"\n'
@@ -68,6 +78,75 @@ def expect(condition: bool, message: str) -> None:
         diagnostics()
         raise SystemExit(f"FAILED: {message}")
     print(f"   ok: {message}", flush=True)
+
+
+def bootstrap(*args: str) -> tuple[int, dict]:
+    result = run(sys.executable, "-I", str(CLOUD / "bootstrap_host.py"), *args, check=False, timeout=900)
+    lines = [line for line in result.stdout.splitlines() if line.startswith("{")]
+    if not lines:
+        print(result.stdout, result.stderr, sep="\n")
+        raise SystemExit("FAILED: bootstrap_host.py printed no JSON")
+    return result.returncode, json.loads(lines[-1])
+
+
+def ci_keys() -> dict:
+    """Test-only keys: the owner's backup key pair and the console tunnel client key."""
+    keys = {"backup_key": WORK / "backup-key.pem", "backup_cert": WORK / "backup-cert.pem", "client": WORK / "client"}
+    run("openssl", "req", "-x509", "-newkey", "rsa:3072", "-nodes", "-keyout", str(keys["backup_key"]),
+        "-out", str(keys["backup_cert"]), "-days", "2", "-subj", "/CN=ci-brain-backup")
+    run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(keys["client"]))
+    return keys
+
+
+def sealed_bundle(keys: dict, name: str, machine: dict, model: str) -> tuple[pathlib.Path, pathlib.Path]:
+    """A one-time host key (bootstrap keygen) and a synthetic operator bundle sealed to it."""
+    key_dir = WORK / f"once-{name}"
+    code, out = bootstrap("keygen", "--out", str(key_dir))
+    expect(code == 0 and out["status"] == "key_generated", f"one-time host key generated ({out})")
+    plain = WORK / f"bundle-{name}.json"
+    plain.write_text(json.dumps({
+        "schema": bh.SECRETS_SCHEMA,
+        "deepseek": {"provider": "deepseek", "api_type": "standard", "api_key": "synthetic-ci-only-key"},
+        "pa_machine": {"provider": "pa-machine", "api_type": "worker", "api_key": "synthetic_ci_only_pa_machine_key_0123456789"},
+        "backup_recipient_cert": keys["backup_cert"].read_text(),
+        "console_public_key": " ".join((keys["client"].with_suffix(".pub")).read_text().split()[:2]),
+        "provider_model": model,
+        "cloud_machine": machine,
+    }))
+    os.chmod(plain, 0o600)
+    sealed = WORK / f"bundle-{name}.cms"
+    code, out = bootstrap("seal", "--cert", str(key_dir / "cert.pem"), "--in", str(plain), "--out", str(sealed))
+    expect(code == 0 and out["status"] == "sealed", f"operator bundle sealed to the one-time key ({out})")
+    plain.unlink()
+    return key_dir, sealed
+
+
+def bootstrap_host(keys: dict, name: str, machine: dict, model: str, archive: pathlib.Path, sha256: str,
+                   release_id: str, label: str) -> str:
+    """Dry run, apply from nothing, check (no drift), apply again (no-op); returns the release."""
+    key_dir, sealed = sealed_bundle(keys, name, machine, model)
+    claude = WORK / "claude"
+    claude.write_text('#!/bin/sh\necho "2.1.261 (Claude Code)"\n')
+    os.chmod(claude, 0o755)
+    inputs = ("--secrets", str(sealed), "--key-dir", str(key_dir), "--archive", str(archive), "--sha256", sha256,
+              "--release-id", release_id, "--label", label, "--bun", os.path.realpath(shutil.which("bun")),
+              "--claude", str(claude), "--data-size", "3G")
+    code, out = bootstrap("--check")
+    expect(code == 3 and out["status"] == "drift" and out["missing"], "--check on the bare machine reports drift")
+    code, out = bootstrap("--dry-run", *inputs)
+    expect(code == 0 and out["status"] == "plan" and len(out["actions"]) > 30, f"dry run plans {len(out.get('actions', []))} actions")
+    expect(not BASE.exists() and bh.SystemHost().user(ir.BRAIN_USER) is None, "the dry run changed nothing")
+    code, out = bootstrap("apply", *inputs)
+    expect(code == 0 and out["status"] == "applied", f"bootstrap applied ({str(out)[-600:]})")
+    release = out["release"]
+    expect(release == f"{BASE}/release-{label}-{release_id[:12]}", "the archive was staged as the first release")
+    code, out = bootstrap("--check")
+    expect(code == 0 and out["status"] == "no_drift", f"--check after apply: no drift ({out})")
+    code, out = bootstrap("apply")
+    expect(code == 0 and out["status"] == "unchanged" and out["actions"] == [], f"re-running apply is a no-op ({out})")
+    # As in the runbook: the one-time key is destroyed once the bundle is installed.
+    run("shred", "-u", str(key_dir / "key.pem"))
+    return release
 
 
 def installer(*args: str) -> tuple[int, dict]:
@@ -101,90 +180,22 @@ def wait_healthy(seconds: int = 60) -> bool:
     return False
 
 
-def provision(archive: pathlib.Path, sha256: str, release_id: str) -> pathlib.Path:
-    step("provision users, binaries and the loop-backed data volume")
-    for user in (ir.BRAIN_USER, *ir.EGRESS_USERS):
-        run("useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", user)
-    account = pwd.getpwnam(ir.BRAIN_USER)
-    uid, gid = account.pw_uid, account.pw_gid
-    # GitHub runners ship a world-writable /opt; Daoplatform's is 0755, which the release validator requires.
-    os.chmod("/opt", 0o755)
-    for directory in (BASE, BASE / "bin", BASE / "egress", pathlib.Path("/etc/osborn-brain")):
-        directory.mkdir(mode=0o755, parents=True, exist_ok=True)
-    shutil.copy2(os.path.realpath(shutil.which("bun")), BASE / "bin/bun")
-    (BASE / "bin/claude").write_text('#!/bin/sh\necho "2.1.261 (Claude Code)"\n')
-    for binary in ("bun", "claude"):
-        os.chmod(BASE / "bin" / binary, 0o755)
-    shutil.copy2(CLOUD / "deepseek-egress.py", BASE / "egress/deepseek-egress.py")
-    for name in ("deepseek.json", "pa-machine.json"):
-        path = pathlib.Path("/etc/osborn-brain") / name
-        path.write_text(json.dumps({"provider": "deepseek", "api_type": "standard", "api_key": "synthetic-ci-only-key"}))
-        os.chmod(path, 0o600)
-    image = BASE / "data.img"
-    run("truncate", "-s", "3G", str(image))
-    run("mkfs.ext4", "-q", str(image))
-    DATA.mkdir(mode=0o755, exist_ok=True)
-    mount_unit = run("systemd-escape", "-p", "--suffix=mount", str(DATA)).stdout.strip()
-    (UNITS / mount_unit).write_text(f"[Mount]\nWhat={image}\nWhere={DATA}\nType=ext4\nOptions=loop\n")
-    run("systemctl", "daemon-reload")
-    run("systemctl", "start", mount_unit)
-    os.chown(DATA, uid, gid)
-    os.chmod(DATA, 0o700)
-
-    step("stage release A with the installer's own staging code")
-    data, members, cloud = ir.load_archive(archive, sha256)
-    release_a = BASE / f"release-ci-a-{release_id[:12]}"
-    ir.stage_release(data, members, release_a, uid, gid)
-
-    step("state directory and synthetic cloud worker configuration")
-    intake = DATA / "intake"
-    for directory in (STATE, intake, *(STATE / leaf for leaf in ("sources", "artifacts", "receipts", "logs", "config", "backups", "provider-work", "curator-work"))):
-        directory.mkdir(mode=0o700, exist_ok=True)
-        os.chown(directory, uid, gid)
-    pins = json.loads((REPO / "config/local-curator-package.json").read_text())
-    # The runtime rejects symlinked dependency paths; Ubuntu's /usr/bin/python3 is one.
-    python = os.path.realpath("/usr/bin/python3")
-    python_version = run(python, "--version").stdout.split()[1]
-    config = {
-        "schema_version": 1,
-        "service": {"label": "com.osborn.brain-local", "uid": uid, "port": 43127},
-        "runtime_root": str(STATE),
-        "source_roots": [str(intake)],
-        "cloud_machine": {"owner": str(uuid.uuid4()), "producer_commit": "0" * 40, "max_jobs": 1},
-        "provider": {"kind": "deepseek-api", "model": "deepseek-flash", "transport": "unix-egress"},
-        "dependencies": {
-            "bun": {"path": str(BASE / "bin/bun"), "version": "1.3.13"},
-            "claude": {"path": str(BASE / "bin/claude"), "version": "2.1.261"},
-            "python": {"path": python, "version": python_version},
-            "curator": {
-                "package_root": f"{release_a}/curator",
-                "release_manifest": f"{release_a}/curator-release/release.json",
-                "version": pins["version"],
-                "release_digest": pins["release_digest"],
-            },
-        },
-    }
-    ir.write_new(STATE / "config/runtime.json", json.dumps(config).encode(), 0o600, (uid, gid))
-    ir.write_new(STATE / "config/local-console.json", json.dumps({"schema_version": 1, "port": 43127, "concurrency": 1}).encode(), 0o600, (uid, gid))
-    # systemd would create the append: logs as root, which the runtime's private-tree check
-    # rejects; the live host has them pre-created and owned by the Brain user.
-    for name in ("service.stdout.log", "service.stderr.log"):
-        ir.write_new(STATE / "logs" / name, b"", 0o600, (uid, gid))
-
-    step("install the repository's units for release A (egress relays stubbed)")
-    rendered = ir.render_units(cloud, uid, str(release_a))
-    (UNITS / "osborn-brain.service.d").mkdir(mode=0o755, exist_ok=True)
-    for name, text in rendered.items():
-        (UNITS / name).write_text(text)
+def provision(archive: pathlib.Path, sha256: str, release_id: str, keys: dict) -> pathlib.Path:
+    step("provision the synthetic host with bootstrap_host.py")
+    # GitHub runners ship a world-writable /opt; bootstrap must restore Daoplatform's 0755.
+    os.chmod("/opt", 0o777)
+    if not pathlib.Path("/usr/sbin/sshd").exists():
+        run("apt-get", "update", "-qq")
+        run("apt-get", "install", "-y", "-qq", "openssh-server")
+    for service in STUBBED:
+        drop = pathlib.Path("/run/systemd/system") / f"{service}.d"
+        drop.mkdir(mode=0o755, parents=True, exist_ok=True)
+        (drop / "99-ci-stub.conf").write_text(STUB)
+    machine = {"owner": str(uuid.uuid4()), "producer_commit": "0" * 40, "max_jobs": 1}
+    release_a = pathlib.Path(bootstrap_host(keys, "a", machine, "deepseek-flash", archive, sha256, release_id, "ci-a"))
+    expect(pathlib.Path("/opt").stat().st_mode & 0o777 == 0o755, "bootstrap restored /opt to 0755")
     analyze = run("systemd-analyze", "verify", *(str(UNITS / n) for n in ir.VERIFIED_EGRESS), check=False)
     expect(analyze.returncode == 0, f"systemd-analyze accepts the real egress units ({analyze.stderr.strip()[:300]})")
-    for service in ("osborn-brain-egress.service", "osborn-brain-pa-egress.service"):
-        drop = UNITS / f"{service}.d"
-        drop.mkdir(mode=0o755, exist_ok=True)
-        (drop / "99-ci-stub.conf").write_text(STUB)
-    run("systemctl", "daemon-reload")
-    run("systemctl", "start", "osborn-brain-egress.socket", "osborn-brain-pa-egress.socket")
-    run("systemctl", "start", "osborn-brain")
     expect(wait_healthy(), "Brain on release A is active and /api/health answers 200 inside its private network")
     expect(ir.paused(STATE / "brain.sqlite"), "a fresh runtime starts hard-paused")
     expect(prop("LimitFSIZE") == str(ir.FILE_SIZE_LIMIT), "the lifted per-file size cap is in effect")
@@ -192,22 +203,19 @@ def provision(archive: pathlib.Path, sha256: str, release_id: str) -> pathlib.Pa
     return release_a
 
 
-def verify_backup_cycle() -> None:
+def verify_backup_cycle(keys: dict) -> tuple[pathlib.Path, pathlib.Path]:
+    """Returns the pulled export and the database the restore drill produced from it."""
     work = pathlib.Path(tempfile.mkdtemp(prefix="ci-backup-"))
     os.chmod(work, 0o700)
-    key, cert = work / "key.pem", work / "cert.pem"
-    run("openssl", "req", "-x509", "-newkey", "rsa:3072", "-nodes", "-keyout", str(key), "-out", str(cert),
-        "-days", "2", "-subj", "/CN=ci-brain-backup")
-    shutil.copy2(cert, "/etc/osborn-brain/backup-recipient.pem")
-    os.chmod("/etc/osborn-brain/backup-recipient.pem", 0o644)
-    pathlib.Path("/var/backups/osborn-brain").mkdir(mode=0o700, parents=True, exist_ok=True)
-    (BASE / "backup").mkdir(mode=0o755, exist_ok=True)
-    shutil.copy2(CLOUD / "backup_export.py", BASE / "backup/backup_export.py")
-    for name in ("osborn-brain-backup.service", "osborn-brain-backup.timer"):
-        shutil.copy2(CLOUD / name, UNITS / name)
+    key, cert = keys["backup_key"], keys["backup_cert"]
+    recipient = pathlib.Path("/etc/osborn-brain/backup-recipient.pem")
+    expect(recipient.read_text() == cert.read_text() and recipient.stat().st_mode & 0o777 == 0o644,
+           "bootstrap installed the owner's backup certificate from the bundle")
+    expect(pathlib.Path("/var/backups/osborn-brain").stat().st_mode & 0o777 == 0o700
+           and (BASE / "backup/backup_export.py").read_bytes() == (CLOUD / "backup_export.py").read_bytes(),
+           "bootstrap installed the export directory and the exporter")
     analyze = run("systemd-analyze", "verify", str(UNITS / "osborn-brain-backup.service"), str(UNITS / "osborn-brain-backup.timer"), check=False)
     expect(analyze.returncode == 0, f"systemd-analyze accepts the backup units ({analyze.stderr.strip()[:300]})")
-    run("systemctl", "daemon-reload")
     started = run("systemctl", "start", "osborn-brain-backup.service", check=False, timeout=900)
     result = run("systemctl", "show", "osborn-brain-backup.service", "--value", "-p", "Result").stdout.strip()
     log = run("journalctl", "--no-pager", "-o", "cat", "-u", "osborn-brain-backup.service").stdout
@@ -215,9 +223,6 @@ def verify_backup_cycle() -> None:
     expect(started.returncode == 0 and result == "success" and receipts and receipts[-1]["status"] == "exported",
            f"the backup service exported an encrypted backup ({result}; {log[-500:]})")
     expect(prop("MainPID") != "0" and ir.paused(STATE / "brain.sqlite"), "Brain kept running and paused during the export")
-    spec = importlib.util.spec_from_file_location("backup_pull", CLOUD / "backup_pull.py")
-    bp = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(bp)
     dest = work / "pulled"
     pulled = bp.pull(bp.LocalFetcher(pathlib.Path("/var/backups/osborn-brain")), dest, key, cert, keep=30,
                      verify=lambda manifest: bp.bun_verify(manifest, REPO))
@@ -226,28 +231,30 @@ def verify_backup_cycle() -> None:
     report = bp.drill(dest / pulled["export"], key, cert, work / "drill", REPO)
     expect(report["status"] == "restore_verified" and report["store_left_db_unchanged"] and report["paused"],
            f"restore drill: integrity, per-table counts, pause state, current store opens it unchanged ({report})")
-    expect(run("systemctl", "enable", "--now", "osborn-brain-backup.timer", check=False).returncode == 0
-           and run("systemctl", "is-active", "osborn-brain-backup.timer").stdout.strip() == "active", "the daily timer is armed")
+    code, out = bootstrap("apply", "--with-backup-timer")
+    expect(code == 0 and sorted(a["action"] for a in out["actions"]) == ["enable", "start"]
+           and run("systemctl", "is-active", "osborn-brain-backup.timer").stdout.strip() == "active",
+           f"bootstrap arms the daily timer and changes nothing else ({out})")
+    code, out = bootstrap("--check", "--with-backup-timer")
+    expect(code == 0 and out["status"] == "no_drift", f"--check --with-backup-timer: no drift ({out})")
+    return dest / pulled["export"], pathlib.Path(report["restored_to"]) / "brain.sqlite"
 
 
-def verify_tunnel_account() -> None:
-    """A real sshd with the repository's Match block, included first as on Ubuntu, on 127.0.0.1:2222."""
-    run("useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", "brain-console")
-    run("usermod", "-p", "*", "brain-console")
-    if not pathlib.Path("/usr/sbin/sshd").exists():
-        run("apt-get", "update", "-qq")
-        run("apt-get", "install", "-y", "-qq", "openssh-server")
+def verify_tunnel_account(client: pathlib.Path) -> None:
+    """A real sshd with the Match block bootstrap installed, included first as on Ubuntu, on 127.0.0.1:2222."""
+    account = bh.SystemHost().user("brain-console")
+    expect(account is not None and account["password"] == "*" and account["shell"] == "/usr/sbin/nologin",
+           "bootstrap created the tunnel account (no password, no shell)")
+    public = " ".join(client.with_suffix(".pub").read_text().split()[:2])
+    keys = pathlib.Path("/etc/ssh/osborn-brain-console/authorized_keys")
+    expect(keys.read_text() == (CLOUD / "console-tunnel.authorized_keys.in").read_text().replace("@PUBLIC_KEY@", public),
+           "bootstrap rendered the tunnel key from the bundle")
     work = pathlib.Path(tempfile.mkdtemp(prefix="ci-sshd-"))
-    run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(work / "client"))
+    shutil.copy2(client, work / "client")
     run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(work / "hostkey"))
-    keys = pathlib.Path("/etc/ssh/osborn-brain-console")
-    keys.mkdir(mode=0o755, exist_ok=True)
-    public = " ".join((work / "client.pub").read_text().split()[:2])
-    (keys / "authorized_keys").write_text((CLOUD / "console-tunnel.authorized_keys.in").read_text().replace("@PUBLIC_KEY@", public))
-    os.chmod(keys / "authorized_keys", 0o644)
     config = work / "sshd_config"
     config.write_text(
-        f"Include {CLOUD / 'sshd-osborn-brain-console.conf'}\n"
+        f"Include {bh.SSHD_DROPIN}\n"
         f"Port 2222\nListenAddress 127.0.0.1\nHostKey {work / 'hostkey'}\nPidFile {work / 'sshd.pid'}\n"
         "UsePAM yes\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\n"
         "AllowTcpForwarding yes\n"
@@ -354,7 +361,7 @@ def console(method: str, path: str, body: dict | None = None) -> dict:
 
 
 def budget_bindings() -> int:
-    with sqlite3.connect(f"file:{STATE / 'brain.sqlite'}?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(f"file:{STATE / 'brain.sqlite'}?mode=ro", uri=True)) as db:
         return db.execute("SELECT count(*) FROM events WHERE json_extract(event_json,'$.aggregate_type')='pa_bridge' "
                           "AND json_extract(event_json,'$.payload.decision')='machine_budget_binding'").fetchone()[0]
 
@@ -456,13 +463,103 @@ def verify_configure() -> None:
     target_file.unlink()
 
 
+def teardown() -> None:
+    """CI only: remove everything bootstrap created, as if the instance were replaced."""
+    units = ("osborn-brain-backup.timer", "osborn-brain-backup.service", "osborn-brain-console.socket",
+             "osborn-brain-console.service", "osborn-brain.service", "osborn-brain-egress.socket",
+             "osborn-brain-egress.service", "osborn-brain-pa-egress.socket", "osborn-brain-pa-egress.service", bh.MOUNT_UNIT)
+    # Stop first: the mount unit has no [Install] section, and `disable --now` refuses such units.
+    for unit in units:
+        run("systemctl", "stop", unit, check=False)
+    for unit in units[:-1]:
+        run("systemctl", "disable", unit, check=False)
+    mounted = run("findmnt", "-n", "--mountpoint", str(DATA), check=False)
+    if mounted.returncode == 0:
+        print(mounted.stdout, run("systemctl", "status", "--no-pager", bh.MOUNT_UNIT, check=False).stdout[-2000:],
+              run("fuser", "-vm", str(DATA), check=False).stderr[-2000:], sep="\n", flush=True)
+    expect(mounted.returncode != 0, "the Brain volume is unmounted")
+    for path in [*UNITS.glob("osborn-brain*"), UNITS / bh.MOUNT_UNIT, BASE, pathlib.Path("/etc/osborn-brain"),
+                 pathlib.Path("/var/backups/osborn-brain"), pathlib.Path("/etc/ssh/osborn-brain-console"),
+                 pathlib.Path(bh.SSHD_DROPIN), ir.LOGROTATE, DATA]:
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        elif path.exists() or path.is_symlink():
+            path.unlink()
+    for user in bh.USERS:
+        run("pkill", "-KILL", "-u", user, check=False)  # e.g. a leftover tunnel session of brain-console
+    time.sleep(1)
+    for user in bh.USERS:
+        run("userdel", "-f", user)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "reset-failed", check=False)
+
+
+def verify_rebuild(keys: dict, export: pathlib.Path, drill_db: pathlib.Path, archive: pathlib.Path, sha256: str,
+                   release_id: str) -> None:
+    """Rebuild the host from nothing and restore it from the real encrypted export (HOST-REBUILD.md)."""
+    before = console("GET", "/api/control/status")["machine"]["budget"]
+    bindings = budget_bindings()
+    config = json.loads((STATE / "config/runtime.json").read_text())
+    # The operator carries cloud_machine (owner, limits, the bound budget) in the bundle: the backup has no runtime.json.
+    machine, model = config["cloud_machine"], config["provider"]["model"]
+    expect(bindings == 2 and before["budget_id"] == "ci-budget-2", f"the exported ledger holds the migrated budget ({before})")
+
+    step("8a. teardown: the instance is gone")
+    teardown()
+    code, out = bootstrap("--check")
+    expect(code == 3 and {"kind": "user", "name": ir.BRAIN_USER} in out["missing"], "--check reports the bare machine")
+
+    step("8b. bootstrap from scratch on the 'new' host")
+    release = bootstrap_host(keys, "rebuild", machine, model, archive, sha256, release_id, "rebuild")
+    expect(wait_healthy() and ir.paused(STATE / "brain.sqlite"), "the fresh Brain is healthy and paused")
+
+    step("8c. restore state from the latest .cms (resealed on the owner side to the one-time host key)")
+    key_dir = WORK / "once-restore"
+    code, out = bootstrap("keygen", "--out", str(key_dir))
+    expect(code == 0, "one-time host key for the restore")
+    resealed = WORK / "restore.cms"
+    code, out = bootstrap("reseal-backup", "--export", str(export), "--key", str(keys["backup_key"]),
+                          "--cert", str(keys["backup_cert"]), "--host-cert", str(key_dir / "cert.pem"), "--out", str(resealed))
+    expect(code == 0 and out["status"] == "resealed", f"owner side resealed the export ({out})")
+    code, out = bootstrap("restore", "--bundle", str(resealed), "--sidecar", str(export.with_suffix(".json")),
+                          "--key-dir", str(key_dir))
+    expect(code == 0 and out["status"] == "restored_paused", f"restored into state/ ({out})")
+    run("shred", "-u", str(key_dir / "key.pem"))
+    expect(out["restored_fingerprint"] == bp.logical_fingerprint(drill_db),
+           "the restored database is row-for-row the database the drill restored from the same export")
+    expect(not out["pause_forced"] and wait_healthy() and ir.paused(STATE / "brain.sqlite"), "healthy and still hard-paused")
+    with closing(sqlite3.connect(f"file:{STATE / 'brain.sqlite'}?mode=ro", uri=True)) as db:
+        expect(db.execute("pragma integrity_check").fetchone()[0] == "ok", "restored database integrity")
+    expect(budget_bindings() == bindings, "the budget ledger came back with both bindings (original and migration)")
+
+    step("8d. hard pause held; the budget ledger demands and accepts a startup reconciliation")
+    machine_status = console("GET", "/api/control/status")["machine"]
+    budget = machine_status["budget"]
+    expect(budget["budget_id"] == before["budget_id"] and budget["committed_micro_cny"] == before["committed_micro_cny"]
+           and machine_status["budget_reconciliation"] and machine_status["claims_stopped"],
+           f"same budget and committed spend; admission stopped until reconciled ({machine_status})")
+    committed = budget["committed_micro_cny"]
+    console("POST", "/api/control/machine-budget-reconcile",
+            {"startup": machine_status["budget_reconciliation"], "expected": committed, "accounted": committed, "evidence": "ci-rebuild"})
+    machine_status = console("GET", "/api/control/status")["machine"]
+    expect(not machine_status["budget_reconciliation"] and ir.paused(STATE / "brain.sqlite"),
+           "reconciled; Brain stays paused until the owner resumes")
+
+    step("8e. the rebuilt host matches the installer and the bootstrap state")
+    code, out = installer("--archive", str(archive), "--sha256", sha256, "--release-id", release_id, "--label", "rebuild", "--check-drift")
+    expect(code == 0 and out["differs"] == [] and out["current_release"] == release, f"install_release --check-drift ({out})")
+    code, out = bootstrap("--check")
+    expect(code == 0 and out["status"] == "no_drift", f"--check after the restore: no drift ({out})")
+
+
 def main(argv: list[str]) -> int:
     if os.geteuid() != 0 or os.environ.get("GITHUB_ACTIONS") != "true":
         raise SystemExit("refusing: CI-only script (root on a GitHub Actions runner)")
     archive, sha256, release_id = pathlib.Path(argv[0]), argv[1], argv[2]
     if hashlib.sha256(archive.read_bytes()).hexdigest() != sha256:
         raise SystemExit("FAILED: archive hash")
-    release_a = provision(archive, sha256, release_id)
+    keys = ci_keys()
+    release_a = provision(archive, sha256, release_id, keys)
     release_b = BASE / f"release-ci-b-{release_id[:12]}"
     common = ("--archive", str(archive), "--sha256", sha256, "--release-id", release_id, "--label", "ci-b")
 
@@ -503,19 +600,17 @@ def main(argv: list[str]) -> int:
     expect(code == 0 and out["differs"] == [], f"no drift after the upgrade ({out})")
     code, out = installer(*common)
     expect(code == 2 and out["errors"] == ["release_already_current"], "re-installing the current release is refused")
-    with sqlite3.connect(f"file:{STATE / 'brain.sqlite'}?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(f"file:{STATE / 'brain.sqlite'}?mode=ro", uri=True)) as db:
         expect(db.execute("pragma integrity_check").fetchone()[0] == "ok", "database integrity after all steps")
     expect(not list(DATA.glob("install-*")), "no installer scratch data left on the Brain volume")
 
     verify_configure()
 
     step("5. console bridge: host loopback reaches the private console; it never starts Brain")
-    for name in ("osborn-brain-console.socket", "osborn-brain-console.service"):
-        shutil.copy2(CLOUD / name, UNITS / name)
     analyze = run("systemd-analyze", "verify", str(UNITS / "osborn-brain-console.socket"), str(UNITS / "osborn-brain-console.service"), check=False)
     expect(analyze.returncode == 0, f"systemd-analyze accepts the bridge units ({analyze.stderr.strip()[:300]})")
-    run("systemctl", "daemon-reload")
-    run("systemctl", "enable", "--now", "osborn-brain-console.socket")
+    expect(run("systemctl", "is-enabled", "osborn-brain-console.socket", check=False).stdout.strip() == "enabled",
+           "bootstrap installed and enabled the bridge socket")
 
     def bridge() -> str:
         return run("curl", "-sS", "--max-time", "5", "-o", "/dev/null", "-w", "%{http_code}", "-H", "Host: brain-cloud.localhost:43127",
@@ -547,10 +642,13 @@ def main(argv: list[str]) -> int:
     expect(wait_healthy() and bridge() == "200", "after a crash, starting Brain restores the bridge in its new namespace")
 
     step("6. tunnel account: sshd allows only a local forward to the console bridge")
-    verify_tunnel_account()
+    verify_tunnel_account(keys["client"])
 
     step("7. backup: daily export through the bridge, pull, Brain verifyBackup, restore drill")
-    verify_backup_cycle()
+    export, drill_db = verify_backup_cycle(keys)
+
+    step("8. rebuild the host from scratch and restore it from the encrypted export")
+    verify_rebuild(keys, export, drill_db, archive, sha256, release_id)
     print("PASS cloud install verification")
     return 0
 

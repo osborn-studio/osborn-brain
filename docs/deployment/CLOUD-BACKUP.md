@@ -21,7 +21,7 @@ Mac 13:30（本地时间）  com.osborn.brain-cloud-backup-pull
 |---|---|---|
 | RPO | ≤ 24 小时（主机导出），Mac 侧通常再晚 1 小时 | 每日定时；`Persistent=true` 让停机期间错过的导出在开机后补跑 |
 | RTO（数据恢复） | 见首次演练回执 | `backup_pull.py drill` 计时：解密、Brain 的 restoreBackup、完整性与逐表行数核对、当前 store 打开 |
-| RTO（整机重建） | 未测 | 需要新主机的初始化脚本（用户、loop 卷、出网凭证），不在 M4 |
+| RTO（整机重建） | 未在真实主机上测 | 初始化与恢复见 [HOST-REBUILD.md](HOST-REBUILD.md)；CI `cloud-install` 第 8 步在一次性主机上拆除、重建并从 `.cms` 恢复 |
 
 ## 为什么这样做
 

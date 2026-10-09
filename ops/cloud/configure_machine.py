@@ -55,6 +55,11 @@ def load_budget(path: P) -> dict:
         value = json.loads(P(path).read_text())
     except (OSError, ValueError):
         ir.fail("budget_unreadable")
+    return validate_budget(value)
+
+
+def validate_budget(value) -> dict:
+    """The budget object rules, shared with bootstrap_host.py's operator bundle."""
     if not isinstance(value, dict) or sorted(value) != sorted(BUDGET_KEYS):
         ir.fail("budget_invalid")
     ok = (

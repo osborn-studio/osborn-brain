@@ -154,7 +154,7 @@ python3 configure_machine.py --migrate-budget-file pro.json --carry committed --
 
 ## 已知限制
 
-- 首次在全新主机上搭建（用户、loop 卷、出网凭证）不在本流程内；独立实例或灾备需要另写初始化脚本（M4）。
+- 首次在全新主机上搭建（用户、loop 卷、出网凭证）由 `ops/cloud/bootstrap_host.py` 完成，见 [HOST-REBUILD.md](HOST-REBUILD.md)。
   搭建时须预先创建 `state/logs/service.stdout.log` 与 `service.stderr.log`（归 Brain 用户、0600）：
   否则 systemd 会以 root 身份创建它们，runtime 的私有文件检查会以 `unsafe_file` 拒绝启动。
 - 云端改用 DeepSeek 后，配置仍然要求带一个 claude 二进制（线上 233 MB）；可在后续让它按 provider 变为可选。
