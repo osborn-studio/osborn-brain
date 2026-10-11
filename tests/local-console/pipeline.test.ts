@@ -966,7 +966,11 @@ test("owner/Wiki actions cross-bind registered artifact claims and preserve actu
   }
 });
 
-test.each(["t04b-v6-score-source-refs", "t04b-v7-article-body-unknown-date"])(
+test.each([
+  "t04b-v6-score-source-refs",
+  "t04b-v7-article-body-unknown-date",
+  "t04b-v8-reading-digest",
+])(
   "a registered historical revision retains %s and never redispatches completed work",
   async (version) => {
     const f = await fixture();
@@ -979,7 +983,10 @@ test.each(["t04b-v6-score-source-refs", "t04b-v7-article-body-unknown-date"])(
     await f.pipeline.run(f.input, { manual: true });
     expect(f.provider.requests).toHaveLength(2);
     for (const request of f.provider.requests) {
-      expect(request.prompt).not.toContain("### 内容摘要");
+      if (version === "t04b-v8-reading-digest" && request.operation === "curate") {
+        expect(request.prompt).toContain("600–1000字");
+        expect(request.prompt).not.toContain("450–650字");
+      } else expect(request.prompt).not.toContain("### 内容摘要");
       if (version === "t04b-v6-score-source-refs") {
         expect(request.prompt).not.toContain("Do not reconstruct excluded generated templates");
         expect(request.prompt).not.toContain("freshness must be null");
