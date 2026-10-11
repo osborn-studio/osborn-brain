@@ -21,7 +21,7 @@ Read current status first, then the relevant operating guide and its dated evide
 | Linux 运行与隔离 / Linux isolation | [Linux verification](deployment/LINUX-VERIFICATION.md) |
 | DeepSeek 配置 / Provider setup | [DeepSeek](deployment/DEEPSEEK.md) · [Egress](deployment/DEEPSEEK-EGRESS.md) |
 | PA 云端加工 / PA machine processing | [Protocol and operations](deployment/PA-MACHINE.md) · [Verification](deployment/PA-MACHINE-VERIFICATION.md) |
-| 正文范围、未知日期 / Source quality | [Source-quality revision](deployment/SOURCE-QUALITY.md) |
+| 正文范围、未知日期 / Source quality | [Source-quality revision](deployment/SOURCE-QUALITY.md) · [Reading digest v8](deployment/READING-DIGEST.md) |
 | S2 契约与影子评测 / S2 handoff | [S2 index](handoffs/pa-brain-s2/README.md) |
 
 ## 文档分层 / Document layers

@@ -55,6 +55,7 @@ export const PRODUCT_FILES = [
     "provider",
     "quote-references",
     "reader",
+    "reading-digest",
     "reading-plan",
     "reading-types",
     "runtime",
@@ -137,6 +138,8 @@ function validateInventory(root: string, id: string, installedDependency: boolea
   );
   const precedingClosure =
     installedDependency && inboxFiles.every((file) => !Object.hasOwn(m.files, file));
+  const precedingReadingDigest =
+    installedDependency && !Object.hasOwn(m.files, "src/local-console/reading-digest.ts");
   const precedingSourceQuality =
     installedDependency && !Object.hasOwn(m.files, "src/local-console/source-quality.ts");
   const precedingQuotes =
@@ -196,6 +199,7 @@ function validateInventory(root: string, id: string, installedDependency: boolea
         (!precedingQuotes || file !== "src/local-console/quote-references.ts") &&
         (!precedingArticleSearch || file !== "src/local-console/article-search.ts") &&
         (!precedingSourceQuality || file !== "src/local-console/source-quality.ts") &&
+        (!precedingReadingDigest || file !== "src/local-console/reading-digest.ts") &&
         (!precedingReading || !readingFiles.includes(file)) &&
         (!precedingProvider || !providerFiles.includes(file)) &&
         (!precedingMachine || !file.startsWith("src/cloud-machine/")) &&
