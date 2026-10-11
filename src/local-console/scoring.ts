@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import Ajv from "ajv";
 import ratingConfig from "../../config/article-quality-rating.json";
 import semanticSchema from "../../config/local-semantic-score.schema.json";
-import { SOURCE_QUALITY_PROMPT_VERSION } from "./source-quality.ts";
+import { usesArticleBodyPolicy } from "./source-quality.ts";
 
 // Exact scoring port of content.article-quality-analyzer@2.0.0-osborn.1 engine.mjs.
 // Fixed bundled configuration: no caller overrides, I/O, network, or article execution.
@@ -258,7 +258,7 @@ export function validateSemanticScore(
   | { ok: false; error_class: "invalid_schema" | "evidence_mismatch" } {
   if (!validateOutput(output)) return { ok: false, error_class: "invalid_schema" };
   if (
-    input.prompt_version === SOURCE_QUALITY_PROMPT_VERSION &&
+    usesArticleBodyPolicy(input.prompt_version) &&
     output.dimensions.some(
       (d) =>
         d.id === "freshness" &&
@@ -321,7 +321,7 @@ export function buildSemanticPrompt(input: SemanticInput): string {
     "verifiability and corroboration must be null without a supplied external_check. An article's assertion is not an external check. External scope must cite a supplied check_id and its exact basis as metadata_basis.",
     "Quotes must be exact substrings of source_text; repeated matches are allowed. Partial/unknown source completeness must remain explicit in reasoning. Rule diagnostics do not determine eligibility or truthfulness.",
     "Use source scope with evidence_ref. If no span supports the assessment, use metadata_basis with metadata scope and a null value. Literal evidence_quote is supported only for reading historical results; do not generate it in this request.",
-    ...(input.prompt_version === SOURCE_QUALITY_PROMPT_VERSION
+    ...(usesArticleBodyPolicy(input.prompt_version)
       ? [
           "freshness must be null with metadata scope: this input contract supplies no trusted publication/update date or assessment date. State that the date is unknown. Do not infer dates or currentness from attachment filenames, URLs, imported timestamps, model knowledge, or apparent activity. Do not invent a date in the reason.",
         ]

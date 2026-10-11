@@ -153,3 +153,18 @@ test("projection rejects a different pipeline revision or provider, absent recei
     "citation_invalid",
   );
 });
+
+test("reading digest survives the existing summary wire field with exact citation bytes", () => {
+  const { source, view, receipts } = fixture();
+  const summary =
+    "证据与结论之间需要保留来源边界。\n\n### 内容摘要\n合成材料包含一项可以定位的原文证据。\n\n### 核心观点\n- 证据只能支持原文的判断。\n\n### 文章脉络\n提出问题 → 展示证据\n\n### 阅读收获\n引用可定位不代表判断已经得到外部验证。";
+  const result = projectMachineAnalysis(source, { ...view, summary }, receipts, "a".repeat(40));
+  expect(result.summary).toBe(summary);
+  expect(result.model).toBe("deepseek-flash");
+  expect(
+    Buffer.from(source.body)
+      .subarray(result.claims[0]?.byte_start, result.claims[0]?.byte_end)
+      .toString(),
+  ).toBe("😀 exact evidence.");
+  expect(result.semantic_support).toBe("unchecked");
+});

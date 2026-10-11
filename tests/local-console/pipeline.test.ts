@@ -966,25 +966,27 @@ test("owner/Wiki actions cross-bind registered artifact claims and preserve actu
   }
 });
 
-test("a registered historical revision retains v6 on upgrade and never redispatches completed work", async () => {
-  const f = await fixture();
-  const plan = f.pipeline.plan(f.input);
-  f.store.registerProcessingBatch([
-    { ...plan, spec: { ...plan.spec, prompt_version: "t04b-v6-score-source-refs" } },
-  ]);
-  const jobs = await f.pipeline.run(f.input, { manual: true });
-  expect(
-    jobs.every(
-      (job) => job.state === "succeeded" && job.prompt_version === "t04b-v6-score-source-refs",
-    ),
-  ).toBe(true);
-  await f.pipeline.run(f.input, { manual: true });
-  expect(f.provider.requests).toHaveLength(2);
-  for (const request of f.provider.requests) {
-    expect(request.prompt).not.toContain("Do not reconstruct excluded generated templates");
-    expect(request.prompt).not.toContain("freshness must be null");
-  }
-});
+test.each(["t04b-v6-score-source-refs", "t04b-v7-article-body-unknown-date"])(
+  "a registered historical revision retains %s and never redispatches completed work",
+  async (version) => {
+    const f = await fixture();
+    const plan = f.pipeline.plan(f.input);
+    f.store.registerProcessingBatch([{ ...plan, spec: { ...plan.spec, prompt_version: version } }]);
+    const jobs = await f.pipeline.run(f.input, { manual: true });
+    expect(jobs.every((job) => job.state === "succeeded" && job.prompt_version === version)).toBe(
+      true,
+    );
+    await f.pipeline.run(f.input, { manual: true });
+    expect(f.provider.requests).toHaveLength(2);
+    for (const request of f.provider.requests) {
+      expect(request.prompt).not.toContain("### 内容摘要");
+      if (version === "t04b-v6-score-source-refs") {
+        expect(request.prompt).not.toContain("Do not reconstruct excluded generated templates");
+        expect(request.prompt).not.toContain("freshness must be null");
+      }
+    }
+  },
+);
 
 test("shadow sink observes committed result on replay and cannot roll back export", async () => {
   const f = await fixture();
