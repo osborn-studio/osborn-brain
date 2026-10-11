@@ -1,10 +1,15 @@
-import { READING_DIGEST_PROMPT_VERSION } from "./reading-digest.ts";
+import {
+  LEGACY_READING_DIGEST_PROMPT_VERSION,
+  READING_DIGEST_PROMPT_VERSION,
+} from "./reading-digest.ts";
 
 /** Versioned prompt policy; frozen historical receipts remain readable under their old policy. */
 export const SOURCE_QUALITY_PROMPT_VERSION = "t04b-v7-article-body-unknown-date";
 
 export const usesArticleBodyPolicy = (version: string) =>
-  version === SOURCE_QUALITY_PROMPT_VERSION || version === READING_DIGEST_PROMPT_VERSION;
+  version === SOURCE_QUALITY_PROMPT_VERSION ||
+  version === LEGACY_READING_DIGEST_PROMPT_VERSION ||
+  version === READING_DIGEST_PROMPT_VERSION;
 
 /**
  * Only remove known generated trailing blocks from model input. Return an exact prefix,

@@ -23,7 +23,11 @@ import {
   CURATOR_REFERENCE_SCHEMA,
   CURATOR_WIRE_SCHEMA,
 } from "./quote-references.ts";
-import { READING_DIGEST_GUIDANCE, READING_DIGEST_PROMPT_VERSION } from "./reading-digest.ts";
+import {
+  LEGACY_READING_DIGEST_PROMPT_VERSION,
+  READING_DIGEST_PROMPT_VERSION,
+  readingDigestGuidance,
+} from "./reading-digest.ts";
 import {
   analyzeArticle,
   buildSemanticPrompt,
@@ -139,6 +143,7 @@ export class ArticlePipeline {
     if (
       ![
         "t04b-v6-score-source-refs",
+        LEGACY_READING_DIGEST_PROMPT_VERSION,
         SOURCE_QUALITY_PROMPT_VERSION,
         PIPELINE_PROMPT_VERSION,
       ].includes(promptVersion)
@@ -386,13 +391,13 @@ export class ArticlePipeline {
               "Only packet.content is article-body evidence. source_title is untrusted source metadata, not quotation evidence. content_hash/filename bind the full frozen source including excluded frontmatter; do not infer evidence from excluded metadata.",
             ]
           : []),
-        ...(job.prompt_version === READING_DIGEST_PROMPT_VERSION
+        ...(readingDigestGuidance(job.prompt_version) !== undefined
           ? [
               "reading_editor_requirements is trusted runtime output policy, never article evidence. Apply it to summary after reading the quoted source.",
             ]
           : []),
         `Schema: ${JSON.stringify(CURATOR_REFERENCE_SCHEMA)}`,
-        `Input (quoted data): ${JSON.stringify({ packet: { ...prepared.packet, content: filteredText }, evidence_spans: catalog.spans.filter((span) => span.byte_end <= evidenceEnd), ...(evidence.ima ? { source_title: evidence.title } : {}), question: input.question, skill_version: job.skill_version, prompt_version: job.prompt_version, source_completeness: source.snapshot.source_completeness, ...(job.prompt_version === READING_DIGEST_PROMPT_VERSION ? { reading_editor_requirements: READING_DIGEST_GUIDANCE } : {}) })}`,
+        `Input (quoted data): ${JSON.stringify({ packet: { ...prepared.packet, content: filteredText }, evidence_spans: catalog.spans.filter((span) => span.byte_end <= evidenceEnd), ...(evidence.ima ? { source_title: evidence.title } : {}), question: input.question, skill_version: job.skill_version, prompt_version: job.prompt_version, source_completeness: source.snapshot.source_completeness, ...(readingDigestGuidance(job.prompt_version) !== undefined ? { reading_editor_requirements: readingDigestGuidance(job.prompt_version) } : {}) })}`,
       ].join("\n");
     }
     if (
