@@ -792,10 +792,9 @@ export class LocalConsoleStore {
   createProcessing(versionId: string, spec: ProcessingSpec): void {
     const machineSource = JSON.parse(this.#version(versionId).snapshot_json) as SourceSnapshot;
     if (machineSource.source_key.startsWith("pa-machine:")) {
-      const grant = this.latestBridgeRecord(
-        "cloud_machine_source",
-        spec.revision.replace(/^pa_/, ""),
-      );
+      // `pa_<job>` for the first attempt, `pa_<job>_a<n>` for a later one (a fresh local batch).
+      const revision = /^pa_([0-9a-f-]{36})(?:_a(\d{1,4}))?$/.exec(spec.revision);
+      const grant = this.latestBridgeRecord("cloud_machine_source", revision?.[1] ?? "");
       const pins = grant?.pins as Record<string, unknown> | undefined;
       const job = grant?.job as Record<string, unknown> | undefined;
       const policy = spec.config.policy as Record<string, unknown> | undefined;
@@ -803,7 +802,9 @@ export class LocalConsoleStore {
         !grant ||
         !pins ||
         !job ||
-        spec.revision !== `pa_${grant.job_id}` ||
+        !revision ||
+        revision[1] !== grant.job_id ||
+        (revision[2] !== undefined && Number(revision[2]) < 2) ||
         machineSource.source_key !==
           `pa-machine:${job.user_id}:${pins.item_id}:${pins.revision_id}` ||
         pins.body_hash !== machineSource.raw_sha256 ||

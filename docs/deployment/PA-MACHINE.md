@@ -61,10 +61,9 @@ admission (`cloud_machine_control/admission:<user>`); the global switch
 (`cloud_machine_control/admission`) remains the master gate. On a host with exactly one
 owner both are the same historical record.
 
-Attempts and local processing: the local processing revision is `pa_<job_id>`. An attempt above 1 exists
-only because PA raised the pinned bound (`bound_exceeded`) **before** any execution started, so a later
-attempt never meets stage states of an earlier one. A PA that re-queued an already processed job would
-need a new revision identity; that is not part of the protocol.
+Attempts and local processing: the local processing revision is `pa_<job_id>` for attempt 1 and
+`pa_<job_id>_a<n>` for a later PA attempt, so a re-queued job always runs as a fresh local batch (own stage
+states, own usage statement, own journal keys) and never inherits a failed or completed stage of an earlier one.
 
 ### Journal capacity (hard limit 2001)
 

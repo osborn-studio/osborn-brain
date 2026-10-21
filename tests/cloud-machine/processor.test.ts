@@ -255,3 +255,53 @@ test("every paid call of a task lands in that tenant's per-attempt usage stateme
   expect(other.status().committed_micro_cny).toBe(0);
   expect(other.jobUsage({ job_id: f.source.job_id, attempt: 1 }, "basis")).toBeNull();
 });
+
+test("a second PA attempt of the same job runs as a fresh local batch with its own usage", async () => {
+  const f = setup();
+  const user = f.source.user_id;
+  const budget = new MachineBudget(
+    f.store,
+    {
+      id: "synthetic-attempts",
+      model: "deepseek-flash",
+      limit_micro_cny: 100000000,
+      input_micro_cny_per_million: 1000000,
+      output_micro_cny_per_million: 1000000,
+      input_token_ceiling: 1000,
+      tariff_version: "synthetic",
+      tariff_source: "https://synthetic.test",
+    },
+    user,
+  );
+  const publish = async () => {};
+  const context = { assertLive() {}, async checkGrant() {}, publish };
+  // Attempt 1 fails after its provider calls (a stage stays failed in the local ledger).
+  let calls = 0;
+  const failing = {
+    ...f.options,
+    provider: {
+      execute: async () => {
+        calls += 1;
+        throw new Error("provider down");
+      },
+    },
+  };
+  await expect(
+    machineProcessor({ ...failing, budgets: () => budget })(f.source, context),
+  ).rejects.toThrow();
+  expect(calls).toBeGreaterThan(0);
+  // PA re-queues the job as attempt 2: new revision, new provider calls, separate accounting.
+  const second = { ...structuredClone(f.source), attempt: 2 };
+  await machineProcessor({ ...f.options, budgets: () => budget })(second, context);
+  expect(f.dispatches()).toBe(2);
+  const revisions = new Set(f.store.listJobs(100).map((j) => j.processing_revision));
+  expect(revisions.has(`pa_${f.source.job_id}`)).toBe(true);
+  expect(revisions.has(`pa_${f.source.job_id}_a2`)).toBe(true);
+  expect(budget.jobUsage({ job_id: f.source.job_id, attempt: 2 }, "b")?.calls).toHaveLength(2);
+  expect(
+    f.store
+      .listJobs(100)
+      .filter((j) => j.processing_revision.endsWith("_a2"))
+      .every((j) => j.state === "succeeded"),
+  ).toBe(true);
+});

@@ -17,7 +17,7 @@ import type { ArticleReader } from "../local-console/reader.ts";
 import type { LocalConsoleStore } from "../local-console/store.ts";
 import { activeSeal } from "../security/content-seal.ts";
 import type { MachineBudget } from "./budget.ts";
-import { type PaSource, projectMachineAnalysis } from "./projection.ts";
+import { type PaSource, processingRevision, projectMachineAnalysis } from "./projection.ts";
 import type { MachineProcessorContext } from "./worker.ts";
 
 function removeIfPresent(file: string) {
@@ -117,7 +117,7 @@ export function machineProcessor(options: {
         throw error;
       }
     };
-    const revision = `pa_${source.job_id}`;
+    const revision = processingRevision(source.job_id, source.attempt);
     const receipt = (stage: string): ProviderEnvelope => {
       const job = options.store
         .jobs(version_id)

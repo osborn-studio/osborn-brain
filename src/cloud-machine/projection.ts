@@ -39,6 +39,9 @@ export interface PaSource {
   };
 }
 const HASH = /^[a-f0-9]{64}$/;
+/** Local processing identity of one PA attempt: attempts above 1 never reuse earlier stage states. */
+export const processingRevision = (jobId: string, attempt: number) =>
+  attempt === 1 ? `pa_${jobId}` : `pa_${jobId}_a${attempt}`;
 const BOUND_VERSION = /^[A-Za-z0-9._:-]{1,64}$/;
 /**
  * Tenant-bound validation (spec 7.2): the reply must echo the user this worker asked for, and the
@@ -130,7 +133,7 @@ export function projectMachineAnalysis(
     !/^[a-f0-9]{40}$/.test(producerCommit) ||
     view.source_text !== source.body ||
     hashBytes(view.source_text) !== source.pins.body_hash ||
-    view.provenance.processing_revision !== `pa_${source.job_id}` ||
+    view.provenance.processing_revision !== processingRevision(source.job_id, source.attempt) ||
     view.semantic_support !== "unchecked"
   )
     throw new Error("source_conflict");
