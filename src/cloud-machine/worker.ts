@@ -138,7 +138,8 @@ export class MachineWorker {
   readonly #request: Request;
   #busy = false;
   #stopping = false;
-  #feedbackOffset = 0;
+  /** Outbox rotation position per tenant: every published job of every tenant is eventually polled. */
+  readonly #feedbackOffset = new Map<string, number>();
   /** Pending operator reconciliation per tenant (startup token), spec 7.3. */
   readonly #reconciliation = new Map<string, string>();
   readonly #fenced = new Set<string>();
@@ -658,10 +659,14 @@ export class MachineWorker {
   async #feedbackRound(states: State[]) {
     for (const owner of this.owners) {
       if (this.#fenced.has(owner.user) || this.options.isErasing?.(owner.user)) continue;
+      // Paid calls of jobs that ended without a publication are reconciled whatever the next job does.
+      await this.#reportUsage(owner);
       const published = states.filter(
         (s) => s.phase === "published" && s.job_id && this.#userOf(s) === owner.user,
       );
-      const feedbackJob = published[this.#feedbackOffset++ % Math.max(1, published.length)]?.job_id;
+      const position = this.#feedbackOffset.get(owner.user) ?? 0;
+      this.#feedbackOffset.set(owner.user, position + 1);
+      const feedbackJob = published[position % Math.max(1, published.length)]?.job_id;
       if (this.options.pendingFeedback || feedbackJob) {
         try {
           await this.#feedback(
@@ -875,7 +880,6 @@ export class MachineWorker {
       if (!this.journal.get("publication_receipt", key)) throw new Error("publication_incomplete");
     }
     this.journal.transition(state, { ...state, phase: "published" });
-    await this.#reportUsage(owner);
     return "published";
   }
   /** Reconciliation evidence for jobs that ended without publishing (spec 4, `usage_report`). */

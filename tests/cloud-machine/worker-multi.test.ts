@@ -624,3 +624,50 @@ test("an unfinished erase op skips claims and feedback for that tenant only", as
   expect(f.processed).toEqual([`${B}:${jobId(2)}`]);
   expect(f.calls.some((c) => c.user_id === A)).toBe(false);
 });
+
+test("feedback outbox rotation advances per tenant, so every published job is eventually polled", async () => {
+  const f = fixture({ queue: [] });
+  const jobs = [jobId(1), jobId(2)];
+  for (const user of [A, B])
+    for (const [n, job] of jobs.entries()) {
+      const id = jobId(300 + n + (user === B ? 10 : 0));
+      f.worker.journal.transition(null, { id, phase: "published", job_id: job, user, attempt: 1 });
+    }
+  for (let n = 0; n < 4; n++) await f.worker.tick();
+  const polled = (user: string) =>
+    new Set(
+      f.calls
+        .filter((c) => c.action === "feedback_outbox" && c.user_id === user)
+        .map((c) => c.job_id),
+    );
+  expect(polled(A)).toEqual(new Set(jobs));
+  expect(polled(B)).toEqual(new Set(jobs));
+});
+
+test("usage of a failed last job is reported on a later idle tick, not only after a publication", async () => {
+  const usage = {
+    calls: [{ input_tokens: 1, output_tokens: 2, cost_micro_cny: 9 }],
+    total_micro_cny: 9,
+    basis_version: "b",
+  };
+  const budget: BudgetHooks = {
+    status: () => ({}),
+    canStart: () => true,
+    reconcile: () => {},
+    markReconciliationRequired: () => {},
+    usage: () => usage,
+  };
+  const f = fixture({
+    owners: [{ user: A, maxJobs: 1, budget }],
+    queue: [{ user: A, id: jobId(1) }],
+  });
+  const worker = f.make({
+    process: async () => {
+      throw new Error("processing_validation_failed");
+    },
+  });
+  expect(await worker.tick()).toBe("held");
+  expect(f.calls.filter((c) => c.action === "usage_report")).toHaveLength(0);
+  expect(await worker.tick()).toBe("limit"); // the job ceiling is reached, yet the evidence goes out
+  expect(f.calls.filter((c) => c.action === "usage_report")).toHaveLength(1);
+});
