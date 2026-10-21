@@ -676,6 +676,7 @@ export class MachineWorker {
           .map((c) => c.user_id),
       );
       let capacityBlocked = false;
+      const failures: unknown[] = [];
       for (const owner of eligible) {
         if (this.#stopping || this.options.store.isPaused()) return "paused";
         // The capacity gate guards NEW claims; an unanswered one already holds its slot and must
@@ -684,13 +685,33 @@ export class MachineWorker {
           capacityBlocked = true;
           continue;
         }
-        const claimed = await this.#claim(owner);
+        let claimed: "empty" | "held" | State;
+        try {
+          claimed = await this.#claim(owner);
+        } catch (error) {
+          // One tenant's failing claim must not starve the others (multi-owner hosts only).
+          if (this.owners.length === 1 || !(error instanceof PaTransportError)) throw error;
+          if (["scope_denied", "machine_disabled", "protocol_required"].includes(error.code)) {
+            // PA refuses this tenant outright: stop only its admission; an operator resumes it.
+            this.setClaimsStopped(true, owner.user);
+            console.error(
+              JSON.stringify({
+                component: "pa-machine",
+                state: "tenant_claim_refused",
+                reason: error.code,
+              }),
+            );
+          } else failures.push(error); // transient: the cursor keeps the request id for the retry
+          continue;
+        }
         if (claimed === "empty") continue;
         if (claimed === "held") return "held";
         state = claimed;
         processingStateId = state.id;
         return await this.#process(state, owner);
       }
+      // A transient failure of some tenant is reported once the healthy ones had their turn.
+      if (failures.length) throw failures[0];
       return capacityBlocked ? "limit" : "empty";
     } catch (error) {
       return await this.#recover(error, processingStateId);

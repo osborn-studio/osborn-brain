@@ -227,7 +227,7 @@ test("an echo that names a different user is rejected by source validation", asy
   expect(f.processed).toHaveLength(0);
 });
 
-test("an unanswered claim keeps its tenant and request id; other tenants wait their turn", async () => {
+test("an unanswered claim keeps its tenant and request id; the other tenants are served meanwhile", async () => {
   const f = fixture({
     queue: [
       { user: A, id: jobId(1) },
@@ -235,15 +235,17 @@ test("an unanswered claim keeps its tenant and request id; other tenants wait th
     ],
   });
   f.hooks.lose.add(A);
-  await expect(f.worker.tick()).rejects.toThrow("transport_outcome_unknown");
+  // A's reply is lost; B is served in the same tick instead of waiting behind A.
+  expect(await f.worker.tick()).toBe("published");
+  expect(f.processed).toEqual([`${B}:${jobId(2)}`]);
   expect(f.store.claimCursor(A)?.state).toBe("claiming");
-  const first = f.calls[0];
+  const lostRequest = f.calls.find((c) => c.action === "claim" && c.user_id === A);
   const restarted = f.make();
   expect(await restarted.tick()).toBe("published");
-  const claims = f.calls.filter((c) => c.action === "claim");
-  expect(claims[1]).toEqual(first as Record<string, unknown>);
-  expect(claims[0]?.user_id).toBe(A);
-  expect(f.processed[0]).toBe(`${A}:${jobId(1)}`);
+  const retried = f.calls.filter((c) => c.action === "claim" && c.user_id === A);
+  expect(retried).toHaveLength(2);
+  expect(retried[1]).toEqual(lostRequest as Record<string, unknown>); // the same request id
+  expect(f.processed).toEqual([`${B}:${jobId(2)}`, `${A}:${jobId(1)}`]);
 });
 
 test("more than 2001 empty polls never exhaust the journal; a real job is still claimed", async () => {
@@ -737,8 +739,9 @@ test("at the journal ceiling an unanswered claim can still resolve, while new cl
   expect(await restarted.tick()).toBe("published"); // A resolved with its request id
   expect(f.queue).toHaveLength(0);
   f.queue.push({ user: B, id: jobId(9) });
+  const before = f.calls.filter((c) => c.action === "claim" && c.user_id === B).length;
   expect(await restarted.tick()).toBe("limit"); // a new claim would exceed the ceiling
-  expect(f.calls.filter((c) => c.action === "claim" && c.user_id === B)).toHaveLength(0);
+  expect(f.calls.filter((c) => c.action === "claim" && c.user_id === B)).toHaveLength(before);
 });
 
 test("legacy journal records stay with the owner they belonged to when the owner list changes", async () => {
@@ -823,4 +826,37 @@ test("a budgeted owner without a per-job accounting record holds the job instead
   expect(await f.worker.tick()).toBe("held");
   expect(f.calls.some((c) => c.action === "publish")).toBe(false);
   expect(f.worker.journal.states()[0]).toMatchObject({ phase: "held", reason: "usage_unknown" });
+});
+
+test("one tenant's refused claim stops only that tenant; a transient failure is reported after the others had their turn", async () => {
+  const refused = fixture({ queue: [{ user: B, id: jobId(2) }] });
+  let askedA = 0;
+  const worker = refused.make({
+    request: (async (input: Record<string, unknown>) => {
+      if (input.action === "claim" && input.user_id === A) {
+        askedA += 1;
+        throw new PaTransportError("scope_denied");
+      }
+      return refused.request(input as never);
+    }) as typeof paMachineRequest,
+  });
+  expect(await worker.tick()).toBe("published");
+  expect(refused.processed).toEqual([`${B}:${jobId(2)}`]);
+  expect(worker.claimsStopped(A)).toBe(true);
+  expect(worker.claimsStopped(B)).toBe(false);
+  const next = await worker.tick();
+  expect(next).toBe("empty");
+  expect(askedA).toBe(1); // not asked again until an operator resumes the tenant
+
+  const transient = fixture({ queue: [{ user: B, id: jobId(3) }] });
+  const flaky = transient.make({
+    request: (async (input: Record<string, unknown>) => {
+      if (input.action === "claim" && input.user_id === A)
+        throw new PaTransportError("transport_outcome_unknown");
+      return transient.request(input as never);
+    }) as typeof paMachineRequest,
+  });
+  expect(await flaky.tick()).toBe("published"); // B was served in the same tick
+  await expect(flaky.tick()).rejects.toThrow("transport_outcome_unknown"); // nothing else to do: reported
+  expect(transient.store.claimCursor(A)?.state).toBe("claiming"); // same request id on the retry
 });
