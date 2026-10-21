@@ -31,13 +31,17 @@ export async function runKeys(
   try {
     const runtime = JSON.parse(readFileSync(config, "utf8"));
     const sealed = openSealRuntime(sealingPaths(runtime.runtime_root), { allowCreate: false });
-    if (sealed.ledger) {
-      // The ledger is authoritative: a restored local log may be older than an erase.
-      const subject = sealed.ledger.subject(user);
-      const chain = await sealed.ledger.chain(0);
-      if (chain.some((record) => record.subject === subject))
-        return { exitCode: 3, output: JSON.stringify({ ok: false, error: "seal_user_erased" }) };
-    }
+    // The ledger is authoritative: a restored local log may be older than an erase. Without it the
+    // import is refused (fail closed), exactly like the watermark check.
+    if (!sealed.ledger)
+      return {
+        exitCode: 4,
+        output: JSON.stringify({ ok: false, error: "restore_ledger_unavailable" }),
+      };
+    const subject = sealed.ledger.subject(user);
+    const chain = await sealed.ledger.chain(0);
+    if (chain.some((record) => record.subject === subject))
+      return { exitCode: 3, output: JSON.stringify({ ok: false, error: "seal_user_erased" }) };
     sealed.keys.importKey(user, version, readFileSync(keyFile));
     return { exitCode: 0, output: JSON.stringify({ ok: true, user, key_version: version }) };
   } catch (error) {
