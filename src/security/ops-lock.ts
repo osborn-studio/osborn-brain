@@ -5,6 +5,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  statSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
@@ -16,10 +17,12 @@ import path from "node:path";
  * Python operator tools and this runtime exclude each other; a dead holder's lock is stale.
  */
 export class OperationLocked extends Error {
-  constructor(readonly code: "key_operation_in_progress" | "key_operation_lock_unreadable") {
+  constructor(readonly code: "key_operation_in_progress") {
     super(code);
   }
 }
+/** An unreadable lock file younger than this may still be about to receive its pid. */
+export const UNREADABLE_GRACE_MS = 10_000;
 const alive = (pid: number) => {
   try {
     process.kill(pid, 0);
@@ -40,13 +43,25 @@ export function acquireOperationLock(file: string): { release(): void } {
       );
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      let holder: { pid?: unknown };
+      let holder: { pid?: unknown } | null = null;
       try {
         holder = JSON.parse(readFileSync(file, "utf8"));
       } catch {
-        throw new OperationLocked("key_operation_lock_unreadable");
+        // A holder that died between creating the file and writing its pid leaves an empty/partial
+        // file: after a grace period it is stale, like a dead holder's lock.
+        let age = 0;
+        try {
+          age = Date.now() - statSync(file).mtimeMs;
+        } catch {
+          continue; // vanished meanwhile
+        }
+        if (age < UNREADABLE_GRACE_MS) throw new OperationLocked("key_operation_in_progress");
+        try {
+          unlinkSync(file);
+        } catch {}
+        continue;
       }
-      if (typeof holder.pid === "number" && alive(holder.pid))
+      if (typeof holder?.pid === "number" && alive(holder.pid))
         throw new OperationLocked("key_operation_in_progress");
       try {
         unlinkSync(file);

@@ -95,6 +95,15 @@ export class FileKeyStore implements KeyProvider {
       .map(Number)
       .sort((a, b) => a - b);
   }
+  escrowVersions(user: string): number[] {
+    const root = this.options.escrowDir;
+    if (!root || !USER_ID.test(user) || !existsSync(path.join(root, user))) return [];
+    return readdirSync(path.join(root, user))
+      .map((name) => /^(\d+)\.key\.cms$/.exec(name)?.[1])
+      .filter((v): v is string => v !== undefined)
+      .map(Number)
+      .sort((a, b) => a - b);
+  }
   users(): string[] {
     return readdirSync(this.dir).filter((name) => USER_ID.test(name));
   }
@@ -163,7 +172,10 @@ export class FileKeyStore implements KeyProvider {
   #createLocked(user: string): { version: number; key: Buffer } {
     return withOperationLock(this.lockFile, () => {
       if (this.options.isErased?.(user)) throw new SealError("seal_user_erased");
-      const version = (this.versions(user).at(-1) ?? 0) + 1;
+      // A previous creation may have died after writing the escrow copy but before the host key: that
+      // version number is spent (the escrow file is never replaced), so continue after it.
+      const version =
+        Math.max(this.versions(user).at(-1) ?? 0, this.escrowVersions(user).at(-1) ?? 0) + 1;
       const key = randomBytes(KEY_BYTES);
       mkdirSync(path.join(this.dir, user), { recursive: true, mode: 0o700 });
       // Escrow first: a key that exists only on this host is never used for a record.

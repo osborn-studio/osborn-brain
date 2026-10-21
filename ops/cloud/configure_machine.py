@@ -345,6 +345,9 @@ KEY_DIR = ir.DATA / "user-keys"
 KEY_LOCK = KEY_DIR / ".ops.lock"
 
 
+UNREADABLE_GRACE_SECONDS = 10
+
+
 class OperationLocked(Exception):
     pass
 
@@ -373,7 +376,15 @@ def key_operation_lock(path: P | None = None):
             try:
                 holder = json.loads(path.read_text())
             except (OSError, ValueError):
-                raise OperationLocked("key_operation_lock_unreadable") from None
+                # Empty/partial file: its holder died before writing the pid. Stale after a grace period.
+                try:
+                    age = time.time() - path.stat().st_mtime
+                except OSError:
+                    continue
+                if age < UNREADABLE_GRACE_SECONDS:
+                    raise OperationLocked("key_operation_in_progress") from None
+                path.unlink(missing_ok=True)
+                continue
             if isinstance(holder.get("pid"), int) and _alive(holder["pid"]):
                 raise OperationLocked("key_operation_in_progress")
             path.unlink(missing_ok=True)  # stale: its holder is gone

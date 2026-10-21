@@ -1,6 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import {
   ContentSeal,
@@ -184,8 +192,14 @@ test("the operation lock excludes a second holder and replaces a dead holder's l
   const taken = acquireOperationLock(file);
   expect(JSON.parse(readFileSync(file, "utf8")).pid).toBe(process.pid);
   taken.release();
-  writeFileSync(file, "not json");
-  expect(() => acquireOperationLock(file)).toThrow("key_operation_lock_unreadable");
+  // A holder that died before writing its pid: fresh files may still be filled in, old ones are stale.
+  writeFileSync(file, "");
+  expect(() => acquireOperationLock(file)).toThrow("key_operation_in_progress");
+  const old = new Date(Date.now() - 60_000);
+  utimesSync(file, old, old);
+  const recovered = acquireOperationLock(file);
+  expect(JSON.parse(readFileSync(file, "utf8")).pid).toBe(process.pid);
+  recovered.release();
 });
 
 test("destroying a user also destroys the host's encrypted escrow copies", () => {
@@ -233,4 +247,31 @@ test("erasure eligibility is re-checked inside the key-operation lock (import an
   calls = 0;
   expect(() => store.create(A)).toThrow("seal_user_erased");
   expect(store.exists(A)).toBe(false);
+});
+
+test("a creation interrupted after the escrow copy was written continues with the next version", () => {
+  const root = tmp();
+  const escrowDir = path.join(root, "escrow");
+  let failHostWrite = true;
+  const store = new FileKeyStore({
+    dir: path.join(root, "user-keys"),
+    allowCreate: true,
+    escrowDir,
+    escrow: (user, version, key) => {
+      mkdirSync(path.join(escrowDir, user), { recursive: true });
+      writeFileSync(path.join(escrowDir, user, `${version}.key.cms`), key, { flag: "wx" });
+      if (failHostWrite) {
+        failHostWrite = false;
+        throw new Error("crash before the host key is written");
+      }
+    },
+  });
+  expect(() => store.current(A)).toThrow("crash");
+  expect(store.versions(A)).toEqual([]);
+  expect(store.escrowVersions(A)).toEqual([1]);
+  const created = store.current(A);
+  expect(created?.version).toBe(2); // version 1 is spent, never replaced
+  expect(store.escrowVersions(A)).toEqual([1, 2]);
+  store.destroyUser(A);
+  expect(existsSync(path.join(escrowDir, A))).toBe(false);
 });

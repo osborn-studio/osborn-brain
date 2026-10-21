@@ -6,6 +6,7 @@ import os
 import pathlib
 import sqlite3
 import tempfile
+import time
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -447,6 +448,14 @@ class OwnersTest(unittest.TestCase):
             self.assertFalse(lock.exists())
             lock.parent.mkdir(exist_ok=True)
             lock.write_text(json.dumps({"pid": 2**22 + 12345, "at": 0}))  # no such process
+            with cm.key_operation_lock(lock):
+                self.assertEqual(json.loads(lock.read_text())["pid"], os.getpid())
+            # A holder that died before writing its pid: fresh files wait, old ones are stale.
+            lock.write_text("")
+            with self.assertRaises(cm.OperationLocked):
+                with cm.key_operation_lock(lock):
+                    pass
+            os.utime(lock, (time.time() - 60, time.time() - 60))
             with cm.key_operation_lock(lock):
                 self.assertEqual(json.loads(lock.read_text())["pid"], os.getpid())
 
