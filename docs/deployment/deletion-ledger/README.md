@@ -48,7 +48,7 @@ Synthetic container ingress and actual-region/PA recovery evidence: [HTTPS rehea
 Table `deletion_private.brain_tombstone` is one global, append-only chain; `seq` is assigned under the namespace row lock (gapless, globally unique). Actions (same `POST /v1/deletion-ledger` envelope, `namespace_id` and `runtime_generation` fences apply):
 
 - `tombstone_append {namespace, op_id, subject, expected_prev_head_hash, log_head_hash}`: first replay by `(namespace, op_id)` (same `subject` and `log_head_hash` returns the original record with `replayed:true` and no CAS; different content is `LEDGER_CONFLICT`), then CAS of `expected_prev_head_hash` against the ledger head `hash` (genesis is 64 zeros), then insert.
-- `tombstone_head` returns `{max_seq, hash, log_head_hash}`; `tombstone_chain {since_seq}` returns entries with `seq > since_seq` ascending (at most 500, `truncated` set when more remain).
+- `tombstone_head` returns `{max_seq, hash, log_head_hash}`; `tombstone_chain {since_seq}` returns entries with `seq > since_seq` ascending (at most 200, `truncated` set when more remain).
 - Chain hash: `sha256_hex(utf8(join("\n", [seq, namespace, op_id, subject, prev_head_hash, log_head_hash, created_at])))`, with `created_at` as UTC ISO-8601 with microseconds and a trailing `Z`, exactly as returned.
 
 Existing installs: run `upgrade-tombstone.sql` once as the schema owner (after `upgrade-durability.sql`). Test: `bun test tests/deletion-ledger/tombstone-chain.test.ts` (real PostgreSQL on `127.0.0.1:55439`, skipped when unreachable).

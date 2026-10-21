@@ -170,13 +170,13 @@ BEGIN
     RAISE EXCEPTION 'invalid since_seq' USING ERRCODE='22023';
    END IF;
    since:=(p->>'since_seq')::bigint;
-   -- seq > since_seq, ascending, at most 500 per call (callers page by the last seq).
+   -- seq > since_seq, ascending, at most 200 per call (callers page by the last seq).
    SELECT coalesce(jsonb_agg(deletion_private.tombstone_json(c) ORDER BY c.seq),'[]'::jsonb), count(*)
-   INTO entries,cnt FROM (SELECT * FROM deletion_private.brain_tombstone WHERE seq>since ORDER BY seq LIMIT 500) c;
+   INTO entries,cnt FROM (SELECT * FROM deletion_private.brain_tombstone WHERE seq>since ORDER BY seq LIMIT 200) c;
    SELECT coalesce(max(seq),0) INTO e FROM deletion_private.brain_tombstone;
    RETURN jsonb_build_object('protocol','brain-deletion-ledger/1','runtime_generation',n.generation,
     'namespace_id',n.namespace_id,'durable',true,'max_seq',e,'entries',entries,
-    'truncated',(cnt=500 AND since+cnt<e));
+    'truncated',(cnt=200 AND since+cnt<e));
   END IF;
  END IF;
  SELECT coalesce(max(epoch),1) INTO current_epoch FROM deletion_private.tombstone WHERE subject=s;

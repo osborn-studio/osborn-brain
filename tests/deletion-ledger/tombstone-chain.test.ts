@@ -337,6 +337,34 @@ suite("brain_tombstone chain (real PostgreSQL)", () => {
     expect(all.entries.length).toBe(before + 8);
   });
 
+  test("hash vector shared with PA's ledger.js (cross-repo contract)", async () => {
+    const [row] =
+      await db`SELECT deletion_private.tombstone_hash(7, 'brain-erase', '11111111-2222-4333-8444-555555555555'::uuid, ${hex("a")}, ${hex("b")}, ${hex("c")}, '2026-10-21T09:48:38.226943Z'::timestamptz) AS h`;
+    expect(row.h).toBe("66425cc563472c31f561059a8ca7e47d922c7133f18a605530d1e11e04c66eac");
+  });
+
+  test("tombstone_chain pages at 200 and flags truncation", async () => {
+    let h = await head();
+    while (h.max_seq < 205) {
+      const e = await append({
+        namespace: "page",
+        op_id: randomUUID(),
+        subject: hex("2"),
+        expected_prev_head_hash: h.hash,
+        log_head_hash: hex("3"),
+      });
+      h = { max_seq: e.seq, hash: e.hash, log_head_hash: e.log_head_hash };
+    }
+    const first = await chain(0);
+    expect(first.entries.length).toBe(200);
+    expect(first.truncated).toBe(true);
+    verifyChain(first.entries);
+    const rest = await chain(200);
+    expect(rest.truncated).toBe(false);
+    expect(rest.entries[0]?.seq).toBe(201);
+    verifyChain(rest.entries, (first.entries[199] as Entry).hash);
+  });
+
   test("invalid requests are 22023 and do not append", async () => {
     const h = await head();
     const good = {
