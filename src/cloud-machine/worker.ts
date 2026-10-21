@@ -735,13 +735,14 @@ export class MachineWorker {
     }
     let state!: State;
     store.bridgeTransaction(() => {
-      this.journal.put("source", attemptKey(source.job_id, source.attempt), {
+      // The pins of a job are immutable, so every attempt shares one source record; the store's
+      // processing grant (createProcessing) finds it by job id.
+      this.journal.put("source", source.job_id, {
         job_id: source.job_id,
         pins: source.pins,
         model: source.model,
         recipe: source.recipe,
         job: { id: source.job.id, user_id: source.job.user_id },
-        ...(source.attempt === 1 ? {} : { attempt: source.attempt }),
       });
       // The state record has its own id: a legacy state may already have used the request id.
       state = this.journal.transition(null, {
@@ -772,7 +773,7 @@ export class MachineWorker {
         await this.#request({ action: "job", job_id: job, user_id: user }),
         user,
       );
-      const pinned = this.journal.get("source", key);
+      const pinned = this.journal.get("source", job);
       if (
         !pinned ||
         machineDigest(pinned.pins) !== machineDigest(source.pins) ||

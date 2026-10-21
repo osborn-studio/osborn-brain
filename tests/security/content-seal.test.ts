@@ -1,0 +1,189 @@
+import { afterEach, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import {
+  ContentSeal,
+  isSealedFile,
+  isSealedValue,
+  type KeyProvider,
+  SealError,
+  userOfSourceKey,
+} from "../../src/security/content-seal.ts";
+import { FileKeyStore, shredFile } from "../../src/security/key-store.ts";
+import { OperationLocked, acquireOperationLock } from "../../src/security/ops-lock.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
+
+const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const cleanups: (() => void)[] = [];
+afterEach(() => {
+  for (const clean of cleanups.splice(0).reverse()) clean();
+});
+const tmp = () => {
+  const root = temporaryDirectory("brain-seal-");
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+};
+const memoryKeys = (): KeyProvider & { erase(user: string): void } => {
+  const keys = new Map<string, Buffer>();
+  return {
+    get: (user, version) => keys.get(`${user}/${version}`) ?? null,
+    current(user) {
+      if (!keys.has(`${user}/1`)) keys.set(`${user}/1`, randomBytes(32));
+      return { version: 1, key: keys.get(`${user}/1`) as Buffer };
+    },
+    erase: (user) => keys.delete(`${user}/1`),
+  };
+};
+
+test("a sealed value is valid JSON, decrypts only in its own table, row and user context", () => {
+  const seal = new ContentSeal(memoryKeys());
+  const sealed = seal.seal({ table: "receipts.output", row_id: "r1" }, A, "secret article 😀");
+  expect(isSealedValue(sealed)).toBe(true);
+  expect(() => JSON.parse(sealed)).not.toThrow();
+  expect(sealed).not.toContain("secret");
+  expect(seal.open({ table: "receipts.output", row_id: "r1" }, sealed)).toBe("secret article 😀");
+  expect(ContentSeal.ownerOf(sealed)).toEqual({ user_id: A, key_version: 1 });
+  // AAD binds table, row id, user and key version.
+  for (const wrong of [
+    { table: "receipts.raw_receipt", row_id: "r1" },
+    { table: "receipts.output", row_id: "r2" },
+  ])
+    expect(() => seal.open(wrong, sealed)).toThrow("seal_invalid");
+  const moved = JSON.parse(sealed);
+  expect(() =>
+    seal.open({ table: "receipts.output", row_id: "r1" }, JSON.stringify({ ...moved, user_id: B })),
+  ).toThrow(SealError);
+  expect(() =>
+    seal.open(
+      { table: "receipts.output", row_id: "r1" },
+      JSON.stringify({ ...moved, key_version: 2 }),
+    ),
+  ).toThrow("seal_key_unavailable");
+  const flipped = Buffer.from(moved.ct, "base64");
+  flipped[0] = (flipped[0] ?? 0) ^ 1;
+  expect(() =>
+    seal.open(
+      { table: "receipts.output", row_id: "r1" },
+      JSON.stringify({ ...moved, ct: flipped.toString("base64") }),
+    ),
+  ).toThrow("seal_invalid");
+});
+
+test("every record has a fresh nonce and plaintext is never detected as sealed", () => {
+  const seal = new ContentSeal(memoryKeys());
+  const context = { table: "t", row_id: "r" };
+  const one = seal.seal(context, A, "same");
+  const two = seal.seal(context, A, "same");
+  expect(one).not.toBe(two);
+  expect(isSealedValue("plain text")).toBe(false);
+  expect(isSealedValue('{"v":1,"alg":"A256GCM"}')).toBe(false);
+  expect(isSealedValue(null)).toBe(false);
+  expect(() => seal.open(context, "plain")).toThrow("seal_invalid");
+});
+
+test("files carry the context in their header and refuse another path, user or truncation", () => {
+  const seal = new ContentSeal(memoryKeys());
+  const context = { table: "file:snapshot_raw", row_id: "a".repeat(64) };
+  const bytes = seal.sealFile(context, A, Buffer.from("raw article bytes"));
+  expect(isSealedFile(bytes)).toBe(true);
+  expect(bytes.includes(Buffer.from("raw article"))).toBe(false);
+  expect(seal.openFile(context, bytes).toString()).toBe("raw article bytes");
+  expect(() => seal.openFile({ ...context, row_id: "b".repeat(64) }, bytes)).toThrow(
+    "seal_context_mismatch",
+  );
+  expect(() => seal.openFile(context, bytes.subarray(0, bytes.length - 1))).toThrow("seal_invalid");
+  expect(() => seal.openFile(context, Buffer.from("plain"))).toThrow("seal_context_mismatch");
+  expect(ContentSeal.ownerOf(bytes)).toEqual({ user_id: A, key_version: 1 });
+});
+
+test("destroying a user's key makes only that user's records unreadable", () => {
+  const keys = memoryKeys();
+  const seal = new ContentSeal(keys);
+  const context = { table: "t", row_id: "r" };
+  const a = seal.seal(context, A, "alpha");
+  const b = seal.seal(context, B, "beta");
+  keys.erase(A);
+  expect(() => seal.open(context, a)).toThrow("seal_key_unavailable");
+  expect(seal.open(context, b)).toBe("beta");
+});
+
+test("only pa-machine source keys name a sealed user", () => {
+  expect(userOfSourceKey(`pa-machine:${A}:item:rev`)).toBe(A);
+  for (const key of ["local:x", `pa:${A}:x`, "pa-machine:not-a-uuid:x", `ima:${A}`])
+    expect(userOfSourceKey(key)).toBeNull();
+});
+
+test("file key store: 0600 keys, versions, escrow before use, destruction and no key for an erased user", () => {
+  const root = tmp();
+  const escrowed: [string, number, number][] = [];
+  const erased = new Set<string>();
+  const store = new FileKeyStore({
+    dir: path.join(root, "user-keys"),
+    allowCreate: true,
+    escrow: (user, version, key) => {
+      escrowed.push([user, version, key.length]);
+    },
+    isErased: (user) => erased.has(user),
+  });
+  expect(statSync(store.dir).mode & 0o777).toBe(0o700);
+  const first = store.current(A);
+  expect(first?.version).toBe(1);
+  expect(escrowed).toEqual([[A, 1, 32]]);
+  const file = path.join(store.dir, A, "1.key");
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect(store.current(A)?.version).toBe(1);
+  expect(store.create(A).version).toBe(2);
+  expect(store.versions(A)).toEqual([1, 2]);
+  expect(store.current(A)?.version).toBe(2);
+  expect(store.get(A, 1)?.equals(first?.key ?? Buffer.alloc(0))).toBe(true);
+  expect(store.get(B, 1)).toBeNull();
+  // A reader without create permission never invents a key.
+  expect(new FileKeyStore({ dir: store.dir }).current(B)).toBeNull();
+  const log = readFileSync(path.join(store.dir, "ops.log"), "utf8");
+  expect(log).toContain('"op":"create"');
+  expect(log).not.toContain(first?.key.toString("hex") ?? "never");
+  expect(store.destroyUser(A)).toEqual([1, 2]);
+  expect(existsSync(path.join(store.dir, A))).toBe(false);
+  expect(store.get(A, 1)).toBeNull();
+  erased.add(A);
+  expect(store.current(A)).toBeNull();
+  expect(() => store.create(A)).toThrow("seal_user_erased");
+  expect(() => store.importKey(A, 1, randomBytes(32))).toThrow("seal_user_erased");
+  // Another user is unaffected, and escrow failure prevents key use.
+  expect(store.current(B)?.version).toBe(1);
+  const failing = new FileKeyStore({
+    dir: path.join(root, "k2"),
+    allowCreate: true,
+    escrow: () => {
+      throw new SealError("seal_key_unavailable");
+    },
+  });
+  expect(() => failing.current(A)).toThrow("seal_key_unavailable");
+  expect(failing.exists(A)).toBe(false);
+});
+
+test("shredding overwrites before unlinking", () => {
+  const root = tmp();
+  const file = path.join(root, "k");
+  writeFileSync(file, randomBytes(64));
+  shredFile(file);
+  expect(existsSync(file)).toBe(false);
+  expect(() => shredFile(file)).not.toThrow();
+});
+
+test("the operation lock excludes a second holder and replaces a dead holder's lock", () => {
+  const root = tmp();
+  const file = path.join(root, "keys", ".ops.lock");
+  const lock = acquireOperationLock(file);
+  expect(() => acquireOperationLock(file)).toThrow(OperationLocked);
+  lock.release();
+  expect(existsSync(file)).toBe(false);
+  writeFileSync(file, JSON.stringify({ pid: 2 ** 22 + 99991, at: 0 }), { flag: "w" });
+  const taken = acquireOperationLock(file);
+  expect(JSON.parse(readFileSync(file, "utf8")).pid).toBe(process.pid);
+  taken.release();
+  writeFileSync(file, "not json");
+  expect(() => acquireOperationLock(file)).toThrow("key_operation_lock_unreadable");
+});

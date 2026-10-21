@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { mkdir, open, realpath, rename, stat } from "node:fs/promises";
 import path from "node:path";
+import { activeSeal, isSealedFile, SealError, userOfSourceKey } from "../security/content-seal.ts";
 
 export interface LocalSourceInput {
   readonly locator: string;
@@ -135,6 +136,28 @@ export async function snapshotLocalSource(
   } finally {
     await handle.close();
   }
+  return writeSnapshot({ ...input, bytes, locator, snapshots }, registered);
+}
+
+/** Context binding a sealed raw snapshot file to its content identity (spec 7.4 AAD). */
+export const snapshotSealContext = (rawSha256: string) => ({
+  table: "file:snapshot_raw",
+  row_id: rawSha256,
+});
+
+/**
+ * The create-only publication of already-read bytes. `snapshotLocalSource` reads a file; the
+ * encrypted intake path (spec 7.4) hands in memory-decrypted bytes and a virtual locator instead.
+ */
+export async function writeSnapshot(
+  input: Omit<LocalSourceInput, "locator" | "allowlist" | "snapshots"> & {
+    bytes: Buffer;
+    locator: string;
+    snapshots: string;
+  },
+  registered: readonly SourceSnapshot[] = [],
+): Promise<SourceSnapshot> {
+  const { bytes, locator, snapshots } = input;
   const rawHash = hashBytes(bytes);
   if (input.expectedRawSha256 !== undefined && rawHash !== input.expectedRawSha256)
     throw new Error("source_changed");
@@ -171,8 +194,13 @@ export async function snapshotLocalSource(
     acquired_at: new Date().toISOString(),
     source_completeness: input.sourceCompleteness ?? "unknown",
   };
+  // With sealing active, a PA machine tenant's content never reaches disk in the clear.
+  const owner = userOfSourceKey(input.sourceKey);
+  const seal = activeSeal();
+  const stored =
+    owner && seal ? seal.sealFile(snapshotSealContext(snapshot.raw_sha256), owner, bytes) : bytes;
   for (const [name, content] of [
-    ["raw", bytes],
+    ["raw", stored],
     ["manifest.json", JSON.stringify(snapshot)],
   ] as const) {
     const file = await open(path.join(pending, name), "wx", 0o600);
@@ -183,8 +211,11 @@ export async function snapshotLocalSource(
       await file.close();
     }
   }
-  if (hashBytes(readFileSync(path.join(pending, "raw"))) !== snapshot.raw_sha256)
-    throw new Error("snapshot_hash_mismatch");
+  const written = readFileSync(path.join(pending, "raw"));
+  const check = isSealedFile(written)
+    ? activeSeal()?.openFile(snapshotSealContext(snapshot.raw_sha256), written)
+    : written;
+  if (!check || hashBytes(check) !== snapshot.raw_sha256) throw new Error("snapshot_hash_mismatch");
   syncDirectory(pending);
   syncDirectory(reservation);
   input.checkpoint?.("before_rename");
@@ -226,7 +257,13 @@ export function verifySnapshot(root: string, snapshot: SourceSnapshot): Buffer {
   );
   try {
     if (!fstatSync(fd).isFile()) throw new Error("snapshot_not_file");
-    const bytes = readFileSync(fd);
+    const stored = readFileSync(fd);
+    let bytes: Buffer = stored;
+    if (isSealedFile(stored)) {
+      const seal = activeSeal();
+      if (!seal) throw new SealError("seal_key_unavailable");
+      bytes = seal.openFile(snapshotSealContext(snapshot.raw_sha256), stored);
+    }
     if (bytes.length !== snapshot.byte_length || hashBytes(bytes) !== snapshot.raw_sha256)
       throw new Error("snapshot_hash_mismatch");
     return bytes;

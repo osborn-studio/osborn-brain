@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, lstatSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
+import { activeSeal, isSealedValue, SealError, userOfSourceKey } from "../security/content-seal.ts";
 import {
   classifySnapshots,
   hashBytes,
@@ -9,6 +10,7 @@ import {
   type SourceSnapshot,
   snapshotLocalSource,
   verifySnapshot,
+  writeSnapshot,
 } from "../capture/local-source.ts";
 import { type CanonicalId, parseCanonicalId } from "../domain/canonical-identity.ts";
 import {
@@ -108,6 +110,12 @@ export function boundedText(value: unknown, max = 16384): asserts value is strin
   )
     throw new Error("invalid_input");
 }
+/** Bridge record kinds whose named fields carry user content and are sealed per user (spec 7.4). */
+export const BRIDGE_SEALED_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  cloud_machine_publication: ["analysis"],
+  cloud_machine_publication2: ["analysis"],
+  cloud_machine_feedback: ["value"],
+};
 export function controlId(value: unknown): asserts value is string {
   if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(value))
     throw new Error("invalid_read_id");
@@ -326,6 +334,38 @@ export class LocalConsoleStore {
     return this.registerSnapshot(snapshot, locator);
   }
 
+  /**
+   * Registers bytes that never touched the filesystem in the clear (the sealed intake, spec 7.4).
+   * `locator` is a logical, absolute name; the snapshot itself is written sealed when sealing is active.
+   */
+  async ingestBytes(input: {
+    bytes: Buffer;
+    locator: string;
+    sourceKey: string;
+    expectedRawSha256?: string;
+    maxBytes?: number;
+    sourceCompleteness?: "complete" | "partial" | "unknown";
+  }) {
+    if (!path.isAbsolute(input.locator)) throw new Error("invalid_source");
+    if (input.maxBytes !== undefined && input.bytes.length > input.maxBytes)
+      throw new Error("source_too_large");
+    const registered = this.versions().map(
+      (version) => JSON.parse(version.snapshot_json) as SourceSnapshot,
+    );
+    const snapshot = await writeSnapshot(
+      {
+        bytes: input.bytes,
+        locator: input.locator,
+        snapshots: await realpath(this.#snapshots),
+        sourceKey: input.sourceKey,
+        ...(input.expectedRawSha256 ? { expectedRawSha256: input.expectedRawSha256 } : {}),
+        ...(input.sourceCompleteness ? { sourceCompleteness: input.sourceCompleteness } : {}),
+      },
+      registered,
+    );
+    return this.registerSnapshot(snapshot, input.locator);
+  }
+
   registerSnapshot(
     snapshot: SourceSnapshot,
     locator = snapshot.locator,
@@ -381,7 +421,12 @@ export class LocalConsoleStore {
           versionId,
           document.canonical_id,
           snapshot.raw_sha256,
-          JSON.stringify(snapshot),
+          this.#sealCol(
+            "versions.snapshot_json",
+            versionId,
+            userOfSourceKey(snapshot.source_key),
+            JSON.stringify(snapshot),
+          ),
         ]);
         this.#event("capture.received", "local_source", document.canonical_id, {
           canonical_id: document.canonical_id,
@@ -1228,7 +1273,10 @@ export class LocalConsoleStore {
     return this.#budgetRows<{ event_json: string }>(
       "SELECT event_json FROM events WHERE json_extract(event_json,'$.aggregate_type')='pa_bridge' AND json_extract(event_json,'$.payload.decision')=? ORDER BY offset",
       [kind],
-    ).map((row) => JSON.parse(row.event_json).payload.record as Record<string, unknown>);
+    ).map((row) => {
+      const event = JSON.parse(row.event_json);
+      return this.#openBridge(kind, event.aggregate_id, event.payload.record, false);
+    });
   }
   /** Bounded journal lookup in the existing synchronous FULL transaction/backup domain. */
   latestBridgeRecord(kind: string, id: string): Record<string, unknown> | null {
@@ -1238,7 +1286,7 @@ export class LocalConsoleStore {
       "SELECT event_json FROM events WHERE json_extract(event_json,'$.aggregate_type')='pa_bridge' AND json_extract(event_json,'$.payload.decision')=? AND json_extract(event_json,'$.aggregate_id')=? ORDER BY offset DESC LIMIT 1",
       [kind, id],
     )[0];
-    return row ? JSON.parse(row.event_json).payload.record : null;
+    return row ? this.#openBridge(kind, id, JSON.parse(row.event_json).payload.record, true) : null;
   }
   /** One deferred read transaction: a consistent snapshot that also works on a read-only store. */
   bridgeReadSnapshot<T>(operation: () => T): T {
@@ -1268,7 +1316,12 @@ export class LocalConsoleStore {
     return rows.map((row) => ({
       id: row.aggregate,
       offset: Number(row.offset),
-      record: JSON.parse(row.event_json).payload.record,
+      record: this.#openBridge(
+        kind,
+        row.aggregate,
+        JSON.parse(row.event_json).payload.record,
+        false,
+      ),
     }));
   }
   /** A tenant's durable claim attempt; null when the tenant was never polled (or on a read-only old store). */
@@ -1321,7 +1374,52 @@ export class LocalConsoleStore {
     bridgeKey(id);
     if (Buffer.byteLength(JSON.stringify(record)) > 2 * 1024 * 1024)
       throw new Error("invalid_input");
-    this.#decision("pa_bridge", id, kind, { record: record as JsonObject });
+    this.#decision("pa_bridge", id, kind, {
+      record: this.#sealBridge(kind, id, record) as JsonObject,
+    });
+  }
+  #sealBridge(kind: string, id: string, record: object): object {
+    const fields = BRIDGE_SEALED_FIELDS[kind];
+    const seal = activeSeal();
+    if (!fields || !seal) return record;
+    const user = (record as { user_id?: unknown }).user_id;
+    if (typeof user !== "string") throw new SealError("seal_invalid");
+    const copy: Record<string, unknown> = { ...record };
+    for (const field of fields)
+      if (field in copy && copy[field] !== null && copy[field] !== undefined)
+        copy[field] = seal.seal(
+          { table: `events:${kind}:${field}`, row_id: id },
+          user,
+          JSON.stringify(copy[field]),
+        );
+    return copy;
+  }
+  /** Strict reads fail on an unavailable key; bulk reads show the field as null instead. */
+  #openBridge(
+    kind: string,
+    id: string,
+    record: Record<string, unknown>,
+    strict: boolean,
+  ): Record<string, unknown> {
+    const fields = BRIDGE_SEALED_FIELDS[kind];
+    if (!fields) return record;
+    let copy: Record<string, unknown> | undefined;
+    for (const field of fields) {
+      const value = record[field];
+      if (!isSealedValue(value)) continue;
+      copy ??= { ...record };
+      const seal = activeSeal();
+      try {
+        if (!seal) throw new SealError("seal_key_unavailable");
+        copy[field] = JSON.parse(
+          seal.open({ table: `events:${kind}:${field}`, row_id: id }, value as string),
+        );
+      } catch (error) {
+        if (strict) throw error;
+        copy[field] = null;
+      }
+    }
+    return copy ?? record;
   }
   sourceAccessAllowed(versionId: string): boolean {
     const key = (JSON.parse(this.#version(versionId).snapshot_json) as SourceSnapshot).source_key;
@@ -1400,7 +1498,10 @@ export class LocalConsoleStore {
       .all(versionId);
   }
   versions(): StoredVersion[] {
-    return this.#db.query<StoredVersion, []>("SELECT * FROM versions ORDER BY rowid").all();
+    return this.#db
+      .query<StoredVersion, []>("SELECT * FROM versions ORDER BY rowid")
+      .all()
+      .map((row) => this.#unsealVersion(row));
   }
   locators(canonicalId: string): string[] {
     return this.#db
@@ -1752,7 +1853,12 @@ export class LocalConsoleStore {
       cost.cost_microusd,
       cost.cost_basis,
       serialized,
-      rawReceipt,
+      this.#sealCol(
+        "budget_settlements.raw_receipt",
+        attempt.attempt_id,
+        this.#userOfJob(attempt.job_id),
+        rawReceipt,
+      ),
     ]);
     this.#db.run("UPDATE budget_reservations SET outcome = ? WHERE attempt_id = ?", [
       status,
@@ -1870,9 +1976,19 @@ export class LocalConsoleStore {
             input.receipt_id,
             jobId,
             input.input_hash,
-            input.output,
+            this.#sealCol(
+              "receipts.output",
+              input.receipt_id,
+              this.#userOfJob(jobId),
+              input.output,
+            ),
             outputHash,
-            input.raw_receipt,
+            this.#sealCol(
+              "receipts.raw_receipt",
+              input.receipt_id,
+              this.#userOfJob(jobId),
+              input.raw_receipt,
+            ),
             rawHash,
             input.validator,
           ]);
@@ -2102,7 +2218,44 @@ export class LocalConsoleStore {
       .query<StoredVersion, [string]>("SELECT * FROM versions WHERE version_id = ?")
       .get(id);
     if (!row) throw new Error("unknown_version");
-    return row;
+    return this.#unsealVersion(row);
+  }
+  #unsealVersion(row: StoredVersion): StoredVersion {
+    return isSealedValue(row.snapshot_json)
+      ? {
+          ...row,
+          snapshot_json: this.#openCol("versions.snapshot_json", row.version_id, row.snapshot_json),
+        }
+      : row;
+  }
+  /** Sealing is per tenant: only a registered `pa-machine:<user>:` source has an owner to seal for. */
+  /** The tenant a version belongs to (for sealing its artifacts), or null for unsealed sources. */
+  sealOwner(versionId: string): string | null {
+    return this.#userOfVersion(versionId);
+  }
+  #userOfVersion(versionId: string): string | null {
+    const row = this.#budgetRows<{ source_key: string }>(
+      "SELECT d.source_key FROM versions v JOIN documents d ON d.canonical_id = v.canonical_id WHERE v.version_id = ?",
+      [versionId],
+    )[0];
+    return row ? userOfSourceKey(row.source_key) : null;
+  }
+  #userOfJob(jobId: string): string | null {
+    const row = this.#budgetRows<{ version_id: string }>(
+      "SELECT version_id FROM jobs WHERE job_id = ?",
+      [jobId],
+    )[0];
+    return row ? this.#userOfVersion(row.version_id) : null;
+  }
+  #sealCol(table: string, rowId: string, user: string | null, value: string): string {
+    const seal = activeSeal();
+    return seal && user ? seal.seal({ table, row_id: rowId }, user, value) : value;
+  }
+  #openCol(table: string, rowId: string, value: string): string {
+    if (!isSealedValue(value)) return value;
+    const seal = activeSeal();
+    if (!seal) throw new SealError("seal_key_unavailable");
+    return seal.open({ table, row_id: rowId }, value);
   }
   #job(id: string): Job {
     const row = this.#db.query<Job, [string]>("SELECT * FROM jobs WHERE job_id = ?").get(id);
@@ -2117,17 +2270,23 @@ export class LocalConsoleStore {
     return row;
   }
   #result(jobId: string) {
-    return this.#db
+    const row = this.#db
       .query<{ output: string; output_hash: string }, [string]>(
         "SELECT * FROM results WHERE job_id = ?",
       )
       .get(jobId);
+    return row ? { ...row, output: this.#openCol("results.output", jobId, row.output) } : row;
   }
   #receipt(attempt: Attempt): Receipt | null {
     if (!attempt.receipt_id) return null;
-    const receipt = this.#db
+    const stored = this.#db
       .query<Receipt, [string]>("SELECT * FROM receipts WHERE receipt_id = ?")
       .get(attempt.receipt_id);
+    const receipt = stored && {
+      ...stored,
+      output: this.#openCol("receipts.output", stored.receipt_id, stored.output),
+      raw_receipt: this.#openCol("receipts.raw_receipt", stored.receipt_id, stored.raw_receipt),
+    };
     if (
       !receipt ||
       receipt.job_id !== attempt.job_id ||
@@ -2193,7 +2352,13 @@ export class LocalConsoleStore {
       this.#transition(jobId, "conflict", "output_conflict");
       return "conflict";
     }
-    this.#db.run("INSERT INTO results VALUES (?, ?, ?)", [jobId, output, hash]);
+    // Hashes and artifact ids are metadata; every other stage output is content.
+    const metadata = /^(?:art_)?[a-f0-9]{64}$/.test(output);
+    this.#db.run("INSERT INTO results VALUES (?, ?, ?)", [
+      jobId,
+      metadata ? output : this.#sealCol("results.output", jobId, this.#userOfJob(jobId), output),
+      hash,
+    ]);
     this.#db.run("UPDATE attempts SET output_hash = ? WHERE attempt_id = ?", [
       hash,
       attempt.attempt_id,
