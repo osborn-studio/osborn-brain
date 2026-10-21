@@ -55,11 +55,13 @@ test("the fence socket stops one tenant and lists its aborted tasks over a 0600 
   const socketRoot = mkdtempSync(path.join(tmpdir(), "bf-"));
   later(() => rmSync(socketRoot, { recursive: true, force: true }));
   const socket = path.join(socketRoot, "fence.sock");
-  const server = startFenceServer(socket, f.worker);
+  const forgotten: string[] = [];
+  const server = startFenceServer(socket, f.worker, (user) => forgotten.push(user));
   later(() => server.stop());
   const result = await fenceViaSocket(socket, A);
   expect(result).toEqual({ aborted_jobs: [{ job_id: opId(201), attempt: 1 }] });
   expect(f.worker.fenced(A)).toBe(true);
+  expect(forgotten).toEqual([A]); // key cache evicted after the drain
   expect(f.worker.fenced(B)).toBe(false);
   expect(f.worker.claimsStopped(A)).toBe(true);
   expect(f.worker.claimsStopped(B)).toBe(false);

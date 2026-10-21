@@ -14,7 +14,12 @@ import type { FenceResult } from "./erase.ts";
 export const fenceSocketPath = (runtimeRoot: string) =>
   path.join(path.dirname(runtimeRoot), "control", "fence.sock");
 
-export function startFenceServer(socket: string, worker: Pick<MachineWorker, "fenceTenant">) {
+export function startFenceServer(
+  socket: string,
+  worker: Pick<MachineWorker, "fenceTenant">,
+  /** Evicts (and zeroes) the serving process's cached key material for the tenant. */
+  forgetKeys: (user: string) => void = () => {},
+) {
   if (existsSync(socket)) unlinkSync(socket);
   const server = Bun.listen<{ buffer: string }>({
     unix: socket,
@@ -30,7 +35,10 @@ export function startFenceServer(socket: string, worker: Pick<MachineWorker, "fe
           const request = JSON.parse(connection.data.buffer.split("\n")[0] ?? "");
           if (request?.op !== "tenant_fence" || !USER_ID.test(request.user))
             throw new Error("invalid_request");
-          reply = { ok: true, ...(await worker.fenceTenant(request.user)) };
+          const fenced = await worker.fenceTenant(request.user);
+          // Only after the drain: nothing in this process still needs the tenant's keys.
+          forgetKeys(request.user);
+          reply = { ok: true, ...fenced };
         } catch {
           reply = { ok: false };
         }

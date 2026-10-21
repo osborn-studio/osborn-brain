@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   ContentSeal,
@@ -186,4 +186,35 @@ test("the operation lock excludes a second holder and replaces a dead holder's l
   taken.release();
   writeFileSync(file, "not json");
   expect(() => acquireOperationLock(file)).toThrow("key_operation_lock_unreadable");
+});
+
+test("destroying a user also destroys the host's encrypted escrow copies", () => {
+  const root = tmp();
+  const escrowDir = path.join(root, "escrow");
+  const store = new FileKeyStore({
+    dir: path.join(root, "user-keys"),
+    allowCreate: true,
+    escrowDir,
+    escrow: (user, version, key) => {
+      mkdirSync(path.join(escrowDir, user), { recursive: true });
+      writeFileSync(path.join(escrowDir, user, `${version}.key.cms`), key);
+    },
+  });
+  store.current(A);
+  store.current(B);
+  expect(existsSync(path.join(escrowDir, A, "1.key.cms"))).toBe(true);
+  store.destroyUser(A);
+  expect(existsSync(path.join(escrowDir, A))).toBe(false);
+  expect(existsSync(path.join(escrowDir, B, "1.key.cms"))).toBe(true);
+});
+
+test("a key destroyed by another process is not served from this process's cache", () => {
+  const root = tmp();
+  const dir = path.join(root, "user-keys");
+  const serving = new FileKeyStore({ dir, allowCreate: true });
+  const operator = new FileKeyStore({ dir });
+  expect(serving.current(A)).not.toBeNull();
+  expect(serving.get(A, 1)).not.toBeNull(); // cached
+  operator.destroyUser(A);
+  expect(serving.get(A, 1)).toBeNull();
 });

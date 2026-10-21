@@ -39,6 +39,7 @@ export function openSealRuntime(
     dir: paths.keysDir,
     allowCreate: options.allowCreate,
     isErased,
+    escrowDir: paths.escrowKeysDir,
     ...(options.allowCreate
       ? { escrow: cmsEscrow({ recipient: paths.recipientCert, outDir: paths.escrowKeysDir }) }
       : {}),

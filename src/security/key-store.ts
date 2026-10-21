@@ -31,6 +31,8 @@ export interface KeyStoreOptions {
   escrow?: EscrowWriter;
   /** True once a tombstone or a completed erase exists for the user: no key may exist again. */
   isErased?: (user: string) => boolean;
+  /** Host-side escrow copies (`<dir>/<user>/<version>.key.cms`); destroyed together with the key. */
+  escrowDir?: string;
 }
 const KEY_BYTES = 32;
 const keyFile = (dir: string, user: string, version: number) =>
@@ -119,7 +121,13 @@ export class FileKeyStore implements KeyProvider {
   get(user: string, version: number): Buffer | null {
     if (!USER_ID.test(user) || !Number.isSafeInteger(version) || version < 1) return null;
     const cached = this.#cache.get(`${user}/${version}`);
-    if (cached) return cached;
+    if (cached) {
+      // A key destroyed by another process (brain-erase) must not stay usable from this cache.
+      if (existsSync(keyFile(this.dir, user, version))) return cached;
+      cached.fill(0);
+      this.#cache.delete(`${user}/${version}`);
+      return null;
+    }
     const key = this.#read(user, version);
     if (key) this.#cache.set(`${user}/${version}`, key);
     return key;
@@ -206,7 +214,18 @@ export class FileKeyStore implements KeyProvider {
     const directory = path.join(this.dir, user);
     if (existsSync(directory) && !readdirSync(directory).length)
       rmSync(directory, { recursive: true });
+    this.destroyEscrow(user);
     return destroyed;
+  }
+  /** The host's encrypted escrow copies (recoverable with the backup private key) go with the key. */
+  destroyEscrow(user: string) {
+    const root = this.options.escrowDir;
+    if (!root || !USER_ID.test(user)) return;
+    const directory = path.join(root, user);
+    if (!existsSync(directory)) return;
+    for (const name of readdirSync(directory)) shredFile(path.join(directory, name));
+    rmSync(directory, { recursive: true, force: true });
+    this.#log("destroy_escrow", user, 0);
   }
   /** Forget in-memory key material for a user (the worker fence). */
   forget(user: string) {

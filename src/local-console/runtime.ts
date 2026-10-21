@@ -741,9 +741,11 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
     if (!store.isPaused()) control.resume();
     if (machine) machineRunner = startMachineRunner(machine, store, config.runtime_root);
     if (machine && sealRuntime) {
-      fenceServer = startFenceServer(fenceSocketPath(config.runtime_root), machine);
-      // An unfinished erase is resumed once at start; `brain-erase resume` also works offline.
       const sealed = sealRuntime;
+      fenceServer = startFenceServer(fenceSocketPath(config.runtime_root), machine, (user) =>
+        sealed.keys.forget(user),
+      );
+      // An unfinished erase is resumed once at start; `brain-erase resume` also works offline.
       if (pendingErases.length && sealed.ledger) {
         const runner = sealed.eraseRunner({
           request: paMachineRequest,
