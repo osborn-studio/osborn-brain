@@ -6,10 +6,15 @@ import { machineOwners } from "../cloud-machine/owners.ts";
 import { paMachineRequest } from "../cloud-machine/transport.ts";
 import { acquireInstanceLock, currentIdentity } from "../local-console/instance-lock.ts";
 import type { EraseError } from "../security/erase.ts";
-import { fenceSocketPath, fenceViaSocket, offlineAbortedJobs } from "../security/fence.ts";
+import {
+  fenceSocketPath,
+  fenceViaSocket,
+  offlineAbortedJobs,
+  purgeStoppedWorkspaces,
+} from "../security/fence.ts";
 import { OperationLocked } from "../security/ops-lock.ts";
 import { sealingPaths } from "../security/paths.ts";
-import { openSealRuntime } from "../security/seal-runtime.ts";
+import { openSealRuntime, sweepIntake } from "../security/seal-runtime.ts";
 
 // Erase one user (spec 7.4). Run as the service user on the Brain host; the PA egress socket is
 // group-reachable by that user only.
@@ -83,6 +88,8 @@ export async function runErase(
         if (online) return online;
         const lock = acquireInstanceLock(runtime.runtime_root, currentIdentity());
         try {
+          // Plaintext left by a crashed run must be gone before the fence is confirmed.
+          purgeStoppedWorkspaces(runtime.runtime_root, () => sweepIntake(paths.intakeDir, user));
           return offlineAbortedJobs(
             path.join(runtime.runtime_root, "brain.sqlite"),
             path.join(runtime.runtime_root, "sources"),

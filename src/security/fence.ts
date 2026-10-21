@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, rmSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { usageDigest } from "../cloud-machine/transport.ts";
 import type { AbortedJob, MachineWorker } from "../cloud-machine/worker.ts";
@@ -137,4 +137,28 @@ export function offlineAbortedJobs(
   } finally {
     store.close();
   }
+}
+
+/**
+ * With the service stopped, a crash may have left the helper's plaintext intermediates (article
+ * Markdown, curated results, sidecars) in `curator-work` and the user's sealed intake files. Keys
+ * cannot erase files, so the offline fence removes them before it confirms. Only the frozen helper
+ * script stays.
+ */
+export function purgeStoppedWorkspaces(runtimeRoot: string, sweepUserIntake: () => number): number {
+  let removed = sweepUserIntake();
+  const work = path.join(runtimeRoot, "curator-work");
+  if (existsSync(work))
+    for (const name of readdirSync(work)) {
+      if (/^curator-[a-f0-9]{64}\.py$/.test(name)) continue;
+      rmSync(path.join(work, name), { recursive: true, force: true });
+      removed += 1;
+    }
+  const provider = path.join(runtimeRoot, "provider-work");
+  if (existsSync(provider))
+    for (const name of readdirSync(provider)) {
+      rmSync(path.join(provider, name), { recursive: true, force: true });
+      removed += 1;
+    }
+  return removed;
 }

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { MachineJournal, MachineWorker } from "../../src/cloud-machine/worker.ts";
@@ -8,6 +8,7 @@ import {
   fenceSocketPath,
   fenceViaSocket,
   offlineAbortedJobs,
+  purgeStoppedWorkspaces,
   startFenceServer,
 } from "../../src/security/fence.ts";
 import { runStartupChecks, StartupError } from "../../src/security/startup-guard.ts";
@@ -256,4 +257,27 @@ test("startup in the sandbox consumes the operator's watermark proof once, and o
   expect(ok.watermark).toEqual({ local_entries: 1, ledger_entries: 1 });
   expect(await Bun.file(session).exists()).toBe(false);
   expect(await Bun.file(proof).exists()).toBe(false);
+});
+
+test("the offline fence removes plaintext left by a crashed run, the user's sealed intake and nothing else", async () => {
+  const f = workerFixture();
+  const work = path.join(f.root, "curator-work");
+  const provider = path.join(f.root, "provider-work");
+  mkdirSync(work);
+  mkdirSync(provider);
+  const helper = `curator-${"a".repeat(64)}.py`;
+  writeFileSync(path.join(work, helper), "frozen helper");
+  writeFileSync(path.join(work, `${"b".repeat(64)}.md`), "article text");
+  mkdirSync(path.join(work, "curator-sidecars"));
+  writeFileSync(path.join(work, "curator-sidecars", "x.curated.json"), "{}");
+  writeFileSync(path.join(provider, "scratch"), "x");
+  let swept = 0;
+  const removed = purgeStoppedWorkspaces(f.root, () => {
+    swept += 1;
+    return 2;
+  });
+  expect(swept).toBe(1);
+  expect(removed).toBe(2 + 3);
+  expect(readdirSync(work)).toEqual([helper]);
+  expect(readdirSync(provider)).toEqual([]);
 });
