@@ -51,6 +51,21 @@ def bundle(**overrides) -> dict:
     return value
 
 
+class RestoreSession(unittest.TestCase):
+    def test_restore_session_is_private_and_names_the_backup(self):
+        import tempfile, pathlib, stat
+        with tempfile.TemporaryDirectory() as t:
+            target = pathlib.Path(t) / "restore-session.json"
+            bh.write_restore_session("backup-22222222-2222-4222-8222-222222222222", target)
+            body = json.loads(target.read_text())
+            self.assertEqual(sorted(body), ["backup_id", "restored_at"])
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
+    def test_key_material_directories_sit_outside_the_state_tree(self):
+        self.assertIn("intake", bh.STATE_LEAVES)
+        self.assertEqual(str(bh.RESTORE_SESSION), "/etc/osborn-brain/restore-session.json")
+
+
 class BundleRules(unittest.TestCase):
     def test_valid_bundle_passes(self):
         self.assertEqual(bh.validate_bundle(bundle())["provider_model"], "deepseek-flash")

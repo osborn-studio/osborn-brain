@@ -253,3 +253,73 @@ Requires explicit owner approval because it creates a paid resource. Proposed sh
 - `apply` never restarts a running unit. When it repairs the file of a unit that is already active, it reloads
   systemd and reports `"status": "restart_required"` (exit 3) with the units to restart; `--check` reports
   `restart_pending` until they are restarted. On a running host prefer `install_release.py`.
+
+
+## Per-user sealing, erase and restore (P3-c, spec 7.4)
+
+Status: source implementation with a CI drill (`tests/security/drill.test.ts`); not deployed. **Nothing in this
+section has run on the live host.**
+
+Records that carry user content are encrypted per user (AES-256-GCM, AAD `{table, row_id, user_id,
+key_version}`): snapshot raw files, artifacts, receipts/results/raw receipts and the content fields of the
+publication and feedback journal records. Ids, states, times, `user_id` and hashes stay plaintext. **Erasing a user
+is destroying that user's keys**; the append-only triggers are untouched. The classified surface is
+`src/security/encryption-surface.ts`; `bun run scripts/encryption-surface.ts --check` fails when a schema column is
+not classified (CI), `--list` prints the surface, `--scan <dir>... --needle <text>...` byte-searches a tree.
+
+### Where keys live (and never go)
+
+| Location | Content |
+|---|---|
+| `/var/lib/osborn-brain/user-keys/<user>/<key_version>.key` (0600, directory 0700) | host key, **outside** `state/` |
+| `/var/backups/osborn-brain/user-keys/<user>/<key_version>.key.cms` | escrow copy encrypted for the backup certificate (written **before** the key is first used) |
+| `~/.osborn/brain-cloud-backup/user-keys/<user>/<key_version>.key.cms` on the Mac | pulled by `backup_pull.py sync-user-keys`; excluded from Time Machine; README inside |
+| `/var/lib/osborn-brain/erase-ops/`, `tombstones.log`, `control/fence.sock` | erase intent, local tombstone chain, tenant fence socket |
+
+Keys are excluded from `backup_export.py` archives (`backup_member_key_material`), from `backup.ts` internal backups
+(`forbidden` names), and from any HOST-REBUILD archive. `bootstrap_host.py` creates the directories (`user-keys`,
+`erase-ops`, `control`, `state/intake`).
+
+### One-time migration of the plaintext store (rollout step, hard-paused)
+
+`brain-seal-migrate` (service stopped, Brain hard-paused, `cloud_machine.owners` already migrated):
+
+```sh
+HOST$ bun src/cli/brain-seal-migrate.ts build   --runtime-root /var/lib/osborn-brain/state --keys-dir /var/lib/osborn-brain/user-keys \
+        --escrow-recipient /etc/osborn-brain/backup-recipient.pem --escrow-dir /var/backups/osborn-brain/user-keys
+HOST$ bun src/cli/brain-seal-migrate.ts verify  --runtime-root … --keys-dir …     # counts, every sealed column/file vs the original, no old plaintext
+HOST$ bun src/cli/brain-seal-migrate.ts switch  --runtime-root …                  # state -> state.old-plaintext, state.v2 -> state
+# add "sealing": {} to cloud_machine in runtime.json, start the service, check health
+HOST$ bun src/cli/brain-seal-migrate.ts destroy --runtime-root … --also /var/lib/osborn-brain/config-backup-* \
+        --also /var/backups/osborn-brain/brain-*.cms --also /var/backups/osborn-brain/brain-*.json \
+        --scan /var/lib/osborn-brain --scan /var/backups/osborn-brain
+MAC$  # every pulled export *.cms from before the migration is plaintext history: delete them and the unpacked work
+```
+
+The new store is built beside the old one (`brain.v2.sqlite`, `state.v2/`): the append-only tables cannot be
+rewritten in place. `destroy` overwrites and unlinks the old tree, internal backups, exports and rollback copies,
+then scans the survivors for fragments of the old plaintext (held in memory only); any hit fails the step. After
+`switch` there is no way back to plaintext.
+
+### Erase
+
+`sudo -u osborn-brain bun src/cli/brain-erase.ts erase <user> --config /etc/osborn-brain/runtime.json` after PA put
+the user's operation in `erase_pending`. The operation is recorded (host and Mac) and advanced one idempotent step at
+a time; run `resume <op_id>` after any interruption, also with the service stopped. Steps: 0 online tenant fence
+(local work stopped, callbacks drained, memory released, aborted tasks listed with their usage) -> 1 destroy host
+keys -> 2 the Mac destroys its copy and returns an RSA-signed receipt (`backup_pull.py serve-escrow` answers the
+host's spool through TAT; an unreachable Mac leaves the erase at step 2, fenced) -> 3 local tombstone +
+`tombstone_append` (CAS, replay-safe) + confirmation line -> 4 `erase_receipt` to PA. Until step 4 the tenant is
+fenced (no claim, processing, feedback). A host with no key, no tombstone and an unfinished erase op is a normal
+recovery state; a key missing with none of those refuses to start (`user_key_missing`).
+
+### Restore
+
+After `bootstrap_host.py restore` the file `/etc/osborn-brain/restore-session.json {restored_at, backup_id}` exists.
+**Only then** the next start verifies the ledger watermark: the local tombstone chain is continuous, the ledger chain
+is continuous and its hashes recompute, every Brain tombstone in the ledger exists locally with the same hash,
+the heads agree, and no erased user has a key on the host. Failure refuses to start (`restore_watermark_failed`);
+success removes the file. Escrowed keys are re-imported with `brain-keys import <user> <version> --config … --key-file …`
+(decrypted on the Mac with the owner key); it refuses a user that has a tombstone or a ledger subject.
+Ordinary restarts never touch the ledger. Backups made from a sealed store carry `manifest_version: 2, cipher: true`:
+payload hashes cover ciphertext; `backup_pull.py drill` can restore them without any key.

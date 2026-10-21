@@ -166,3 +166,17 @@ Known terminal PA rejections retain the packet and an explicit held reason inste
 Transient PA outages (`pa_unavailable`, `transport_outcome_unknown`) no longer pause the runtime: the runner retries the tick after 1 minute, doubling to at most 30 minutes, and returns to 30-second polling after the next successful tick. A retried tick never re-dispatches paid work: a claim resumes by its persisted request id, a job interrupted after `start` without a durable packet is held as `outcome_unknown`, and a durable packet is republished unchanged. Every other tick error (journal conflict, invalid receipt, low disk, scope or machine disabled, unknown) still pauses durably for inspection. Each retry or pause writes one timestamped line to `service.stderr.log` (`{"component":"pa-machine","state":"retrying"|"paused","reason",...,"at"}`, never article text or exception details), and the console status shows it as `machine.runner` (`state`, `reason`, `since`, `attempts`, `next_attempt_at`, `last_success_at`). Background: a single `pa_unavailable` paused production for a week before this change (see `docs/releases/cloud-trunc-and-pause-2026-10-06.md`). The authenticated local status endpoint includes bounded machine-state metadata. With the worker paused and idle, `POST /api/control/machine-abandon` accepts only `{ "state_id": "<UUID>" }` under the existing write/CSRF checks; it records `operator_abandoned`, never deletes evidence, retries a model, or changes a PA owner decision. A new PA authorization still requires explicit revocation/consent.
 
 The initial 2 GiB Brain filesystem is a capacity boundary, not capacity evidence for 2,000 worst-case articles plus backups. Keep the canary limit at one; measure actual artifact/receipt size and reserve recovery space before raising it. A low-space condition pauses the worker. `producer_commit` is a trusted deployment input and must be checked against the exact built source commit; it is not independently attested by PA.
+
+## Per-user encryption and erasure
+
+User content on the Brain host is sealed per user and erased by destroying keys; see
+[HOST-REBUILD.md](HOST-REBUILD.md#per-user-sealing-erase-and-restore-p3-c-spec-74). PA sees only the
+protocol-2 erase channel: `erase_pending {}` lists this principal's pending operations;
+`erase_receipt {op_id, user_id, seq, log_head_hash, receipt, aborted_jobs}` completes one. Every `aborted_jobs`
+item that carries `usage` also carries `usage_digest = sha256(canonical_json(usage))`; the tuple is replayable
+byte for byte. The deletion-ledger contract Brain relies on (P3-d): `tombstone_append`, `tombstone_head`,
+`tombstone_chain` (paged, at most 200 entries per call, `truncated`), CAS on the ledger `hash`, replay by
+`(namespace, op_id)` before the CAS, empty-chain head of 64 zeros, chain hash = sha256 of `seq, namespace, op_id,
+subject, prev_head_hash, log_head_hash, created_at` joined by newline. The host needs
+`/etc/osborn-brain/deletion-ledger.json {url, token, namespace_id, runtime_generation, subject_key}`
+(`subject_key` = PA's `BRAIN_READING_LEDGER_INDEX_KEY`, so both sides derive the same pseudonymous subject).

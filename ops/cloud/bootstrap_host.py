@@ -84,7 +84,8 @@ BRAIN_UNIT = "osborn-brain.service"
 TIMER_UNIT = "osborn-brain-backup.timer"
 COPIED_UNITS = ("osbornbrain.slice", "osborn-brain-console.socket", "osborn-brain-console.service",
                 "osborn-brain-backup.service", TIMER_UNIT)
-STATE_LEAVES = ("sources", "artifacts", "receipts", "logs", "config", "backups", "provider-work", "curator-work")
+STATE_LEAVES = ("sources", "artifacts", "receipts", "logs", "config", "backups", "provider-work", "curator-work", "intake")
+RESTORE_SESSION = P("/etc/osborn-brain/restore-session.json")
 LOCAL_CONSOLE = {"schema_version": 1, "port": 43127, "concurrency": 1}
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 SSH_KEY = re.compile(r"^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/]{16,8192}={0,2}$")
@@ -1027,6 +1028,9 @@ def resources(env: Env) -> list:
         SourceRoots(),
         Dir(STATE, 0o700, BRAIN_USER, under_data=True),
         *(Dir(STATE / leaf, 0o700, BRAIN_USER, under_data=True) for leaf in STATE_LEAVES),
+        # Per-user sealing (spec 7.4): keys, erase operations and the control socket live OUTSIDE the
+        # state tree, so no backup, export or HOST-REBUILD archive can carry them.
+        *(Dir(DATA / leaf, 0o700, BRAIN_USER, under_data=True) for leaf in ("user-keys", "erase-ops", "control")),
         File(STATE / "config/runtime.json", 0o600, BRAIN_USER, runtime_body, policy="create_only", under_data=True,
              problems=_json_problems(lambda v: runtime_problems(v, env.release, env.uid()))),
         File(STATE / "config/local-console.json", 0o600, BRAIN_USER, json.dumps(LOCAL_CONSOLE), policy="create_only",
@@ -1353,9 +1357,13 @@ def restore_state(cipher_path: P, sidecar_path: P, key_dir: P, host) -> dict:
             ir.run("systemctl", "start", BRAIN_UNIT)
 
         keep_work = True  # if the rollback itself fails, keep every copy for the operator
+        # A restore opens a restore session (spec 7.4): the next start must prove the deletion-ledger
+        # watermark before it serves; ordinary restarts never need it. Written before Brain starts.
+        write_restore_session(meta["backup_id"])
         outcome = swap_with_rollback(STATE, restored, aside, after, lambda: ir.run("systemctl", "stop", BRAIN_UNIT), start)
         keep_work = False
         if outcome["status"] != "swapped":
+            RESTORE_SESSION.unlink(missing_ok=True)  # nothing was restored
             return {**outcome, "pre_restore": str(aside)}
         return {"status": "restored_paused", "backup_id": meta["backup_id"], "restored_fingerprint": fingerprint,
                 "pause_forced": pause_forced, "tables": len(manifest["watermarks"]["counts"]),
@@ -1363,6 +1371,13 @@ def restore_state(cipher_path: P, sidecar_path: P, key_dir: P, host) -> dict:
     finally:
         if not keep_work:
             shutil.rmtree(work, ignore_errors=True)
+
+
+def write_restore_session(backup_id: str, path: P | None = None) -> None:
+    """`/etc/osborn-brain/restore-session.json {restored_at, backup_id}`; its presence gates the watermark check."""
+    path = path or RESTORE_SESSION
+    ir.replace_atomic(path, json.dumps({"restored_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                        "backup_id": backup_id}).encode(), 0o600)
 
 
 # ---------------------------------------------------------------- the real host

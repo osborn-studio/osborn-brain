@@ -88,6 +88,19 @@ class Archive(unittest.TestCase):
             with self.assertRaisesRegex(be.ExportError, "backup_member_type"):
                 be.build_archive(d, pathlib.Path(t) / "out.tar.xz")
 
+    def test_user_key_material_never_enters_an_archive(self):
+        for name in ("user-keys", "sources/1.key", "x.key.cms"):
+            with tempfile.TemporaryDirectory() as t:
+                d = self.make(pathlib.Path(t))
+                target = d / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if name == "user-keys":
+                    target.mkdir()
+                else:
+                    target.write_bytes(b"k" * 32)
+                with self.subTest(name), self.assertRaisesRegex(be.ExportError, "backup_member_key_material"):
+                    be.build_archive(d, pathlib.Path(t) / "out.tar.xz")
+
     def test_archive_is_streamed_with_bounded_compression_memory(self):
         # Preset 9 needs ~674 MiB to compress; the export service allows 256 MiB with no swap.
         self.assertLessEqual(be.XZ_PRESET, 6)

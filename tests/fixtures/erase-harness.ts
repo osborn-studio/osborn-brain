@@ -126,7 +126,10 @@ export function fakePa(ledger: ReturnType<typeof fakeLedger>) {
   return { state, request };
 }
 
-export function eraseHarness(cleanup: (fn: () => void) => void) {
+export function eraseHarness(
+  cleanup: (fn: () => void) => void,
+  options: { keysDir?: string } = {},
+) {
   const root = temporaryDirectory("brain-erase-");
   cleanup(() => rmSync(root, { recursive: true, force: true }));
   const certDir = path.join(root, "cert");
@@ -138,7 +141,7 @@ export function eraseHarness(cleanup: (fn: () => void) => void) {
   const escrow = fakeEscrow(keyPem);
   const pa = fakePa(ledger);
   const keys = new FileKeyStore({
-    dir: path.join(root, "user-keys"),
+    dir: options.keysDir ?? path.join(root, "user-keys"),
     allowCreate: true,
     isErased: (user) =>
       tombstones.has(user) || ops.completedUsers().has(user) || ops.isErasing(user),

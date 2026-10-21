@@ -5,16 +5,26 @@ import { MachineWorker } from "../../src/cloud-machine/worker.ts";
 import type { machineFixture } from "./machine-pipeline.ts";
 
 /** Drives one claimed PA job through a real MachineWorker + processor (fake PA), then a feedback round. */
-export async function runWorker(f: ReturnType<typeof machineFixture>, feedback = false) {
+export async function runWorker(
+  f: ReturnType<typeof machineFixture>,
+  feedback = false,
+  extra: {
+    source?: ReturnType<typeof machineFixture>["source"];
+    processor?: Record<string, unknown>;
+    owners?: { user: string; maxJobs: number }[];
+  } = {},
+) {
   const calls: Record<string, unknown>[] = [];
-  const source = f.source;
+  const source = extra.source ?? f.source;
+  let served = false;
   const request: typeof paMachineRequest = async (input) => {
     calls.push(structuredClone(input));
     switch (input.action) {
       case "claim":
-        return calls.filter((c) => c.action === "claim").length === 1
-          ? { ok: true, ...source }
-          : { ok: true, user_id: source.user_id, job: null };
+        if (input.user_id !== source.user_id || served)
+          return { ok: true, user_id: input.user_id, job: null };
+        served = true;
+        return { ok: true, ...source };
       case "job":
         return { ok: true, ...source };
       case "start":
@@ -52,11 +62,12 @@ export async function runWorker(f: ReturnType<typeof machineFixture>, feedback =
   const sealedRoot =
     f.options.sealedIntakeRoot ?? path.join(path.dirname(f.options.intakeRoot), "sealed");
   const worker = new MachineWorker({
-    owners: [{ user: source.user_id, maxJobs: 5 }],
+    owners: extra.owners ?? [{ user: source.user_id, maxJobs: 5 }],
     store: f.store,
     request,
     process: machineProcessor({
       ...f.options,
+      ...extra.processor,
       sealedIntakeRoot: sealedRoot,
     }),
   });

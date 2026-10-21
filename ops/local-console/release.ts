@@ -43,6 +43,7 @@ export const PRODUCT_FILES = [
   "src/cli/brain-machine-budget.ts",
   "src/cli/brain-seal-migrate.ts",
   "src/cli/brain-erase.ts",
+  "src/cli/brain-keys.ts",
   ...[
     "app.ts",
     "cli.ts",
@@ -233,7 +234,11 @@ function validateInventory(root: string, id: string, installedDependency: boolea
         (!precedingOwners || file !== "src/cloud-machine/owners.ts") &&
         (!precedingSecurity || !SECURITY_FILES.includes(file)) &&
         (!precedingSecurity ||
-          !["src/cli/brain-seal-migrate.ts", "src/cli/brain-erase.ts"].includes(file)) &&
+          ![
+            "src/cli/brain-seal-migrate.ts",
+            "src/cli/brain-erase.ts",
+            "src/cli/brain-keys.ts",
+          ].includes(file)) &&
         (!precedingBudgetCli || file !== "src/cli/brain-machine-budget.ts") &&
         (!precedingEgress || file !== "src/local-console/deepseek-egress.ts"),
     ),
