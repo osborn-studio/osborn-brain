@@ -98,7 +98,7 @@ export function ensureSealDirectories(paths: SealingPaths) {
     paths.eraseDir,
     paths.controlDir,
     paths.escrowKeysDir,
-    ...["requests", "receipts", "ops"].map((name) => `${paths.escrowSpool}/${name}`),
+    ...["requests", "receipts", "ops", "acks"].map((name) => `${paths.escrowSpool}/${name}`),
   ])
     mkdirSync(dir, { recursive: true, mode: 0o700 });
 }

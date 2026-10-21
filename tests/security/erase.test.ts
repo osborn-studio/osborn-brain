@@ -1,10 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { EraseError, LAST_STEP, verifyDestroyReceipt } from "../../src/security/erase.ts";
+import { SpoolEscrow } from "../../src/security/escrow-spool.ts";
 import { verifyWatermark } from "../../src/security/ledger-client.ts";
 import { acquireOperationLock, OperationLocked } from "../../src/security/ops-lock.ts";
 import { A, B, eraseHarness, opId } from "../fixtures/erase-harness.ts";
+import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -272,4 +275,43 @@ test("the Mac's copy of the operation carries the aborted tasks before its keys 
     (atDestroy as { steps: { step: number; data: { aborted_jobs: unknown[] } }[] }).steps[0]?.data
       .aborted_jobs,
   ).toEqual([{ job_id: opId(500), attempt: 1 }]);
+});
+
+test("nothing is destroyed until the Mac has acknowledged the exact operation record", async () => {
+  const h = harness();
+  h.request(A, 1);
+  h.escrow.state.macOffline = true;
+  await expect(h.runner.erase(A)).rejects.toThrow("escrow_pending");
+  expect(h.ops.get(opId(1))?.steps.map((s) => s.step)).toEqual([0]);
+  expect(h.keys.exists(A)).toBe(true); // keys untouched while the Mac holds no copy
+  expect(h.ops.isErasing(A)).toBe(true);
+  h.escrow.state.macOffline = false;
+  const done = await h.runner.resume(opId(1));
+  expect(done.steps.map((s) => s.step)).toEqual([0, 1, 2, 3, 4]);
+});
+
+test("the spool escrow confirms only the acknowledgement of the identical record", async () => {
+  const root = temporaryDirectory("brain-spool-");
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  const spool = new SpoolEscrow(root, 0);
+  const op = {
+    op_id: opId(1),
+    user: A,
+    key_version: 1,
+    challenge: opId(2),
+    created_at: "t",
+    steps: [],
+  };
+  await spool.registerOp(op);
+  await expect(spool.confirmOp(op)).rejects.toThrow("escrow_pending");
+  mkdirSync(path.join(root, "acks"), { recursive: true });
+  const sha = createHash("sha256")
+    .update(readFileSync(path.join(root, "ops", `${op.op_id}.json`)))
+    .digest("hex");
+  writeFileSync(path.join(root, "acks", `${op.op_id}.json`), JSON.stringify({ sha256: sha }));
+  await spool.confirmOp(op);
+  // The record changed after the ack (aborted tasks recorded): the old ack no longer counts.
+  const changed = { ...op, steps: [{ step: 0 as const, at: "t", data: {} }] };
+  await spool.registerOp(changed);
+  await expect(spool.confirmOp(changed)).rejects.toThrow("escrow_pending");
 });

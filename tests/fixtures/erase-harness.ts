@@ -57,6 +57,7 @@ export function fakeEscrow(keyPem: string) {
     tombstoneSyncs: 0,
     loseResponseOnce: false,
     registerFailures: 0,
+    macOffline: false,
     unreachable: false,
     tamper: null as null | ((r: DestroyReceipt) => DestroyReceipt),
   };
@@ -67,6 +68,11 @@ export function fakeEscrow(keyPem: string) {
         throw new Error("spool unavailable");
       }
       state.ops.set(op.op_id, structuredClone(op));
+    },
+    async confirmOp(op) {
+      // The Mac acknowledges only what it really holds: the identical record.
+      if (state.macOffline || JSON.stringify(state.ops.get(op.op_id)) !== JSON.stringify(op))
+        throw new EraseError("escrow_pending", 1);
     },
     async destroyUserKey(request) {
       state.destroyCalls += 1;

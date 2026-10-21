@@ -248,6 +248,23 @@ def _serve_escrow(fetcher, keys: P, signing_key: P, dest: P | None) -> dict:
         fail("escrow_dest_required")  # the erase intent must have a durable Mac copy before anything is destroyed
     home = keys_home(dest)
     (home / "erase-ops").mkdir(mode=0o700, exist_ok=True)
+    acked = set(fetcher.listdir(f"{SPOOL_REMOTE}/acks"))
+    # 1. Every operation record is stored durably and ACKNOWLEDGED (by hash) before any key is touched:
+    #    the host proceeds to destroy only after it sees the ack for its final record.
+    for name in sorted(fetcher.listdir(f"{SPOOL_REMOTE}/ops")):
+        if not re.fullmatch(r"[0-9a-f-]{36}\.json", name):
+            continue
+        body = fetcher.read_bytes(f"{SPOOL_REMOTE}/ops/{name}")
+        write_private(home / "erase-ops" / name, body)
+        digest = hashlib.sha256(body).hexdigest()
+        current = None
+        if name in acked:
+            try:
+                current = json.loads(fetcher.read_bytes(f"{SPOOL_REMOTE}/acks/{name}")).get("sha256")
+            except ValueError:
+                current = None
+        if current != digest:
+            fetcher.write_text(f"{SPOOL_REMOTE}/acks/{name}", json.dumps({"sha256": digest}))
     served = []
     for name in sorted(fetcher.listdir(f"{SPOOL_REMOTE}/requests")):
         if not re.fullmatch(r"[0-9a-f-]{36}\.json", name):
@@ -256,16 +273,11 @@ def _serve_escrow(fetcher, keys: P, signing_key: P, dest: P | None) -> dict:
         if name in fetcher.listdir(f"{SPOOL_REMOTE}/receipts"):
             continue
         request = json.loads(fetcher.read_bytes(f"{SPOOL_REMOTE}/requests/{name}"))
-        # The operation record (challenge, key version, aborted-job evidence) is copied FIRST.
-        if name not in fetcher.listdir(f"{SPOOL_REMOTE}/ops"):
+        if not (home / "erase-ops" / name).is_file():
             fail("escrow_op_missing")
-        write_private(home / "erase-ops" / name, fetcher.read_bytes(f"{SPOOL_REMOTE}/ops/{name}"))
         receipt = _destroy_user_key(keys, signing_key, request["op_id"], request["user"], request["key_version"], request["challenge"], _now)
         fetcher.write_text(receipt_name, json.dumps(receipt, sort_keys=True))
         served.append(request["op_id"])
-    for name in fetcher.listdir(f"{SPOOL_REMOTE}/ops"):
-        if re.fullmatch(r"[0-9a-f-]{36}\.json", name):
-            write_private(home / "erase-ops" / name, fetcher.read_bytes(f"{SPOOL_REMOTE}/ops/{name}"))
     if "tombstones.log" in fetcher.listdir(SPOOL_REMOTE):
         write_private(home / "tombstones.log", fetcher.read_bytes(f"{SPOOL_REMOTE}/tombstones.log"))
     return {"status": "escrow_served", "served": served}

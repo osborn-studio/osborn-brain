@@ -713,3 +713,30 @@ test("a completed erase (suppressed tenant) never resumes its active job after a
   expect(await restarted.tick()).toBe("published");
   expect(f.calls.some((c) => c.user_id === A)).toBe(false);
 });
+
+test("at the journal ceiling an unanswered claim can still resolve, while new claims are refused", async () => {
+  const f = fixture({ queue: [{ user: A, id: jobId(1) }] });
+  f.hooks.lose.add(A);
+  await expect(f.worker.tick()).rejects.toThrow("transport_outcome_unknown"); // cursor A: claiming
+  f.store.bridgeTransaction(() => {
+    for (let n = 0; n < JOURNAL_CAPACITY - 1; n++)
+      f.store.appendBridgeRecord("cloud_machine_state", jobId(20000 + n), {
+        id: jobId(20000 + n),
+        phase: "published",
+        job_id: jobId(20000 + n),
+        user: B,
+        attempt: 1,
+      });
+  });
+  const restarted = f.make({
+    owners: [
+      { user: A, maxJobs: 2000 },
+      { user: B, maxJobs: 2000 },
+    ],
+  });
+  expect(await restarted.tick()).toBe("published"); // A resolved with its request id
+  expect(f.queue).toHaveLength(0);
+  f.queue.push({ user: B, id: jobId(9) });
+  expect(await restarted.tick()).toBe("limit"); // a new claim would exceed the ceiling
+  expect(f.calls.filter((c) => c.action === "claim" && c.user_id === B)).toHaveLength(0);
+});

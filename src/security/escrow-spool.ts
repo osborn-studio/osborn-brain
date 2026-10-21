@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { type DestroyReceipt, EraseError, type EraseOp, type EscrowChannel } from "./erase.ts";
@@ -28,6 +29,18 @@ export class SpoolEscrow implements EscrowChannel {
   ) {}
   async registerOp(op: EraseOp) {
     atomicWrite(path.join(this.spool, "ops", `${op.op_id}.json`), JSON.stringify(op));
+  }
+  /** The Mac writes `acks/<op_id>.json {sha256}` after copying the operation (serve-escrow). */
+  async confirmOp(op: EraseOp) {
+    const ack = path.join(this.spool, "acks", `${op.op_id}.json`);
+    const wanted = createHash("sha256").update(JSON.stringify(op)).digest("hex");
+    for (let waited = 0; ; waited += 1000) {
+      try {
+        if (JSON.parse(readFileSync(ack, "utf8")).sha256 === wanted) return;
+      } catch {}
+      if (waited >= this.waitMs) throw new EraseError("escrow_pending", 1);
+      await this.poll(1000);
+    }
   }
   async destroyUserKey(request: Pick<EraseOp, "op_id" | "user" | "key_version" | "challenge">) {
     const receipt = path.join(this.spool, "receipts", `${request.op_id}.json`);

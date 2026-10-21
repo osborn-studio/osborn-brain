@@ -314,7 +314,7 @@ then scans the survivors for fragments of the old plaintext (held in memory only
 the user's operation in `erase_pending`. The operation is recorded (host and Mac) and advanced one idempotent step at
 a time; run `resume <op_id>` after any interruption, also with the service stopped. Steps: 0 online tenant fence
 (local work stopped, callbacks drained, memory released, aborted tasks listed with their usage) -> 1 destroy host
-keys -> 2 the Mac destroys its copy and returns an RSA-signed receipt (`backup_pull.py serve-escrow` answers the
+keys (only after the Mac acknowledged the exact operation record, including aborted tasks and their usage: the host writes it to the escrow spool, `serve-escrow` copies it and writes `acks/<op_id>.json {sha256}`; `erase` otherwise stops pending at step 1, nothing destroyed) -> 2 the Mac destroys its copy and returns an RSA-signed receipt (`backup_pull.py serve-escrow` answers the
 host's spool through TAT; an unreachable Mac leaves the erase at step 2, fenced) -> 3 local tombstone +
 `tombstone_append` (CAS, replay-safe) + confirmation line -> 4 `erase_receipt` to PA. Until step 4 the tenant is
 fenced (no claim, processing, feedback). A host with no key, no tombstone and an unfinished erase op is a normal

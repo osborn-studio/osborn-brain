@@ -318,7 +318,7 @@ def host_with_keys(root: pathlib.Path, cert: pathlib.Path) -> pathlib.Path:
         (host / "escrow" / "user-keys" / user).mkdir(parents=True)
         for version in (1, 2):
             (host / "escrow" / "user-keys" / user / f"{version}.key.cms").write_bytes(encrypt_bytes(bytes([version]) * 32, cert, root))
-    for part in ("requests", "receipts", "ops"):
+    for part in ("requests", "receipts", "ops", "acks"):
         (host / "escrow" / "spool" / part).mkdir(parents=True)
     return host
 
@@ -404,6 +404,9 @@ class UserKeyEscrow(unittest.TestCase):
             receipt = json.loads((host / "escrow" / "spool" / "receipts" / f"{OP}.json").read_text())
             self.assertTrue(verify_signature(cert, root, receipt))
             self.assertFalse((keys / USER_A).exists())
+            ack = json.loads((host / "escrow" / "spool" / "acks" / f"{OP}.json").read_text())
+            import hashlib
+            self.assertEqual(ack["sha256"], hashlib.sha256((host / "escrow" / "spool" / "ops" / f"{OP}.json").read_bytes()).hexdigest())
             self.assertEqual((dest / "tombstones.log").read_text(), "line\n")
             self.assertTrue((dest / "erase-ops" / f"{OP}.json").is_file())
             self.assertEqual(bp.serve_escrow(fetcher, keys, key, dest)["served"], [])

@@ -649,9 +649,21 @@ export class MachineWorker {
       const verdicts = new Map(order.map((o) => [o.user, this.#eligible(o, states)]));
       const eligible = order.filter((o) => verdicts.get(o.user) === "ok");
       if (!eligible.length) return [...verdicts.values()].includes("limit") ? "limit" : "paused";
-      if (!this.#hasCapacity(states)) return "limit";
+      const resolving = new Set(
+        this.options.store
+          .claimCursors()
+          .filter((c) => c.state === "claiming")
+          .map((c) => c.user_id),
+      );
+      let capacityBlocked = false;
       for (const owner of eligible) {
         if (this.#stopping || this.options.store.isPaused()) return "paused";
+        // The capacity gate guards NEW claims; an unanswered one already holds its slot and must
+        // be able to resolve (same request id) even at the ceiling.
+        if (!resolving.has(owner.user) && !this.#hasCapacity(states)) {
+          capacityBlocked = true;
+          continue;
+        }
         const claimed = await this.#claim(owner);
         if (claimed === "empty") continue;
         if (claimed === "held") return "held";
@@ -659,7 +671,7 @@ export class MachineWorker {
         processingStateId = state.id;
         return await this.#process(state, owner);
       }
-      return "empty";
+      return capacityBlocked ? "limit" : "empty";
     } catch (error) {
       return await this.#recover(error, processingStateId);
     } finally {

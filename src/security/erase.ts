@@ -126,6 +126,12 @@ export interface DestroyReceipt {
 export interface EscrowChannel {
   /** The Mac keeps its own copy of the erase_op (host loss must not lose the intent). */
   registerOp(op: EraseOp): Promise<void>;
+  /**
+   * The Mac has durably stored exactly this operation record (challenge, key version, aborted
+   * tasks and usage). Required before the first destructive step: otherwise losing the host
+   * would lose the erase intent while the Mac still holds recoverable keys.
+   */
+  confirmOp(op: EraseOp): Promise<void>;
   destroyUserKey(
     request: Pick<EraseOp, "op_id" | "user" | "key_version" | "challenge">,
   ): Promise<DestroyReceipt>;
@@ -279,6 +285,12 @@ export class EraseRunner {
     // ---- 1: destroy host keys ----------------------------------------------------------------
     if (!done(1)) {
       point?.("before_1");
+      try {
+        await this.deps.escrow.confirmOp(op);
+      } catch (error) {
+        if (error instanceof EraseError) throw error;
+        throw new EraseError("escrow_pending", 1);
+      }
       this.deps.keys.forget(op.user);
       const destroyed = this.deps.keys.destroyUser(op.user);
       if (this.deps.keys.exists(op.user)) throw new EraseError("erase_no_key", 1);
