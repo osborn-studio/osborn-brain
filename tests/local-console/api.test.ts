@@ -10,7 +10,20 @@ async function fixture() {
   let time = 1000;
   let mutations = 0;
   const sessions = new SessionManager({ now: () => time, ttlMs: 1000 });
+  const received: { route: string; input: unknown }[] = [];
   const control = {
+    machineAdmission(input: unknown) {
+      received.push({ route: "admission", input });
+      return {};
+    },
+    reconcileMachineBudget(input: unknown) {
+      received.push({ route: "reconcile", input });
+      return {};
+    },
+    requestMachineBudgetReconciliation(input: unknown) {
+      received.push({ route: "reconcile-request", input });
+      return {};
+    },
     abandonMachine() {
       mutations++;
       return { held: 1 };
@@ -65,6 +78,7 @@ async function fixture() {
       time += 1001;
     },
     mutations: () => mutations,
+    received,
   };
 }
 
@@ -538,4 +552,33 @@ test("article search is read-only over a JSON body: session required, params val
   }
   expect((await f.call("/api/articles/search", { headers: f.headers })).status).toBe(405);
   expect(f.mutations()).toBe(0);
+});
+
+test("machine budget and admission controls select a tenant with a body field (the console rejects query strings)", async () => {
+  const f = await fixture();
+  const user = "11111111-1111-4111-8111-111111111111";
+  const post = (route: string, body: object) =>
+    f.call(route, { method: "POST", headers: f.headers, body: JSON.stringify(body) });
+  expect((await post("/api/control/machine-admission", { stopped: true, user })).status).toBe(200);
+  expect(f.received.at(-1)).toEqual({ route: "admission", input: { stopped: true, user } });
+  expect(
+    (
+      await post("/api/control/machine-budget-reconcile", {
+        startup: user,
+        expected: 0,
+        accounted: 0,
+        evidence: "proof",
+        user,
+      })
+    ).status,
+  ).toBe(200);
+  expect(f.received.at(-1)?.input).toMatchObject({ user, evidence: "proof" });
+  expect((await post("/api/control/machine-budget-reconcile-request", { user })).status).toBe(200);
+  expect(f.received.at(-1)).toEqual({ route: "reconcile-request", input: { user } });
+  // A query string never reaches the service.
+  const before = f.received.length;
+  expect(
+    (await post(`/api/control/machine-admission?user=${user}`, { stopped: true })).status,
+  ).toBeGreaterThanOrEqual(400);
+  expect(f.received.length).toBe(before);
 });

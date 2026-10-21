@@ -6,15 +6,19 @@ import {
   type MachineBudgetConfig,
   migrateMachineBudget,
 } from "../cloud-machine/budget.ts";
+import { UUID } from "../cloud-machine/transport.ts";
 import { acquireInstanceLock, currentIdentity } from "../local-console/instance-lock.ts";
 import { LocalConsoleStore } from "../local-console/store.ts";
 
 // Explicit cloud budget migration (knowledge loop item 4). Operator-run, normally through
 // ops/cloud/configure_machine.py --migrate-budget-file. No ambient defaults, no provider or network.
-//   migrate --runtime-root <abs> --from <id> --to <budget.json> --carry committed|zero --evidence <id> [--dry-run]
+//   migrate --runtime-root <abs> --from <id> --to <budget.json> --carry committed|zero --evidence <id> [--user <uuid>] [--dry-run]
+// --user selects the tenant whose budget (binding `runtime:<user>`) is migrated; one tenant's migration
+// never touches another's ledger.
 // --dry-run checks one read-only snapshot of the real database (safe while the service runs).
 // A real run takes the runtime's own instance lock, so it refuses while the service is alive.
 const VALUE_FLAGS = ["--runtime-root", "--from", "--to", "--carry", "--evidence"] as const;
+const OPTIONAL_VALUE_FLAGS = ["--user"] as const;
 const PUBLIC_ERRORS = new Set([
   "invalid_arguments",
   "invalid_budget",
@@ -55,7 +59,7 @@ function parse(args: readonly string[]) {
     }
     const value = args[i + 1];
     if (
-      !(VALUE_FLAGS as readonly string[]).includes(key) ||
+      !([...VALUE_FLAGS, ...OPTIONAL_VALUE_FLAGS] as readonly string[]).includes(key) ||
       values.has(key) ||
       !value ||
       value.startsWith("--")
@@ -76,9 +80,12 @@ function parse(args: readonly string[]) {
   } catch {
     throw new Error("invalid_arguments");
   }
+  const user = values.get("--user");
+  if (user !== undefined && !UUID.test(user)) throw new Error("invalid_arguments");
   return {
     root,
     dryRun,
+    user,
     request: {
       from: values.get("--from"),
       to,
@@ -114,7 +121,10 @@ export function runBudgetCli(
       release = lock(parsed.root, currentIdentity()).release;
       store = new LocalConsoleStore({ path: database, snapshots });
     }
-    const result = migrateMachineBudget(store, parsed.request, { dryRun: parsed.dryRun });
+    const result = migrateMachineBudget(store, parsed.request, {
+      dryRun: parsed.dryRun,
+      ...(parsed.user ? { user: parsed.user } : {}),
+    });
     return { exitCode: BUDGET_EXIT_CODES.ok, output: JSON.stringify({ ok: true, ...result }) };
   } catch (error) {
     const message = error instanceof Error ? error.message : "";

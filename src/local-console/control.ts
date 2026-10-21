@@ -16,6 +16,15 @@ import {
   type WikiRevisionInput,
 } from "./store.ts";
 
+/** Optional tenant selector of the machine controls (`?user=` on a multi-owner host). */
+function machineUser(user: unknown) {
+  if (
+    user !== undefined &&
+    (typeof user !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(user))
+  )
+    throw new Error("invalid_input");
+}
 export interface BatchInput {
   version_ids: string[];
   question: string;
@@ -28,13 +37,14 @@ export interface ControlOptions {
   machineControl?: {
     status(): object;
     abandon(id: string): object;
-    setClaimsStopped?(stopped: boolean): void;
-    requestBudgetReconciliation?(): unknown;
+    setClaimsStopped?(stopped: boolean, user?: string): void;
+    requestBudgetReconciliation?(user?: string): unknown;
     reconcileBudget?(
       startup: string,
       expected: number,
       accounted: number,
       evidence: string,
+      user?: string,
     ): object;
   };
   defaultModel?: string;
@@ -252,13 +262,15 @@ export class ConsoleControl {
     };
   }
   reconcileMachineBudget(input: unknown) {
-    exactKeys(input, ["startup", "expected", "accounted", "evidence"]);
+    exactKeys(input, ["startup", "expected", "accounted", "evidence"], ["user"]);
     const value = input as {
       startup: string;
       expected: number;
       accounted: number;
       evidence: string;
+      user?: string;
     };
+    machineUser(value.user);
     if (this.#draining || !this.#options.machineControl?.reconcileBudget)
       throw new Error("control_busy");
     return this.#options.machineControl.reconcileBudget(
@@ -266,22 +278,27 @@ export class ConsoleControl {
       value.expected,
       value.accounted,
       value.evidence,
+      value.user,
     );
   }
   requestMachineBudgetReconciliation(input: unknown) {
-    exactKeys(input, []);
+    exactKeys(input, [], ["user"]);
+    const user = (input as { user?: string }).user;
+    machineUser(user);
     if (this.#draining || !this.#options.machineControl?.requestBudgetReconciliation)
       throw new Error("control_busy");
-    this.#options.machineControl.requestBudgetReconciliation();
+    this.#options.machineControl.requestBudgetReconciliation(user);
     return this.status();
   }
   machineAdmission(input: unknown) {
-    exactKeys(input, ["stopped"]);
+    exactKeys(input, ["stopped"], ["user"]);
     const stopped = (input as { stopped: unknown }).stopped;
+    const user = (input as { user?: string }).user;
     if (typeof stopped !== "boolean") throw new Error("invalid_input");
+    machineUser(user);
     if (this.#draining || !this.#options.machineControl?.setClaimsStopped)
       throw new Error("control_busy");
-    this.#options.machineControl.setClaimsStopped(stopped);
+    this.#options.machineControl.setClaimsStopped(stopped, user);
     return this.status();
   }
   abandonMachine(input: unknown) {
