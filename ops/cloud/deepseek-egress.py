@@ -107,34 +107,105 @@ def validate_jev_request(obj):
     return obj
 
 
+UUID_PATTERN = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
+TOKEN_PATTERN = re.compile(r'[A-Za-z0-9._:-]{1,128}')
+# Protocol 2 (spec 3.2): every tenant operation names its user; PA validates the user against the
+# worker principal's tenant_scope. The relay adds the fixed X-PA-Machine-Protocol: 2 header.
+PA_PROTOCOL = '2'
+PA_FIELDS = {
+    'shadow_check': {'job_id', 'grant_id', 'user_id'},
+    'start': {'job_id', 'execution_id', 'user_id', 'attempt'},
+    'claim': {'request_id', 'user_id'},
+    'job': {'job_id', 'user_id'},
+    'publish': {'job_id', 'user_id', 'attempt', 'analysis', 'usage', 'digest'},
+    'report': {'job_id', 'user_id', 'attempt', 'error_code'},
+    'feedback_pending': {'user_id'},
+    'feedback_replay': {'user_id', 'after_event_id'},
+    'feedback_outbox': {'job_id', 'user_id'},
+    'feedback_ack': {'job_id', 'user_id', 'event_id', 'receipt_id'},
+    'usage_report': {'user_id', 'job_id', 'attempt', 'usage'},
+    # The erase channel (spec 5): no tenant user in the listing; the receipt names the erased user.
+    'erase_pending': set(),
+    'erase_receipt': {'op_id', 'user_id', 'seq', 'log_head_hash', 'receipt', 'aborted_jobs'},
+}
+REPORT_CODES = ('invalid_source', 'provider_auth', 'quota', 'outcome_unknown', 'validation', 'dependency_unavailable', 'bound_exceeded')
+
+
+def _uint(value, low=0, high=2**53 - 1):
+    return type(value) is int and low <= value <= high
+
+
+def valid_usage(usage):
+    """usage: {calls:[{input_tokens, output_tokens, cost_micro_cny}], total_micro_cny, basis_version} (spec 4)."""
+    if not isinstance(usage, dict) or set(usage) != {'calls', 'total_micro_cny', 'basis_version'}:
+        return False
+    calls = usage['calls']
+    if not isinstance(calls, list) or len(calls) > 64 or not _uint(usage['total_micro_cny']):
+        return False
+    if not isinstance(usage['basis_version'], str) or not TOKEN_PATTERN.fullmatch(usage['basis_version']):
+        return False
+    total = 0
+    for call in calls:
+        if not isinstance(call, dict) or set(call) != {'input_tokens', 'output_tokens', 'cost_micro_cny'}:
+            return False
+        if not all(_uint(call[k]) for k in call):
+            return False
+        total += call['cost_micro_cny']
+    return total == usage['total_micro_cny']
+
+
 def validate_pa_request(obj):
-    fields = {
-        'shadow_check': {'job_id', 'grant_id'},
-        'start': {'job_id', 'execution_id'}, 'claim': {'request_id'}, 'job': {'job_id'},
-        'publish': {'job_id', 'analysis', 'digest'},
-        'report': {'job_id', 'error_code'},
-        'feedback_pending': set(),
-        'feedback_replay': {'after_event_id'},
-        'feedback_outbox': {'job_id'},
-        'feedback_ack': {'job_id', 'event_id', 'receipt_id'},
-    }
-    if not isinstance(obj, dict) or not isinstance(obj.get('action'), str) or obj['action'] not in fields:
+    if not isinstance(obj, dict) or not isinstance(obj.get('action'), str) or obj['action'] not in PA_FIELDS:
         raise ValueError('invalid_request')
-    # A claim may report the worker's configured model (knowledge loop item 10).
-    extra = {'model'} if obj['action'] == 'claim' and 'model' in obj else set()
-    if set(obj) != fields[obj['action']] | {'action'} | extra:
-        raise ValueError('invalid_request')
-    if extra and obj['model'] not in MODELS:
-        raise ValueError('invalid_request')
-    for field in ('request_id', 'job_id', 'event_id', 'receipt_id', 'execution_id', 'grant_id'):
-        if field in obj and (not isinstance(obj[field], str) or not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', obj[field])):
+    action = obj['action']
+    # A claim may report the worker's configured model and the per-article bound behind it; a
+    # bound_exceeded report carries the bound it relies on (spec 4).
+    extra = set()
+    if action == 'claim':
+        extra = {k for k in ('model', 'bound_micro_cny', 'bound_version') if k in obj}
+        if ('bound_micro_cny' in extra) != ('bound_version' in extra):
             raise ValueError('invalid_request')
-    if obj['action'] == 'feedback_replay' and obj['after_event_id'] is not None and (not isinstance(obj['after_event_id'], str) or not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', obj['after_event_id'])):
+    if action == 'report' and obj.get('error_code') == 'bound_exceeded':
+        extra = {'bound_micro_cny', 'bound_version'}
+    if set(obj) != PA_FIELDS[action] | {'action'} | extra:
         raise ValueError('invalid_request')
-    if obj['action'] == 'publish' and (not isinstance(obj['analysis'], dict) or not isinstance(obj['digest'], str) or not re.fullmatch(r'[a-f0-9]{64}', obj['digest'])):
+    if 'model' in extra and obj['model'] not in MODELS:
         raise ValueError('invalid_request')
-    if obj['action'] == 'report' and obj['error_code'] not in ('invalid_source', 'provider_auth', 'quota', 'outcome_unknown', 'validation', 'dependency_unavailable'):
+    if 'bound_micro_cny' in extra and (not _uint(obj['bound_micro_cny'], 1) or not isinstance(obj['bound_version'], str)
+                                       or not TOKEN_PATTERN.fullmatch(obj['bound_version'])):
         raise ValueError('invalid_request')
+    for field in ('request_id', 'job_id', 'event_id', 'receipt_id', 'execution_id', 'grant_id', 'user_id', 'op_id'):
+        if field in obj and (not isinstance(obj[field], str) or not UUID_PATTERN.fullmatch(obj[field])):
+            raise ValueError('invalid_request')
+    if 'attempt' in obj and not _uint(obj['attempt'], 1, 1000):
+        raise ValueError('invalid_request')
+    if action == 'feedback_replay' and obj['after_event_id'] is not None and (
+            not isinstance(obj['after_event_id'], str) or not UUID_PATTERN.fullmatch(obj['after_event_id'])):
+        raise ValueError('invalid_request')
+    if action == 'publish':
+        if not isinstance(obj['analysis'], dict) or not isinstance(obj['digest'], str) or not re.fullmatch(r'[a-f0-9]{64}', obj['digest']):
+            raise ValueError('invalid_request')
+        if not valid_usage(obj['usage']):
+            raise ValueError('invalid_request')
+    if action == 'usage_report' and not valid_usage(obj['usage']):
+        raise ValueError('invalid_request')
+    if action == 'report' and obj['error_code'] not in REPORT_CODES:
+        raise ValueError('invalid_request')
+    if action == 'erase_receipt':
+        if not _uint(obj['seq'], 1) or not isinstance(obj['log_head_hash'], str) or not re.fullmatch(r'[a-f0-9]{64}', obj['log_head_hash']):
+            raise ValueError('invalid_request')
+        if not isinstance(obj['receipt'], str) or not TOKEN_PATTERN.fullmatch(obj['receipt']):
+            raise ValueError('invalid_request')
+        jobs = obj['aborted_jobs']
+        if not isinstance(jobs, list) or len(jobs) > 2001:
+            raise ValueError('invalid_request')
+        for job in jobs:
+            if not isinstance(job, dict) or not {'job_id', 'attempt'} <= set(job) <= {'job_id', 'attempt', 'usage'}:
+                raise ValueError('invalid_request')
+            if not isinstance(job['job_id'], str) or not UUID_PATTERN.fullmatch(job['job_id']) or not _uint(job['attempt'], 1, 1000):
+                raise ValueError('invalid_request')
+            if 'usage' in job and not valid_usage(job['usage']):
+                raise ValueError('invalid_request')
     return obj
 
 
@@ -199,7 +270,10 @@ def upstream(raw, key, not_after=None):
                 raise BeforeDispatchRejected('expired_before_send')
             if conn.sock:
                 conn.sock.settimeout(DEADLINE)
-        conn.request('POST', ENDPOINT, body=raw, headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
+        headers = {'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'}
+        if PURPOSE == 'pa-machine':
+            headers['X-PA-Machine-Protocol'] = PA_PROTOCOL
+        conn.request('POST', ENDPOINT, body=raw, headers=headers)
         response = conn.getresponse()
         body = response.read(RESPONSE_LIMIT + 1)
         if len(body) > RESPONSE_LIMIT or key.encode() in body:

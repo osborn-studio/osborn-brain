@@ -52,6 +52,9 @@ function setup(body = "# Synthetic article\r\n😀 Exact evidence.\r\n") {
 
   const source: PaSource = {
     job_id: id,
+    user_id: id,
+    attempt: 1,
+    bound: null,
     body,
     model: "deepseek-flash",
     recipe: "pa-brain-machine/1",
@@ -359,4 +362,46 @@ test("real pipeline budget refusal reaches the worker boundary with zero provide
   ).rejects.toThrow("budget_exhausted");
   expect(f.dispatches()).toBe(0);
   expect(budget.status().committed_micro_cny).toBe(0);
+});
+
+test("every paid call of a task lands in that tenant's per-attempt usage statement", async () => {
+  const f = setup();
+  const user = f.source.user_id;
+  const budget = new MachineBudget(
+    f.store,
+    {
+      id: "synthetic-tenant",
+      model: "deepseek-flash",
+      limit_micro_cny: 100000000,
+      input_micro_cny_per_million: 1000000,
+      output_micro_cny_per_million: 1000000,
+      input_token_ceiling: 1000,
+      tariff_version: "synthetic",
+      tariff_source: "https://synthetic.test",
+    },
+    user,
+  );
+  const other = new MachineBudget(
+    f.store,
+    {
+      id: "synthetic-other",
+      model: "deepseek-flash",
+      limit_micro_cny: 100000000,
+      input_micro_cny_per_million: 1000000,
+      output_micro_cny_per_million: 1000000,
+      input_token_ceiling: 1000,
+      tariff_version: "synthetic",
+      tariff_source: "https://synthetic.test",
+    },
+    "99999999-9999-4999-8999-999999999999",
+  );
+  await machineProcessor({
+    ...f.options,
+    budgets: (u) => (u === user ? budget : other),
+  })(f.source, { assertLive() {}, async checkGrant() {}, async publish() {} });
+  const usage = budget.jobUsage({ job_id: f.source.job_id, attempt: f.source.attempt }, "basis");
+  expect(usage?.calls).toHaveLength(2);
+  expect(usage?.total_micro_cny).toBe(budget.status().committed_micro_cny);
+  expect(other.status().committed_micro_cny).toBe(0);
+  expect(other.jobUsage({ job_id: f.source.job_id, attempt: 1 }, "basis")).toBeNull();
 });

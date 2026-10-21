@@ -25,6 +25,54 @@ finishes. Exceptions durably pause processing for inspection. The console can
 pause/resume, but cannot submit local public batches or manually retry machine
 jobs. Shutdown stops polling and drains current work before closing the database.
 
+## Multiple owners (tenants), protocol 2
+
+`cloud_machine.owners` is a list of `{ user, max_jobs, budget }` (at most 16); it
+replaces the legacy scalar `owner` / `max_jobs` / `budget` and the two forms are
+mutually exclusive (`config/local-runtime.schema.json`). `configure_machine.py
+migrate-owners` converts the scalar form once, `add-owner --user <uuid> --max-jobs N
+--budget-file <path>` adds a tenant (converting first if needed) and `remove-owner
+--user <uuid>` removes one. Removal is allowed only while Brain is hard-paused and the
+user has no active task, and shares the key-operation lock with key creation, escrow
+sync, restore import and `erase`. A newly added owner is never started: Brain stays
+hard-paused and the budget starts with admission stopped until it is reconciled.
+Budget ids and users are unique across owners. Every owner's budget carries
+`per_article_bound_micro_cny` (two worst-case calls; PA reserves exactly this per
+article) and a `bound_version` derived from the tariff and ceilings; the value is
+checked, not trusted, by `configure_machine.py`, `bootstrap_host.py` and the runtime.
+
+The worker speaks **protocol 2** only: the PA egress relay adds the fixed header
+`X-PA-Machine-Protocol: 2`; every operation body names its `user_id` (the relay,
+`transport.ts` and PA share one exact allowlist, covered by one shared test fixture);
+PA echoes the user in every reply and `transport.ts` rejects any other value. `claim`
+names the tenant Brain wants to serve, `start / report / publish` carry the `attempt`
+returned by `claim`, `publish` carries `usage` and its digest binds
+`{analysis, usage}`, and the erase channel (`erase_pending`, `erase_receipt`) is the only
+operation without a tenant in its request. A claim reply for another tenant, a reply whose
+`user_id` differs, or a feedback replay page containing any other tenant's event is a
+validation hold; a replay page is rejected as a whole (nothing written, cursor unchanged).
+
+Each tick works for at most one job, taken from the tenants in least-recently-polled
+order (a tenant whose last claim outcome is unknown always goes first and keeps its
+request id). The active job rule is unchanged: one task at a time on the host.
+`max_jobs` is a lifetime ceiling per tenant on journal task records, not a concurrency
+limit. One tenant's budget exhaustion or tariff violation stops only that tenant's
+admission (`cloud_machine_control/admission:<user>`); the global switch
+(`cloud_machine_control/admission`) remains the master gate. On a host with exactly one
+owner both are the same historical record.
+
+### Journal capacity (hard limit 2001)
+
+The machine journal reads its latest state per task in one bounded scan and refuses above
+**2001** state records (`journal_limit`). The limit is not configurable and is the hard
+ceiling for the **sum of all owners'** task records. Empty polls do not count: they live in
+the per-tenant `claim_cursor` table (one row per tenant, overwritten in place, never
+appended to the event journal). Admission rule: before taking any new claim the worker
+requires `task records + claims in unknown state (cursor rows in 'claiming') < 2001`; when
+it would reach the ceiling it takes no new claim, logs
+`{"component":"pa-machine","state":"journal_capacity_reached"}` and reports `limit`.
+Size `max_jobs` per owner so that their sum stays below the ceiling.
+
 ## Model output normalization
 
 Production review (2026-09-28): 4 of 68 automatic analyses failed validation. In every case the model
@@ -64,8 +112,8 @@ Metadata reads are bounded; they do not load all article/result bodies into RAM.
 The claim ID is committed before the request. PA independently fences the one-time
 execution start with a fresh UUID after Brain commits its running marker. A rewind
 of Brain cannot repeat an execution already started in PA. A rewind of PA itself
-requires an operator pause and revocation of old grants before reactivation. Empty polls keep the same request ID without appending more journal entries;
-an uncertain reply is recovered with that same ID. A processor invocation is marked
+requires an operator pause and revocation of old grants before reactivation. Empty polls append nothing to the journal (a per-tenant claim cursor row is overwritten);
+an uncertain reply is recovered with that same request ID for the same tenant. A processor invocation is marked
 before it begins. After restart, an invocation without a durable publication packet
 is reported as outcome-unknown, never implicitly rerun. An existing packet is
 replayed exactly, and only its matching job/digest/receipt counts as PA delivery.

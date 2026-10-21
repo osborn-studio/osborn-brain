@@ -70,7 +70,7 @@ export const PRODUCT_FILES = [
   "src/shadow-review/egress.ts",
   "src/shadow-review/pa-grant.ts",
   "src/shadow-review/pa-queue-binding.ts",
-  ...["transport", "projection", "worker", "processor", "runner", "budget", "models"].map(
+  ...["transport", "projection", "worker", "processor", "runner", "budget", "models", "owners"].map(
     (n) => `src/cloud-machine/${n}.ts`,
   ),
   "src/domain/canonical-identity.ts",
@@ -170,6 +170,9 @@ function validateInventory(root: string, id: string, installedDependency: boolea
   // Releases before the model allow-list (knowledge loop item 10) have no models.ts.
   const precedingModels =
     installedDependency && !Object.hasOwn(m.files, "src/cloud-machine/models.ts");
+  // Releases before multi-owner tenancy (P3-c) have no owners.ts.
+  const precedingOwners =
+    installedDependency && !Object.hasOwn(m.files, "src/cloud-machine/owners.ts");
   const precedingBudgetCli =
     installedDependency && !Object.hasOwn(m.files, "src/cli/brain-machine-budget.ts");
   const precedingJevEgress =
@@ -205,6 +208,7 @@ function validateInventory(root: string, id: string, installedDependency: boolea
         (!precedingMachine || !file.startsWith("src/cloud-machine/")) &&
         (!precedingBudget || file !== "src/cloud-machine/budget.ts") &&
         (!precedingModels || file !== "src/cloud-machine/models.ts") &&
+        (!precedingOwners || file !== "src/cloud-machine/owners.ts") &&
         (!precedingBudgetCli || file !== "src/cli/brain-machine-budget.ts") &&
         (!precedingEgress || file !== "src/local-console/deepseek-egress.ts"),
     ),

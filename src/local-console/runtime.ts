@@ -474,24 +474,39 @@ function components(
         const intakeRoot = config.source_roots[0];
         if (!intakeRoot || !config.provider) throw new Error("invalid_config");
         privateDirectory(intakeRoot);
-        // Interim until the multi-owner worker (spec 7.2): exactly one owner is served.
         const owners = machineOwners(config.cloud_machine);
-        const [only] = owners;
-        if (!only || owners.length !== 1) throw new Error("invalid_config");
-        const budget = only.budget ? new MachineBudget(store, only.budget) : undefined;
+        // Tenant mode (owners[]) scopes every budget record to its user; the legacy scalar form
+        // keeps the historical `runtime` binding until `configure_machine.py migrate-owners`.
+        const tenantMode = config.cloud_machine.owners !== undefined;
+        const budgets = new Map<string, MachineBudget>();
+        for (const owner of owners)
+          if (owner.budget)
+            budgets.set(
+              owner.user,
+              new MachineBudget(store, owner.budget, tenantMode ? owner.user : undefined),
+            );
         const machineWorker = new MachineWorker({
-          owner: only.user,
-          maxJobs: only.max_jobs,
+          owners: owners.map((owner) => {
+            const budget = budgets.get(owner.user);
+            return {
+              user: owner.user,
+              maxJobs: owner.max_jobs,
+              ...(budget
+                ? {
+                    budget: {
+                      status: () => budget.status(),
+                      canStart: () => budget.canStart(),
+                      reconcile: (expected: number, accounted: number, evidence: string) =>
+                        budget.reconcile(expected, accounted, evidence),
+                      markReconciliationRequired: () => budget.markStartup(),
+                      usage: (ref, basis) => budget.jobUsage(ref, basis),
+                      bound: () => budget.articleBound(),
+                    },
+                  }
+                : {}),
+            };
+          }),
           pendingFeedback: config.cloud_machine.pending_feedback ?? false,
-          ...(budget
-            ? {
-                budgetStatus: () => budget.status(),
-                budgetCanStart: () => budget.canStart(),
-                budgetReconcile: (expected: number, accounted: number, evidence: string) =>
-                  budget.reconcile(expected, accounted, evidence),
-                budgetMarkReconciliationRequired: () => budget.markStartup(),
-              }
-            : {}),
           model: config.provider.model,
           store,
           process: machineProcessor({
@@ -501,16 +516,16 @@ function components(
             artifacts,
             reader,
             intakeRoot,
-            ...(budget ? { budget } : {}),
+            budgets: (user) => budgets.get(user),
             producerCommit: config.cloud_machine.producer_commit,
             model: config.provider.model,
           }),
         });
         // A restart may be an old-backup restore. Budgeted runtime never resumes
         // paid work automatically; operator reconciliation precedes resumption.
-        if (budget) {
+        if (budgets.size) {
           // Durable marker: a budget migration requires a reconciliation after the latest start.
-          budget.markStartup();
+          for (const budget of budgets.values()) budget.markStartup();
           machineWorker.requireBudgetReconciliation();
         }
         return machineWorker;

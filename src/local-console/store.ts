@@ -112,6 +112,11 @@ export function controlId(value: unknown): asserts value is string {
   if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(value))
     throw new Error("invalid_read_id");
 }
+/** Bridge record keys may be scoped by a tenant: `runtime:<user>`, `admission:<user>` (spec 7.3). */
+export function bridgeKey(value: unknown): asserts value is string {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,128}(:[A-Za-z0-9_-]{1,64})?$/.test(value))
+    throw new Error("invalid_read_id");
+}
 
 export const STAGES = [
   "snapshot",
@@ -281,6 +286,12 @@ export class LocalConsoleStore {
       // Additive performance indexes; older v4 readers remain compatible. No journal/body rewrite.
       this.#db.run(
         "CREATE INDEX IF NOT EXISTS events_bridge_lookup ON events(json_extract(event_json,'$.aggregate_type'),json_extract(event_json,'$.payload.decision'),json_extract(event_json,'$.aggregate_id'),offset DESC)",
+      );
+      // Per-tenant claim cursors (spec 7.2): additive, one row per tenant overwritten in place, so
+      // empty polls never consume journal capacity. No schema-version change: older readers and
+      // backups stay valid, and the table travels inside the SQLite image.
+      this.#db.run(
+        "CREATE TABLE IF NOT EXISTS claim_cursor (user_id TEXT PRIMARY KEY CHECK(length(user_id)=36), request_id TEXT NOT NULL CHECK(length(request_id)=36), state TEXT NOT NULL CHECK(state IN ('idle','claiming')), updated_at INTEGER NOT NULL) STRICT",
       );
       this.#db.run(
         "CREATE INDEX IF NOT EXISTS events_source_access_lookup ON events(json_extract(event_json,'$.payload.record.version_id'),offset DESC) WHERE json_extract(event_json,'$.aggregate_type')='pa_bridge' AND json_extract(event_json,'$.payload.decision')='source_access'",
@@ -1222,7 +1233,7 @@ export class LocalConsoleStore {
   /** Bounded journal lookup in the existing synchronous FULL transaction/backup domain. */
   latestBridgeRecord(kind: string, id: string): Record<string, unknown> | null {
     controlId(kind);
-    controlId(id);
+    bridgeKey(id);
     const row = this.#budgetRows<{ event_json: string }>(
       "SELECT event_json FROM events WHERE json_extract(event_json,'$.aggregate_type')='pa_bridge' AND json_extract(event_json,'$.payload.decision')=? AND json_extract(event_json,'$.aggregate_id')=? ORDER BY offset DESC LIMIT 1",
       [kind, id],
@@ -1235,7 +1246,7 @@ export class LocalConsoleStore {
   }
   latestBridgeOffset(kind: string, id: string): number | null {
     controlId(kind);
-    controlId(id);
+    bridgeKey(id);
     const row = this.#budgetRows<{ offset: number }>(
       "SELECT offset FROM events WHERE json_extract(event_json,'$.aggregate_type')='pa_bridge' AND json_extract(event_json,'$.payload.decision')=? AND json_extract(event_json,'$.aggregate_id')=? ORDER BY offset DESC LIMIT 1",
       [kind, id],
@@ -1260,6 +1271,42 @@ export class LocalConsoleStore {
       record: JSON.parse(row.event_json).payload.record,
     }));
   }
+  /** A tenant's durable claim attempt; null when the tenant was never polled (or on a read-only old store). */
+  claimCursor(
+    user: string,
+  ): { request_id: string; state: "idle" | "claiming"; updated_at: number } | null {
+    return this.claimCursors().find((c) => c.user_id === user) ?? null;
+  }
+  claimCursors(): {
+    user_id: string;
+    request_id: string;
+    state: "idle" | "claiming";
+    updated_at: number;
+  }[] {
+    try {
+      return this.#budgetRows<{
+        user_id: string;
+        request_id: string;
+        state: "idle" | "claiming";
+        updated_at: number;
+      }>(
+        "SELECT user_id, request_id, state, updated_at FROM claim_cursor ORDER BY updated_at, user_id",
+        [],
+      );
+    } catch {
+      return []; // a read-only store opened on a database that predates the table
+    }
+  }
+  /** Overwrites the tenant's single row. Call inside bridgeTransaction when combined with journal writes. */
+  setClaimCursor(user: string, request_id: string, state: "idle" | "claiming"): void {
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    if (!uuid.test(user) || !uuid.test(request_id) || !["idle", "claiming"].includes(state))
+      throw new Error("invalid_input");
+    this.#db.run(
+      "INSERT INTO claim_cursor(user_id,request_id,state,updated_at) VALUES (?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET request_id=excluded.request_id,state=excluded.state,updated_at=excluded.updated_at",
+      [user, request_id, state, this.#now()],
+    );
+  }
   latestMachineStates(): Record<string, unknown>[] {
     // One bounded scan of metadata, excluding durable empty-poll records. Never materialize source/result payloads.
     const rows = this.#budgetRows<{ event_json: string }>(
@@ -1271,7 +1318,7 @@ export class LocalConsoleStore {
   }
   appendBridgeRecord(kind: string, id: string, record: object): void {
     controlId(kind);
-    controlId(id);
+    bridgeKey(id);
     if (Buffer.byteLength(JSON.stringify(record)) > 2 * 1024 * 1024)
       throw new Error("invalid_input");
     this.#decision("pa_bridge", id, kind, { record: record as JsonObject });

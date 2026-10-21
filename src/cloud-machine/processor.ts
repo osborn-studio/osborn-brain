@@ -20,10 +20,15 @@ export function machineProcessor(options: {
   intakeRoot: string;
   producerCommit: string;
   model: string;
+  /** Legacy single budget (tests and the pre-owners runtime). */
   budget?: MachineBudget;
+  /** The tenant's own budget (spec 7.3). */
+  budgets?: (user: string) => MachineBudget | undefined;
 }) {
   return async (source: PaSource, context: MachineProcessorContext) => {
     if (source.model !== options.model) throw new Error("model_not_configured");
+    const budget = options.budgets?.(source.user_id) ?? options.budget;
+    const ref = { job_id: source.job_id, attempt: source.attempt };
     privateDirectory(options.intakeRoot);
     await context.checkGrant();
     const locator = path.join(options.intakeRoot, `${source.job_id}.md`);
@@ -84,7 +89,7 @@ export function machineProcessor(options: {
                 }
                 try {
                   options.store.bridgeTransaction(() => {
-                    options.budget?.reserve(request);
+                    budget?.reserve(request, ref);
                     hooks.onDispatch();
                   });
                 } catch (error) {
@@ -94,7 +99,7 @@ export function machineProcessor(options: {
               },
             });
             try {
-              options.budget?.settle(request, result);
+              budget?.settle(request, result, ref);
             } catch {
               // The pre-dispatch reserve remains durable. Stop subsequent work;
               // never turn a failed accounting write into a free automatic retry.

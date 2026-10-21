@@ -1,4 +1,4 @@
-import type { MachineBudgetConfig } from "./budget.ts";
+import { type MachineBudgetConfig, validBudgetConfig } from "./budget.ts";
 import { UUID } from "./transport.ts";
 
 /** One tenant served by this host's PA worker (spec 7.1). */
@@ -58,7 +58,9 @@ export function validateOwners(owners: readonly OwnerConfig[]): OwnerConfig[] {
       throw new Error("invalid_config");
     users.add(owner.user);
     if (owner.budget) {
-      if (budgets.has(owner.budget.id)) throw new Error("invalid_config");
+      // Includes the exactness of a declared per_article_bound_micro_cny.
+      if (!validBudgetConfig(owner.budget) || budgets.has(owner.budget.id))
+        throw new Error("invalid_config");
       budgets.add(owner.budget.id);
     }
   }

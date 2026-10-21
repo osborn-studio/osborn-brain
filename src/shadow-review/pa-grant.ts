@@ -26,6 +26,7 @@ export function preparePaJevGrant(options: {
       action: "shadow_check",
       job_id: source.job_id,
       grant_id: grantId,
+      user_id: owner,
     });
     try {
       const g = result?.grant as Record<string, unknown>;
