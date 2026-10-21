@@ -38,6 +38,15 @@ const KEY_BYTES = 32;
 const keyFile = (dir: string, user: string, version: number) =>
   path.join(dir, user, `${version}.key`);
 
+/** Makes directory entries (create, rename, unlink) durable, not only file contents. */
+export function fsyncDirectory(directory: string) {
+  const fd = openSync(directory, constants.O_RDONLY);
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
 /** Overwrite with zeros, flush, unlink (best effort on copy-on-write media; see the runbook). */
 export function shredFile(file: string) {
   let fd: number;
@@ -61,6 +70,7 @@ export function shredFile(file: string) {
     closeSync(fd);
   }
   unlinkSync(file);
+  fsyncDirectory(path.dirname(file));
 }
 
 /**

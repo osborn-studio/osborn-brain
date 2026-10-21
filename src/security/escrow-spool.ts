@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { type DestroyReceipt, EraseError, type EraseOp, type EscrowChannel } from "./erase.ts";
+import { fsyncDirectory } from "./key-store.ts";
 
 /**
  * The host's side of the Mac escrow channel: a spool directory the Mac pull agent reads through
@@ -18,6 +19,7 @@ function atomicWrite(file: string, content: string) {
   const temp = `${file}.${process.pid}.tmp`;
   writeFileSync(temp, content, { mode: 0o600 });
   renameSync(temp, file);
+  fsyncDirectory(path.dirname(file));
 }
 export class SpoolEscrow implements EscrowChannel {
   constructor(

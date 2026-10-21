@@ -148,6 +148,13 @@ export class TombstoneLog {
     } finally {
       closeSync(fd);
     }
+    // The file's own directory entry (first line) must survive a power loss too.
+    const directory = openSync(path.dirname(this.file), "r");
+    try {
+      fsyncSync(directory);
+    } finally {
+      closeSync(directory);
+    }
   }
   /** Idempotent by op_id: the same content returns the existing entry, different content conflicts. */
   append(input: Pick<LocalEntry, "op_id" | "user" | "key_version" | "at">): LocalEntry {
