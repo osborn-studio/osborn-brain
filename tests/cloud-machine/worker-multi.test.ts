@@ -740,3 +740,40 @@ test("at the journal ceiling an unanswered claim can still resolve, while new cl
   expect(await restarted.tick()).toBe("limit"); // a new claim would exceed the ceiling
   expect(f.calls.filter((c) => c.action === "claim" && c.user_id === B)).toHaveLength(0);
 });
+
+test("legacy journal records stay with the owner they belonged to when the owner list changes", async () => {
+  const f = fixture({ queue: [] });
+  // Two historical records written before owners[] (no user), first owner A.
+  for (const n of [1, 2]) {
+    f.store.appendBridgeRecord("cloud_machine_state", jobId(700 + n), {
+      id: jobId(700 + n),
+      phase: "published",
+      job_id: jobId(700 + n),
+    });
+  }
+  await f.worker.tick(); // binds the legacy owner (A, first at the time)
+  expect(f.store.latestBridgeRecord("cloud_machine_legacy_owner", "owner")).toEqual({ user: A });
+  // A is removed and B becomes first: the history must not count against B.
+  f.queue.push({ user: B, id: jobId(2) });
+  const later = f.make({ owners: [{ user: B, maxJobs: 1 }] });
+  expect(await later.tick()).toBe("published");
+  expect(f.processed.at(-1)).toBe(`${B}:${jobId(2)}`);
+});
+
+test("a fence is confirmed only after the drain hook (plaintext purge) succeeded", async () => {
+  const f = fixture({ queue: [] });
+  let purged = 0;
+  const ok = f.make({
+    drainHook: async () => {
+      purged += 1;
+    },
+  });
+  await ok.fenceTenant(A);
+  expect(purged).toBe(1);
+  const failing = f.make({
+    drainHook: async () => {
+      throw new Error("curator_busy");
+    },
+  });
+  await expect(failing.fenceTenant(B)).rejects.toThrow("curator_busy");
+});

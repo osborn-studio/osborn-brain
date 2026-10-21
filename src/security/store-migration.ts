@@ -630,21 +630,35 @@ export function writeJournal(file: string, phase: MigrationJournal["phase"]) {
 }
 
 /** Moves the plaintext tree aside and the sealed tree into place (service stopped, hard paused). */
+/**
+ * Three renames, each safe to repeat: the staged database takes its live name, the plaintext tree
+ * moves aside, the sealed tree moves into place. The state is read from the filesystem, so a run that
+ * stopped between any two renames continues from there instead of needing manual repair.
+ */
 export function switchStores(options: { fromRoot: string; toRoot: string; asideRoot: string }) {
   const { fromRoot, toRoot, asideRoot } = options;
-  if (existsSync(asideRoot)) throw new MigrationError("migration_target_exists");
-  if (!existsSync(path.join(toRoot, DB_NAME))) throw new MigrationError("migration_order");
-  assertSourceStopped(fromRoot);
-  // The database keeps its historical name inside the live tree.
-  renameSync(path.join(toRoot, DB_NAME), path.join(toRoot, "brain.sqlite"));
-  for (const suffix of ["-wal", "-shm"])
-    if (existsSync(path.join(toRoot, `${DB_NAME}${suffix}`)))
-      renameSync(
-        path.join(toRoot, `${DB_NAME}${suffix}`),
-        path.join(toRoot, `brain.sqlite${suffix}`),
-      );
-  renameSync(fromRoot, asideRoot);
-  renameSync(toRoot, fromRoot);
+  const live = existsSync(fromRoot);
+  const staged = existsSync(toRoot);
+  const aside = existsSync(asideRoot);
+  if (live && aside && !staged) return; // finished earlier
+  if (!staged) throw new MigrationError("migration_order");
+  const stagedDb = path.join(toRoot, DB_NAME);
+  if (existsSync(stagedDb)) {
+    // A fresh run (or one stopped before the first rename): the plaintext tree must be idle.
+    if (aside) throw new MigrationError("migration_target_exists");
+    assertSourceStopped(fromRoot);
+    renameSync(stagedDb, path.join(toRoot, "brain.sqlite"));
+    for (const suffix of ["-wal", "-shm"])
+      if (existsSync(path.join(toRoot, `${DB_NAME}${suffix}`)))
+        renameSync(
+          path.join(toRoot, `${DB_NAME}${suffix}`),
+          path.join(toRoot, `brain.sqlite${suffix}`),
+        );
+  } else if (!existsSync(path.join(toRoot, "brain.sqlite"))) {
+    throw new MigrationError("migration_order");
+  }
+  if (!existsSync(asideRoot) && existsSync(fromRoot)) renameSync(fromRoot, asideRoot);
+  if (!existsSync(fromRoot)) renameSync(toRoot, fromRoot);
 }
 
 /** Overwrite + unlink every file under a path (best effort on copy-on-write media), then remove directories. */

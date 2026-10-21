@@ -1,6 +1,14 @@
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { runSealMigration } from "../../src/cli/brain-seal-migrate.ts";
 import { MachineJournal } from "../../src/cloud-machine/worker.ts";
@@ -266,4 +274,33 @@ test("needles come from long string values of content only", async () => {
       (n) => n.includes("SENTINEL") || n.includes("Exact evidence") || n.includes("Synthetic"),
     ),
   ).toBe(true);
+});
+
+test("switch resumes from every point between its renames", async () => {
+  for (const stopAfter of ["staged_renamed", "aside_moved", "complete"] as const) {
+    const { f, keys } = await plaintextHost();
+    const toRoot = `${f.root}.v2`;
+    const aside = `${f.root}.old-plaintext`;
+    buildSealedStore({ fromRoot: f.root, toRoot, finalRoot: f.root, seal: new ContentSeal(keys) });
+    // Reproduce a stop after the given rename by performing the renames by hand.
+    if (stopAfter !== "complete") {
+      renameSync(path.join(toRoot, "brain.v2.sqlite"), path.join(toRoot, "brain.sqlite"));
+      if (stopAfter === "aside_moved") renameSync(f.root, aside);
+    }
+    switchStores({ fromRoot: f.root, toRoot, asideRoot: aside });
+    switchStores({ fromRoot: f.root, toRoot, asideRoot: aside }); // idempotent once finished
+    if (stopAfter === "complete") continue;
+    expect(existsSync(toRoot)).toBe(false);
+    expect(existsSync(path.join(f.root, "brain.sqlite"))).toBe(true);
+    expect(existsSync(path.join(aside, "brain.sqlite"))).toBe(true);
+    // Without any staged tree there is nothing to resume.
+  }
+  const { f } = await plaintextHost();
+  expect(() =>
+    switchStores({
+      fromRoot: f.root,
+      toRoot: `${f.root}.v2`,
+      asideRoot: `${f.root}.old-plaintext`,
+    }),
+  ).toThrow("migration_order");
 });

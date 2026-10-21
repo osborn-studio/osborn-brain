@@ -517,6 +517,18 @@ export class CuratorRuntime {
     }
     return removed;
   }
+  /** Waits for a killed helper to be reaped, then purges; throws if it still cannot (never a silent skip). */
+  async purgeWorkWhenIdle(timeoutMs = 15_000): Promise<number> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      try {
+        return this.purgeWork();
+      } catch (error) {
+        if (Date.now() >= deadline) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+  }
   async #exclusive<T>(action: () => Promise<T>): Promise<T> {
     if (this.#busy || this.#unreaped > 0) throw new Error("output_conflict");
     this.#busy = true;

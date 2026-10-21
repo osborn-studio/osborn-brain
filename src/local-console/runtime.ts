@@ -533,7 +533,14 @@ function components(
             };
           }),
           pendingFeedback: config.cloud_machine.pending_feedback ?? false,
-          ...(sealRuntime ? { isErasing: (user: string) => sealRuntime.isErased(user) } : {}),
+          ...(sealRuntime
+            ? {
+                isErasing: (user: string) => sealRuntime.isErased(user),
+                drainHook: async () => {
+                  await curator.purgeWorkWhenIdle();
+                },
+              }
+            : {}),
           model: config.provider.model,
           store,
           process: machineProcessor({

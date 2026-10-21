@@ -214,9 +214,10 @@ export function machineProcessor(options: {
       // The helper process's intermediates (article Markdown, results, sidecars) do not outlive the task.
       if (seal) {
         try {
-          options.curator.purgeWork();
+          await options.curator.purgeWorkWhenIdle();
         } catch {
-          // A busy helper is cleaned by the next task or at startup; never fail the task for it.
+          // Still unclean after the wait: the next task, the tenant fence (which must succeed in
+          // purging before it confirms) and the start-up sweep clean it; never fail the task for it.
         }
       }
     }

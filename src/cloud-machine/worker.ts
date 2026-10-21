@@ -118,6 +118,8 @@ export interface MachineWorkerOptions {
   budgetReconcile?: (expected: number, accounted: number, evidence: string) => void;
   /** Durable marker that a (new) reconciliation is required; see budget migration. */
   budgetMarkReconciliationRequired?: () => void;
+  /** Runs after a fence drained the tenant's work (e.g. purge the helper's plaintext intermediates). */
+  drainHook?: () => Promise<void>;
   /** True once an erase of the tenant started or finished (op, tombstone): no claim, processing,
    * publication replay or feedback, and its active job is stopped locally. */
   isErasing?: (user: string) => boolean;
@@ -188,9 +190,24 @@ export class MachineWorker {
       },
     ];
   }
-  /** Records without a user predate owners[]: they belong to the first (legacy) owner. */
+  #legacy: string | undefined;
+  /**
+   * Records without a user predate owners[]: they belong to the owner that was first when they were
+   * written. That binding is persisted once (an owner list may later reorder or lose that owner).
+   */
+  #legacyOwner() {
+    if (this.#legacy) return this.#legacy;
+    const store = this.options.store;
+    const saved = store.latestBridgeRecord("cloud_machine_legacy_owner", "owner")?.user;
+    if (typeof saved === "string" && UUID.test(saved)) return (this.#legacy = saved);
+    const first = (this.owners[0] as OwnerOptions).user;
+    // Only worth recording when such records exist; later states always carry their user.
+    if (store.latestMachineStates().some((state) => state.user === undefined))
+      store.appendBridgeRecord("cloud_machine_legacy_owner", "owner", { user: first });
+    return (this.#legacy = first);
+  }
   #userOf(state: State) {
-    return state.user ?? (this.owners[0] as OwnerOptions).user;
+    return state.user ?? this.#legacyOwner();
   }
   #owner(user: string) {
     const owner = this.owners.find((o) => o.user === user);
@@ -325,6 +342,8 @@ export class MachineWorker {
     this.#fenced.add(user);
     this.setClaimsStopped(true, user);
     await this.#idle.catch(() => {});
+    // Plaintext intermediates must be gone before the fence is confirmed (keys cannot erase files).
+    await this.options.drainHook?.();
     const aborted: AbortedJob[] = [];
     for (const state of this.journal.states()) {
       // A tick that was mid-flight already held its task as `tenant_erasing`; both are aborted work.
