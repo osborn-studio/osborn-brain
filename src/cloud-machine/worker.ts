@@ -118,7 +118,8 @@ export interface MachineWorkerOptions {
   budgetReconcile?: (expected: number, accounted: number, evidence: string) => void;
   /** Durable marker that a (new) reconciliation is required; see budget migration. */
   budgetMarkReconciliationRequired?: () => void;
-  /** True while an unfinished `erase_op` exists for the tenant: no claim, processing or feedback. */
+  /** True once an erase of the tenant started or finished (op, tombstone): no claim, processing,
+   * publication replay or feedback, and its active job is stopped locally. */
   isErasing?: (user: string) => boolean;
   store: LocalConsoleStore;
   request?: Request;

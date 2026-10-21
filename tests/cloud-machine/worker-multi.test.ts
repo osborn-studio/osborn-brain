@@ -699,3 +699,17 @@ test("an unfinished erase stops the tenant's active job locally, without PA call
     reason: "tenant_erasing",
   });
 });
+
+test("a completed erase (suppressed tenant) never resumes its active job after a restart", async () => {
+  const f = fixture({ queue: [{ user: B, id: jobId(2) }] });
+  f.worker.journal.transition(null, {
+    id: jobId(100),
+    phase: "claimed",
+    job_id: jobId(1),
+    user: A,
+    attempt: 1,
+  });
+  const restarted = f.make({ isErasing: (u: string) => u === A });
+  expect(await restarted.tick()).toBe("published");
+  expect(f.calls.some((c) => c.user_id === A)).toBe(false);
+});
