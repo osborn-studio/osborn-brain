@@ -8,7 +8,7 @@
     "cloud_machine": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["owner", "producer_commit", "max_jobs"],
+      "required": ["producer_commit"],
       "properties": {
         "owner": {
           "type": "string",
@@ -76,10 +76,113 @@
               "type": "string",
               "pattern": "^https://",
               "maxLength": 2048
+            },
+            "per_article_bound_micro_cny": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        },
+        "owners": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["user", "max_jobs", "budget"],
+            "properties": {
+              "user": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              "max_jobs": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2000
+              },
+              "budget": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "model",
+                  "limit_micro_cny",
+                  "input_micro_cny_per_million",
+                  "output_micro_cny_per_million",
+                  "input_token_ceiling",
+                  "tariff_version",
+                  "tariff_source"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+                  },
+                  "model": {
+                    "enum": ["deepseek-flash", "deepseek-v4-pro"]
+                  },
+                  "limit_micro_cny": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "input_micro_cny_per_million": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "output_micro_cny_per_million": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "input_token_ceiling": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  },
+                  "tariff_version": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "tariff_source": {
+                    "type": "string",
+                    "pattern": "^https://",
+                    "maxLength": 2048
+                  },
+                  "per_article_bound_micro_cny": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
+                  }
+                }
+              }
             }
           }
         }
-      }
+      },
+      "oneOf": [
+        {
+          "required": ["owners"],
+          "properties": {
+            "owners": true,
+            "owner": false,
+            "max_jobs": false,
+            "budget": false
+          }
+        },
+        {
+          "required": ["owner", "max_jobs"],
+          "properties": {
+            "owner": true,
+            "max_jobs": true,
+            "owners": false
+          }
+        }
+      ]
     },
     "provider": {
       "type": "object",

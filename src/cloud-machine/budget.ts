@@ -1,3 +1,4 @@
+import { hashBytes } from "../capture/local-source.ts";
 import type { ProviderExecution, ProviderRequest } from "../local-console/provider.ts";
 import type { LocalConsoleStore } from "../local-console/store.ts";
 import { isBrainModel } from "./models.ts";
@@ -15,8 +16,46 @@ export interface MachineBudgetConfig {
   input_token_ceiling: number;
   tariff_version: string;
   tariff_source: string;
+  /** Derived worst-case spend of one article (two paid calls); exported to PA (spec 7.3).
+   * Not part of the budget identity: adding it never conflicts with a persisted config. */
+  per_article_bound_micro_cny?: number;
 }
 const integer = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) > 0;
+/** Requests use max_tokens 8192, but a truncated response reports one more completion token. */
+export const MAX_REPORTED_OUTPUT_TOKENS = 8193;
+function callCeiling(config: MachineBudgetConfig): bigint {
+  return (
+    (BigInt(config.input_token_ceiling) * BigInt(config.input_micro_cny_per_million) +
+      BigInt(MAX_REPORTED_OUTPUT_TOKENS) * BigInt(config.output_micro_cny_per_million) +
+      999999n) /
+    1000000n
+  );
+}
+/** Worst case of one article: the admission rule reserves two paid calls (see canStart). */
+export function perArticleBound(config: MachineBudgetConfig): number {
+  const value = 2n * callCeiling(config);
+  return value > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(value);
+}
+/** Changes whenever the tariff or ceilings behind the bound change. */
+export function boundVersion(config: MachineBudgetConfig): string {
+  return hashBytes(
+    [
+      "article-bound-v1",
+      config.tariff_version,
+      config.input_micro_cny_per_million,
+      config.output_micro_cny_per_million,
+      config.input_token_ceiling,
+      MAX_REPORTED_OUTPUT_TOKENS,
+    ].join("|"),
+  ).slice(0, 16);
+}
+/** Budget identity: the persisted config record never includes derived fields. */
+export function budgetIdentity(
+  config: MachineBudgetConfig,
+): Omit<MachineBudgetConfig, "per_article_bound_micro_cny"> {
+  const { per_article_bound_micro_cny: _derived, ...identity } = config;
+  return identity;
+}
 export function validBudgetConfig(config: MachineBudgetConfig): boolean {
   return (
     !!config &&
@@ -33,7 +72,9 @@ export function validBudgetConfig(config: MachineBudgetConfig): boolean {
     typeof config.tariff_version === "string" &&
     !!config.tariff_version &&
     typeof config.tariff_source === "string" &&
-    config.tariff_source.startsWith("https://")
+    config.tariff_source.startsWith("https://") &&
+    (config.per_article_bound_micro_cny === undefined ||
+      config.per_article_bound_micro_cny === perArticleBound(config))
   );
 }
 // Every record kind that marks a budget id as used.
@@ -49,10 +90,6 @@ const BUDGET_KINDS = [
 const CALL_STATES = new Set(["reserved", "estimated", "unknown"]);
 const ACTIVE_PHASES = new Set(["claiming", "claimed", "running"]);
 const LEDGER_LIMIT = 200000;
-/** Requests use max_tokens 8192 (pinned by the egress relay), but a response cut off there is
- * reported with one more completion token (observed 2026-09-29). The ledger reserves, admits
- * and settles against the largest count max_tokens can produce; anything above is a violation. */
-export const MAX_REPORTED_OUTPUT_TOKENS = 8193;
 export class MachineBudget {
   constructor(
     readonly store: LocalConsoleStore,
@@ -73,16 +110,19 @@ export class MachineBudget {
         migration &&
         (binding?.migration !== machineDigest(migration) ||
           binding?.previous !== migration.from ||
-          migration.to_config_digest !== machineDigest(config) ||
+          migration.to_config_digest !== machineDigest(budgetIdentity(config)) ||
           !this.store.latestBridgeRecord("machine_budget_closed", String(migration.from)))
       )
         throw new Error("budget_migration_mismatch");
       if (!binding)
         this.store.appendBridgeRecord("machine_budget_binding", "runtime", { id: config.id });
       const prior = this.store.latestBridgeRecord("machine_budget_config", config.id);
-      if (prior && machineDigest(prior) !== machineDigest(config))
+      if (prior && machineDigest(prior) !== machineDigest(budgetIdentity(config)))
         throw new Error("budget_config_conflict");
-      if (!prior) this.store.appendBridgeRecord("machine_budget_config", config.id, { ...config });
+      if (!prior)
+        this.store.appendBridgeRecord("machine_budget_config", config.id, {
+          ...budgetIdentity(config),
+        });
     });
   }
   private amount(input: number, output: number) {
@@ -274,7 +314,7 @@ export function migrateMachineBudget(
   )
     throw new Error("budget_invalid_migration");
   if (!validBudgetConfig(to)) throw new Error("invalid_budget");
-  const toDigest = machineDigest(to);
+  const toDigest = machineDigest(budgetIdentity(to));
   const plan = (): BudgetMigrationResult & { records?: [string, string, object][] } => {
     if (to.id === from) throw new Error("budget_id_reused");
     const binding = store.latestBridgeRecord("machine_budget_binding", "runtime");
@@ -350,7 +390,7 @@ export function migrateMachineBudget(
       records: [
         ["machine_budget_closed", from, { to: to.id, committed: fromCommitted }],
         ["machine_budget_migration", to.id, migration],
-        ["machine_budget_config", to.id, { ...to }],
+        ["machine_budget_config", to.id, { ...budgetIdentity(to) }],
         ["machine_budget_total", to.id, { committed: carried }],
         [
           "machine_budget_binding",

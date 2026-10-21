@@ -139,6 +139,15 @@ class Config(unittest.TestCase):
             self.assertEqual(new[key], old[key])
         self.assertEqual(old["dependencies"]["curator"]["package_root"], "/opt/osborn-brain/release-old/curator")
 
+    def test_owners_form_follows_the_release_and_refuses_mixed_forms(self):
+        old = config()
+        old["cloud_machine"] = {"owners": [{"user": "00000000-0000-4000-8000-00000000000a", "max_jobs": 3}],
+                                "producer_commit": "a" * 40}
+        self.assertEqual(ir.plan_config(old, RELEASE)["cloud_machine"], old["cloud_machine"])
+        old["cloud_machine"]["max_jobs"] = 3
+        with self.assertRaisesRegex(ir.InstallError, "config_owners_mixed"):
+            ir.plan_config(old, RELEASE)
+
     def test_refuses_configs_that_are_not_the_cloud_worker(self):
         cases = {
             "config_provider": lambda c: c.pop("provider"),

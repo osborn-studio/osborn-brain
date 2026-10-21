@@ -18,8 +18,9 @@ import Ajv from "ajv";
 import runtimeSchema from "../../config/local-runtime.schema.json" with { type: "json" };
 import semanticSchema from "../../config/local-semantic-score.schema.json" with { type: "json" };
 import { hashBytes } from "../capture/local-source.ts";
-import { MachineBudget, type MachineBudgetConfig } from "../cloud-machine/budget.ts";
+import { MachineBudget } from "../cloud-machine/budget.ts";
 import type { BrainModel } from "../cloud-machine/models.ts";
+import { type CloudMachineConfig, machineOwners } from "../cloud-machine/owners.ts";
 import { machineProcessor } from "../cloud-machine/processor.ts";
 import { startMachineRunner } from "../cloud-machine/runner.ts";
 import { checkPaEgress } from "../cloud-machine/transport.ts";
@@ -72,13 +73,7 @@ export interface RuntimeConfig {
   independent_backup_root?: string;
   ima_inbox?: ImaInboxConfig;
   shadow_review?: { max_calls: number };
-  cloud_machine?: {
-    owner: string;
-    producer_commit: string;
-    max_jobs: number;
-    pending_feedback?: boolean;
-    budget?: MachineBudgetConfig;
-  };
+  cloud_machine?: CloudMachineConfig;
   provider?: {
     kind: "deepseek-api";
     model: BrainModel;
@@ -196,8 +191,17 @@ export async function readRuntimeConfig(file: string): Promise<RuntimeConfig> {
       config.source_roots.length !== 1)
   )
     throw new Error("invalid_config");
-  if (config.cloud_machine?.budget && config.cloud_machine.budget.model !== config.provider?.model)
-    throw new Error("invalid_config");
+  if (config.cloud_machine) {
+    // Owners (or the legacy scalar form), unique users and budget ids, one tariff model.
+    let owners: ReturnType<typeof machineOwners>;
+    try {
+      owners = machineOwners(config.cloud_machine);
+    } catch {
+      throw new Error("invalid_config");
+    }
+    if (owners.some((o) => o.budget && o.budget.model !== config.provider?.model))
+      throw new Error("invalid_config");
+  }
   // The cloud/unix-egress sandbox has no TypeSafe route; never bypass it with direct fetch.
   if (
     config.shadow_review &&
@@ -470,12 +474,14 @@ function components(
         const intakeRoot = config.source_roots[0];
         if (!intakeRoot || !config.provider) throw new Error("invalid_config");
         privateDirectory(intakeRoot);
-        const budget = config.cloud_machine.budget
-          ? new MachineBudget(store, config.cloud_machine.budget)
-          : undefined;
+        // Interim until the multi-owner worker (spec 7.2): exactly one owner is served.
+        const owners = machineOwners(config.cloud_machine);
+        const [only] = owners;
+        if (!only || owners.length !== 1) throw new Error("invalid_config");
+        const budget = only.budget ? new MachineBudget(store, only.budget) : undefined;
         const machineWorker = new MachineWorker({
-          owner: config.cloud_machine.owner,
-          maxJobs: config.cloud_machine.max_jobs,
+          owner: only.user,
+          maxJobs: only.max_jobs,
           pendingFeedback: config.cloud_machine.pending_feedback ?? false,
           ...(budget
             ? {

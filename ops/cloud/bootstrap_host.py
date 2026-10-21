@@ -89,7 +89,7 @@ LOCAL_CONSOLE = {"schema_version": 1, "port": 43127, "concurrency": 1}
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 SSH_KEY = re.compile(r"^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/]{16,8192}={0,2}$")
 DATA_SIZE = re.compile(r"^[1-9][0-9]{0,4}G$")
-MACHINE_KEYS = {"owner", "producer_commit", "max_jobs", "pending_feedback", "budget"}
+MACHINE_KEYS = {"owner", "owners", "producer_commit", "max_jobs", "pending_feedback", "budget"}
 
 
 def is_dynamic_uid(uid: int) -> bool:
@@ -175,18 +175,29 @@ def _cert_text_ok(value) -> bool:
 
 
 def _machine_ok(value, model) -> bool:
-    if not isinstance(value, dict) or not set(value) <= MACHINE_KEYS or not {"owner", "producer_commit", "max_jobs"} <= set(value):
+    """The first runtime.json's cloud_machine: legacy scalar owner, or owners[] (spec 7.1), never both."""
+    if not isinstance(value, dict) or not set(value) <= MACHINE_KEYS or "producer_commit" not in value:
         return False
-    if not (isinstance(value["owner"], str) and UUID.match(value["owner"])
-            and isinstance(value["producer_commit"], str) and re.fullmatch(r"[0-9a-f]{40}", value["producer_commit"])
-            and cm.positive_int(value["max_jobs"], 2000)):
+    if not (isinstance(value["producer_commit"], str) and re.fullmatch(r"[0-9a-f]{40}", value["producer_commit"])):
         return False
     if "pending_feedback" in value and not isinstance(value["pending_feedback"], bool):
+        return False
+    if "owners" in value:
+        if any(k in value for k in ("owner", "max_jobs", "budget")):
+            return False
+        try:
+            cm.validate_owner_entries(value["owners"], model)
+        except cm.ir.InstallError:  # configure_machine loads its own install_release instance
+            return False
+        return isinstance(value["owners"], list) and 1 <= len(value["owners"]) <= cm.MAX_OWNERS
+    if not {"owner", "max_jobs"} <= set(value):
+        return False
+    if not (isinstance(value["owner"], str) and UUID.match(value["owner"]) and cm.positive_int(value["max_jobs"], 2000)):
         return False
     if "budget" in value:
         try:
             cm.validate_budget(value["budget"])
-        except cm.ir.InstallError:  # configure_machine loads its own install_release instance
+        except cm.ir.InstallError:
             return False
         if value["budget"]["model"] != model:
             return False
@@ -340,6 +351,13 @@ def runtime_problems(config, release: str | None, uid: int | None) -> list[str]:
         problems.append("config_provider")
     if not isinstance(config.get("cloud_machine"), dict):
         problems.append("config_cloud_machine")
+    elif "owners" in config["cloud_machine"]:
+        try:
+            if any(k in config["cloud_machine"] for k in ("owner", "max_jobs", "budget")):
+                raise cm.ir.InstallError("owners_mixed_forms")
+            cm.validate_owner_entries(config["cloud_machine"]["owners"], provider.get("model"))
+        except cm.ir.InstallError:
+            problems.append("config_owners")
     roots = config.get("source_roots")
     if not (isinstance(roots, list) and len(roots) == 1 and isinstance(roots[0], str)):
         problems.append("config_source_roots")  # runtime.ts: a cloud machine has exactly one
