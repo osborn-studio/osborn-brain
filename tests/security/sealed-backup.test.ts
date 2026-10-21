@@ -113,3 +113,16 @@ test("key material can never be part of a backup", async () => {
   writeFileSync(path.join(f.root, "artifacts", "x.key.cms"), "k", { mode: 0o600 });
   expect(() => make()).toThrow();
 });
+
+test("a plaintext source with identical bytes beside a sealed one does not break the backup", async () => {
+  const { f, make } = await host(true);
+  const bytes = Buffer.from(`# T\r\n😀 Exact evidence. ${BODY}\r\n`);
+  await f.store.ingestBytes({
+    bytes,
+    locator: path.join(f.root, "intake", "local-copy.md"),
+    sourceKey: "local:same-article",
+  });
+  const { manifest, manifestPath } = make();
+  expect(manifest.cipher).toBe(true);
+  expect(verifyBackup(manifestPath).backup_id).toBe(manifest.backup_id);
+});

@@ -292,15 +292,22 @@ function sealedSources(
   const wanted = new Map<string, number>();
   for (const row of rows) wanted.set(row.raw_sha256, (wanted.get(row.raw_sha256) ?? 0) + 1);
   for (const [sha, count] of wanted) {
-    const found = manifests.get(sha) ?? [];
-    if (found.length < count) fail("incomplete_backup");
-    for (const { id, byte_length } of found) {
+    // A plaintext snapshot with identical bytes (another source) shares the hash: only the sealed
+    // files are matched against the sealed rows.
+    const sealed = (manifests.get(sha) ?? []).filter(({ id }) => {
+      try {
+        return isSealedFile(readSafe(path.join(base, id, "snapshot", "raw")).subarray(0, 16));
+      } catch {
+        return false;
+      }
+    });
+    if (sealed.length < count) fail("incomplete_backup");
+    for (const { id, byte_length } of sealed) {
       const entry = indexed.get(`sources/${id}/snapshot/raw`);
       if (
         entry?.kind !== "file" ||
         entry.byte_size <= byte_length ||
-        !indexed.has(`sources/${id}/snapshot/manifest.json`) ||
-        !isSealedFile(readSafe(path.join(base, id, "snapshot", "raw")).subarray(0, 16))
+        !indexed.has(`sources/${id}/snapshot/manifest.json`)
       )
         fail("incomplete_backup");
     }

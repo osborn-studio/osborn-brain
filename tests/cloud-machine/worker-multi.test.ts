@@ -671,3 +671,31 @@ test("usage of a failed last job is reported on a later idle tick, not only afte
   expect(await worker.tick()).toBe("limit"); // the job ceiling is reached, yet the evidence goes out
   expect(f.calls.filter((c) => c.action === "usage_report")).toHaveLength(1);
 });
+
+test("an unfinished erase stops the tenant's active job locally, without PA calls, and unblocks the others", async () => {
+  const f = fixture({ queue: [{ user: B, id: jobId(2) }] });
+  f.worker.journal.transition(null, {
+    id: jobId(100),
+    phase: "running",
+    job_id: jobId(1),
+    user: A,
+    attempt: 1,
+  });
+  // A durable packet exists: a normal restart would replay the publication.
+  f.worker.journal.put("publication2", jobId(1), {
+    job_id: jobId(1),
+    user_id: A,
+    attempt: 1,
+    analysis: { x: 1 },
+    usage: { calls: [], total_micro_cny: 0, basis_version: "b" },
+    digest: "d".repeat(64),
+  });
+  const worker = f.make({ isErasing: (u: string) => u === A });
+  expect(await worker.tick()).toBe("published");
+  expect(f.calls.filter((c) => c.action === "publish")).toHaveLength(1);
+  expect(f.calls.some((c) => c.user_id === A)).toBe(false);
+  expect(worker.journal.states().find((s) => s.job_id === jobId(1))).toMatchObject({
+    phase: "held",
+    reason: "tenant_erasing",
+  });
+});

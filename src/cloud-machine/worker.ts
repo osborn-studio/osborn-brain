@@ -618,6 +618,16 @@ export class MachineWorker {
       await this.#feedbackRound(states);
       if (this.#stopping || this.options.store.isPaused()) return "paused";
       let state = states.find((s) => active.has(s.phase));
+      // An unfinished erase fences the tenant before anything else: its active job is stopped locally
+      // (no PA call, no publication replay) so it neither runs nor blocks the other tenants.
+      if (
+        state &&
+        (this.#fenced.has(this.#userOf(state)) || this.options.isErasing?.(this.#userOf(state)))
+      ) {
+        this.journal.transition(state, { ...state, phase: "held", reason: "tenant_erasing" });
+        states = this.journal.states();
+        state = states.find((s) => active.has(s.phase));
+      }
       if (state) {
         const owner = this.#owner(this.#userOf(state));
         // Never allocate a new remote job while stopped; durable publication recovery may finish;
