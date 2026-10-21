@@ -128,6 +128,7 @@ export interface AbortedJob {
   job_id: string;
   attempt: number;
   usage?: MachineUsage;
+  usage_digest?: string;
 }
 
 /** One bounded tick. Restart never invokes a processor whose invocation already began. */
@@ -336,7 +337,7 @@ export class MachineWorker {
       aborted.push({
         job_id: state.job_id,
         attempt,
-        ...(usage && usage.calls.length ? { usage } : {}),
+        ...(usage && usage.calls.length ? { usage, usage_digest: usageDigest(usage) } : {}),
       });
       if (active.has(state.phase))
         this.journal.transition(state, { ...state, phase: "held", reason: "tenant_erasing" });

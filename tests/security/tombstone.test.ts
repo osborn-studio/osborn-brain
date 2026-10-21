@@ -4,6 +4,7 @@ import path from "node:path";
 import {
   BRAIN_NAMESPACE,
   type LedgerRecord,
+  ledgerHash,
   subjectOf,
   verifyWatermark,
 } from "../../src/security/ledger-client.ts";
@@ -110,18 +111,17 @@ function ledgerFor(l: TombstoneLog, extra: { pa?: number } = {}): LedgerRecord[]
   let seq = 0;
   const push = (namespace: string, op_id: string, user: string, log_head_hash: string) => {
     seq += 1;
-    const hash = new Bun.CryptoHasher("sha256").update(`${seq}${prev}${op_id}`).digest("hex");
-    records.push({
+    const base = {
       seq,
       namespace,
       op_id,
       subject: subject(user),
       prev_head_hash: prev,
       log_head_hash,
-      hash,
-      created_at: "2026-10-21T00:00:00.000Z",
-      receipt: `receipt-${seq}`,
-    });
+      created_at: "2026-10-21T00:00:00.123456Z",
+    };
+    const hash = ledgerHash(base);
+    records.push({ ...base, hash, receipt: `receipt-${seq}` });
     prev = hash;
   };
   if (extra.pa) push("pa", op(900), C, "z".repeat(64));
@@ -168,9 +168,21 @@ test("watermark: a ledger that lost a confirmed entry, a broken chain or unequal
   const ledger = ledgerFor(l);
   confirmed(l, ledger);
   expect(() => check(l, ledger.slice(0, 1))).toThrow("watermark_ledger_missing");
-  const broken = ledger.map((r, i) => (i === 1 ? { ...r, prev_head_hash: "x".repeat(64) } : r));
+  const rehash = (r: LedgerRecord) => ({ ...r, hash: ledgerHash(r) });
+  const broken = ledger.map((r, i) =>
+    i === 1 ? rehash({ ...r, prev_head_hash: "x".repeat(64) }) : r,
+  );
   expect(() => check(l, broken)).toThrow("watermark_chain_broken");
-  const forged = ledger.map((r, i) => (i === 1 ? { ...r, log_head_hash: "y".repeat(64) } : r));
+  const forged = ledger.map((r, i) =>
+    i === 1 ? rehash({ ...r, log_head_hash: "y".repeat(64) }) : r,
+  );
+  // A record edited without recomputing the chain hash is itself a broken chain.
+  expect(() =>
+    check(
+      l,
+      ledger.map((r, i) => (i === 1 ? { ...r, subject: "z".repeat(64) } : r)),
+    ),
+  ).toThrow("watermark_chain_broken");
   expect(() => check(l, forged)).toThrow("watermark_local_behind");
   // An in-flight (unconfirmed) local entry is tolerated; the heads are compared on confirmed ones.
   const inflight = log();

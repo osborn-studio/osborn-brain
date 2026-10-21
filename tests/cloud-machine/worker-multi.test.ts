@@ -596,7 +596,9 @@ test("fencing a tenant stops its local work without any PA call and lists the ab
   release();
   const { aborted_jobs } = await fencing;
   expect(await tick).toBe("held");
-  expect(aborted_jobs).toEqual([{ job_id: jobId(1), attempt: 1, usage }]);
+  expect(aborted_jobs).toEqual([
+    { job_id: jobId(1), attempt: 1, usage, usage_digest: usageDigest(usage) },
+  ]);
   expect(f.calls.slice(callsBefore).filter((c) => c.action !== "feedback_pending")).toHaveLength(0);
   expect(worker.journal.states().find((s) => s.job_id === jobId(1))).toMatchObject({
     phase: "held",

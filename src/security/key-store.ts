@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   appendFileSync,
   chmodSync,
@@ -17,7 +18,6 @@ import {
   writeSync,
 } from "node:fs";
 import path from "node:path";
-import { randomBytes } from "node:crypto";
 import { type KeyProvider, SealError, USER_ID } from "./content-seal.ts";
 import { withOperationLock } from "./ops-lock.ts";
 
@@ -40,6 +40,9 @@ const keyFile = (dir: string, user: string, version: number) =>
 export function shredFile(file: string) {
   let fd: number;
   try {
+    try {
+      chmodSync(file, 0o600); // frozen helper files are read-only
+    } catch {}
     fd = openSync(file, constants.O_WRONLY | constants.O_NOFOLLOW);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return;

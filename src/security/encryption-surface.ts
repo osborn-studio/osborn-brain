@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 
 /**
  * The encryption surface of the Brain host (spec 7.4): where user content may live and how each

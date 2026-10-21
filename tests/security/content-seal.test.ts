@@ -11,7 +11,7 @@ import {
   userOfSourceKey,
 } from "../../src/security/content-seal.ts";
 import { FileKeyStore, shredFile } from "../../src/security/key-store.ts";
-import { OperationLocked, acquireOperationLock } from "../../src/security/ops-lock.ts";
+import { acquireOperationLock, OperationLocked } from "../../src/security/ops-lock.ts";
 import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
 
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";

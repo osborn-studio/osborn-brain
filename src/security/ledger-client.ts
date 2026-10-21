@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { TombstoneError, type TombstoneLog } from "./tombstone-log.ts";
 
@@ -45,6 +45,26 @@ export interface LedgerClient {
   }): Promise<LedgerRecord>;
   chain(sinceSeq: number): Promise<LedgerRecord[]>;
 }
+/** Empty-chain head: 64 zeros (ledger contract). */
+export const EMPTY_HEAD = "0".repeat(64);
+/**
+ * The ledger's chain hash: sha256 hex of seq, namespace, op_id, subject, prev_head_hash,
+ * log_head_hash and created_at (UTC ISO-8601 with microseconds and a trailing Z) joined by "\n".
+ */
+export const ledgerHash = (r: Omit<LedgerRecord, "hash" | "receipt" | "replayed">) =>
+  createHash("sha256")
+    .update(
+      [
+        r.seq,
+        r.namespace,
+        r.op_id,
+        r.subject,
+        r.prev_head_hash,
+        r.log_head_hash,
+        r.created_at,
+      ].join("\n"),
+    )
+    .digest("hex");
 export const subjectOf = (indexKey: string, user: string) =>
   createHmac("sha256", indexKey).update(`pa-personal-v1:${user}`).digest("hex");
 
@@ -122,7 +142,8 @@ export function httpLedger(config: LedgerConfig, fetcher: typeof fetch = fetch):
         expected_prev_head_hash: input.expected_prev_head_hash,
         log_head_hash: input.log_head_hash,
       });
-      const record = data.record as LedgerRecord | undefined;
+      // The server reports a replay with replayed:true next to the original record.
+      const record = (data.record ?? data) as LedgerRecord | undefined;
       if (
         !record ||
         record.op_id !== input.op_id ||
@@ -134,9 +155,21 @@ export function httpLedger(config: LedgerConfig, fetcher: typeof fetch = fetch):
       return record;
     },
     async chain(sinceSeq) {
-      const data = await call("tombstone_chain", { since_seq: sinceSeq });
-      if (!Array.isArray(data.records)) throw new LedgerError("LEDGER_INVALID");
-      return data.records as LedgerRecord[];
+      // The ledger returns at most 200 entries per call; page by since_seq until not truncated.
+      const all: LedgerRecord[] = [];
+      let since = sinceSeq;
+      for (let page = 0; page < 10_000; page++) {
+        const data = await call("tombstone_chain", { since_seq: since });
+        if (!Array.isArray(data.entries) || typeof data.truncated !== "boolean")
+          throw new LedgerError("LEDGER_INVALID");
+        const entries = data.entries as LedgerRecord[];
+        all.push(...entries);
+        if (!data.truncated) return all;
+        const last = entries.at(-1);
+        if (!last || last.seq <= since) throw new LedgerError("LEDGER_INVALID");
+        since = last.seq;
+      }
+      throw new LedgerError("LEDGER_INVALID");
     },
   };
 }
@@ -172,6 +205,8 @@ export function verifyWatermark(input: {
     throw error;
   }
   const chain = [...input.ledger].sort((a, b) => a.seq - b.seq);
+  for (const record of chain)
+    if (record.hash !== ledgerHash(record)) throw new WatermarkError("watermark_chain_broken");
   for (let i = 1; i < chain.length; i++) {
     const record = chain[i];
     const previous = chain[i - 1];

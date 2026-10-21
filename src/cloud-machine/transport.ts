@@ -156,11 +156,16 @@ export function validatePaRequest(input: Record<string, unknown>) {
     for (const job of input.aborted_jobs) {
       if (
         !plainObject(job) ||
-        !(sameKeys(job, ["job_id", "attempt"]) || sameKeys(job, ["job_id", "attempt", "usage"])) ||
+        !(
+          sameKeys(job, ["job_id", "attempt"]) ||
+          // PA rejects a usage without its independent digest (sha256 of canonical_json(usage)).
+          (sameKeys(job, ["job_id", "attempt", "usage", "usage_digest"]) &&
+            validUsage(job.usage) &&
+            job.usage_digest === usageDigest(job.usage))
+        ) ||
         typeof job.job_id !== "string" ||
         !UUID.test(job.job_id) ||
-        !uint(job.attempt, 1, 1000) ||
-        ("usage" in job && !validUsage(job.usage))
+        !uint(job.attempt, 1, 1000)
       )
         throw invalid();
     }

@@ -169,7 +169,8 @@
             ],
             "total_micro_cny": 120,
             "basis_version": "366b3185e9b6b621"
-          }
+          },
+          "usage_digest": "1348fe52b5f600fc2d6f08f00475d6c6b2e2769a29c267be905faaa62cc72aa5"
         }
       ]
     }
@@ -532,7 +533,8 @@
               "calls": [],
               "total_micro_cny": 3,
               "basis_version": "v"
-            }
+            },
+            "usage_digest": "0000000000000000000000000000000000000000000000000000000000000000"
           }
         ]
       }
@@ -576,6 +578,73 @@
     {
       "name": "not an object",
       "body": [1]
+    },
+    {
+      "name": "erase_receipt aborted usage without digest",
+      "body": {
+        "action": "erase_receipt",
+        "op_id": "66666666-6666-4666-8666-666666666666",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "seq": 7,
+        "log_head_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "receipt": "55555555-5555-4555-8555-555555555555",
+        "aborted_jobs": [
+          {
+            "job_id": "22222222-2222-4222-8222-222222222222",
+            "attempt": 1,
+            "usage": {
+              "calls": [
+                {
+                  "input_tokens": 10,
+                  "output_tokens": 5,
+                  "cost_micro_cny": 120
+                },
+                {
+                  "input_tokens": 0,
+                  "output_tokens": 0,
+                  "cost_micro_cny": 0
+                }
+              ],
+              "total_micro_cny": 120,
+              "basis_version": "366b3185e9b6b621"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "erase_receipt aborted usage wrong digest",
+      "body": {
+        "action": "erase_receipt",
+        "op_id": "66666666-6666-4666-8666-666666666666",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "seq": 7,
+        "log_head_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "receipt": "55555555-5555-4555-8555-555555555555",
+        "aborted_jobs": [
+          {
+            "job_id": "22222222-2222-4222-8222-222222222222",
+            "attempt": 1,
+            "usage": {
+              "calls": [
+                {
+                  "input_tokens": 10,
+                  "output_tokens": 5,
+                  "cost_micro_cny": 120
+                },
+                {
+                  "input_tokens": 0,
+                  "output_tokens": 0,
+                  "cost_micro_cny": 0
+                }
+              ],
+              "total_micro_cny": 120,
+              "basis_version": "366b3185e9b6b621"
+            },
+            "usage_digest": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        ]
+      }
     }
   ]
 }

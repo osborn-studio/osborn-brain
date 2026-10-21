@@ -25,6 +25,11 @@ export interface MachineFixtureOptions {
   summary?: string;
   /** Opens the sealed intake directory `<root>/sealed` (spec 7.4). */
   sealedIntake?: boolean;
+  /**
+   * Lay the runtime out like the cloud host: `<tmp>/state` with sources, artifacts, curator-work,
+   * intake (sealed) ..., and the plaintext source intake beside it.
+   */
+  runtimeLayout?: boolean;
   /** Pre-record the PA source in the machine journal (a worker normally does this itself). */
   journalSource?: boolean;
 }
@@ -34,17 +39,27 @@ export function machineFixture(
 ) {
   const body = options.body ?? "# Synthetic article\r\n😀 Exact evidence.\r\n";
   const summary = options.summary ?? "Synthetic summary";
-  const root = temporaryDirectory("brain-cloud-processor-");
-  cleanup(() => rmSync(root, { recursive: true, force: true }));
+  const base = temporaryDirectory("brain-cloud-processor-");
+  cleanup(() => rmSync(base, { recursive: true, force: true }));
+  const runtime = options.runtimeLayout === true;
+  const root = runtime ? path.join(base, "state") : base;
+  const workName = runtime ? "curator-work" : "work";
+  const sealedName = runtime ? "intake" : "sealed";
+  if (runtime) {
+    mkdirSync(root, { mode: 0o700 });
+    mkdirSync(path.join(base, "plain-intake"), { mode: 0o700 });
+    for (const name of ["receipts", "logs", "config", "backups", "provider-work"])
+      mkdirSync(path.join(root, name), { mode: 0o700 });
+  }
   for (const name of [
-    "intake",
+    ...(runtime ? [] : ["intake"]),
     "sources",
-    "work",
+    workName,
     "artifacts",
-    ...(options.sealedIntake ? ["sealed"] : []),
+    ...(options.sealedIntake ? [sealedName] : []),
   ])
     mkdirSync(path.join(root, name), { mode: 0o700 });
-  const intakeRoot = path.join(root, "intake");
+  const intakeRoot = runtime ? path.join(base, "plain-intake") : path.join(root, "intake");
   const store = new LocalConsoleStore({
     path: path.join(root, "brain.sqlite"),
     snapshots: path.join(root, "sources"),
@@ -60,7 +75,7 @@ export function machineFixture(
     pythonPath: fixturePython(),
     packageRoot: CURATOR_FIXTURE_ROOT,
     releaseManifest: CURATOR_FIXTURE_MANIFEST,
-    workRoot: path.join(root, "work"),
+    workRoot: path.join(root, workName),
     artifactRoot: path.join(root, "artifacts"),
     snapshotRoot: path.join(root, "sources"),
     sourceRoots: [intakeRoot],
@@ -165,6 +180,7 @@ export function machineFixture(
     },
   };
   return {
+    base,
     root,
     store,
     source,
@@ -177,7 +193,7 @@ export function machineFixture(
       provider,
       reader: new ArticleReader(store, artifacts),
       intakeRoot,
-      ...(options.sealedIntake ? { sealedIntakeRoot: path.join(root, "sealed") } : {}),
+      ...(options.sealedIntake ? { sealedIntakeRoot: path.join(root, sealedName) } : {}),
       producerCommit: "a".repeat(40),
       model: "deepseek-flash",
     },

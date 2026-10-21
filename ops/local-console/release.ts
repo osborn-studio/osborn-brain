@@ -27,6 +27,7 @@ const SECURITY_FILES = [
   "tombstone-log",
   "ledger-client",
   "surface-scan",
+  "store-migration",
 ].map((n) => `src/security/${n}.ts`);
 export const PRODUCT_FILES = [
   "package.json",
@@ -34,6 +35,7 @@ export const PRODUCT_FILES = [
   "src/cli/brain-local-runtime.ts",
   // Operator budget migration CLI (ops/cloud/configure_machine.py --migrate-budget-file).
   "src/cli/brain-machine-budget.ts",
+  "src/cli/brain-seal-migrate.ts",
   ...[
     "app.ts",
     "cli.ts",
@@ -223,6 +225,7 @@ function validateInventory(root: string, id: string, installedDependency: boolea
         (!precedingModels || file !== "src/cloud-machine/models.ts") &&
         (!precedingOwners || file !== "src/cloud-machine/owners.ts") &&
         (!precedingSecurity || !SECURITY_FILES.includes(file)) &&
+        (!precedingSecurity || file !== "src/cli/brain-seal-migrate.ts") &&
         (!precedingBudgetCli || file !== "src/cli/brain-machine-budget.ts") &&
         (!precedingEgress || file !== "src/local-console/deepseek-egress.ts"),
     ),

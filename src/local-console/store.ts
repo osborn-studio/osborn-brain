@@ -2,7 +2,6 @@ import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, lstatSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import path from "node:path";
-import { activeSeal, isSealedValue, SealError, userOfSourceKey } from "../security/content-seal.ts";
 import {
   classifySnapshots,
   hashBytes,
@@ -21,6 +20,7 @@ import {
   parseEventId,
   validateLedgerEvent,
 } from "../domain/event-ledger.ts";
+import { activeSeal, isSealedValue, SealError, userOfSourceKey } from "../security/content-seal.ts";
 import { imaSourceKey, parseImaMarkdown } from "./ima-source.ts";
 import type { InboxItem, InboxRecord, InboxScanStatus } from "./inbox-types.ts";
 import type {

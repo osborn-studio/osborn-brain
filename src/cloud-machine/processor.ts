@@ -9,13 +9,13 @@ import {
 } from "node:fs";
 import path from "node:path";
 import type { ArtifactStore } from "../local-console/artifacts.ts";
-import { activeSeal } from "../security/content-seal.ts";
 import { type CuratorRuntime, createOnly } from "../local-console/curation.ts";
 import { privateDirectory } from "../local-console/instance-lock.ts";
 import { ArticlePipeline } from "../local-console/pipeline.ts";
 import type { PipelineProvider, ProviderEnvelope } from "../local-console/provider.ts";
 import type { ArticleReader } from "../local-console/reader.ts";
 import type { LocalConsoleStore } from "../local-console/store.ts";
+import { activeSeal } from "../security/content-seal.ts";
 import type { MachineBudget } from "./budget.ts";
 import { type PaSource, projectMachineAnalysis } from "./projection.ts";
 import type { MachineProcessorContext } from "./worker.ts";

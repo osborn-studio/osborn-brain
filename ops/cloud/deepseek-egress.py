@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Fixed DeepSeek relay. One socket-activated Unix connection at a time; Linux only."""
 import argparse
+import hashlib
 import http.client
 import http.server
 import json
@@ -135,6 +136,11 @@ def _uint(value, low=0, high=2**53 - 1):
     return type(value) is int and low <= value <= high
 
 
+def usage_digest(usage):
+    """sha256(canonical_json(usage)): sorted keys, no whitespace (same bytes as transport.ts usageDigest)."""
+    return hashlib.sha256(json.dumps(usage, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
+
+
 def valid_usage(usage):
     """usage: {calls:[{input_tokens, output_tokens, cost_micro_cny}], total_micro_cny, basis_version} (spec 4)."""
     if not isinstance(usage, dict) or set(usage) != {'calls', 'total_micro_cny', 'basis_version'}:
@@ -200,11 +206,11 @@ def validate_pa_request(obj):
         if not isinstance(jobs, list) or len(jobs) > 2001:
             raise ValueError('invalid_request')
         for job in jobs:
-            if not isinstance(job, dict) or not {'job_id', 'attempt'} <= set(job) <= {'job_id', 'attempt', 'usage'}:
+            if not isinstance(job, dict) or set(job) not in ({'job_id', 'attempt'}, {'job_id', 'attempt', 'usage', 'usage_digest'}):
                 raise ValueError('invalid_request')
             if not isinstance(job['job_id'], str) or not UUID_PATTERN.fullmatch(job['job_id']) or not _uint(job['attempt'], 1, 1000):
                 raise ValueError('invalid_request')
-            if 'usage' in job and not valid_usage(job['usage']):
+            if 'usage' in job and (not valid_usage(job['usage']) or job['usage_digest'] != usage_digest(job['usage'])):
                 raise ValueError('invalid_request')
     return obj
 

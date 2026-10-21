@@ -1,4 +1,4 @@
-import { closeSync, openSync, readdirSync, readSync, lstatSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
 import path from "node:path";
 
 /** Byte-level search for planted sentinels over a file tree and SQLite database/WAL files (CI and field checks). */

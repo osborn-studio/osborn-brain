@@ -14,6 +14,7 @@ import path from "node:path";
 import Ajv from "ajv";
 import artifactSchema from "../../config/local-curation-artifact.schema.json" with { type: "json" };
 import { hashBytes, type SourceSnapshot, verifySnapshot } from "../capture/local-source.ts";
+import { activeSeal, isSealedFile, SealError } from "../security/content-seal.ts";
 import {
   type Coverage,
   CURATOR_PACKAGE,
@@ -30,7 +31,6 @@ import {
   syncDirectory,
   validateCuratorResult,
 } from "./curation.ts";
-import { activeSeal, isSealedFile, SealError } from "../security/content-seal.ts";
 import { type ProviderEnvelope, validateProviderEnvelope } from "./provider.ts";
 import {
   buildQuoteCatalog,
