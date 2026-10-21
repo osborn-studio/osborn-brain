@@ -420,6 +420,22 @@ class UserKeyEscrow(unittest.TestCase):
                 bp.serve_escrow(fetcher, keys, key, dest)
             self.assertTrue((keys / USER_B / "2.key.cms").is_file())
 
+    def test_acknowledged_state_is_durable_down_to_the_directory(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            key, cert = keypair(root)
+            host = host_with_keys(root, cert)
+            keys = root / "k"
+            bp.sync_user_keys(bp.LocalFetcher(host), keys)
+            synced = []
+            real = bp.fsync_dir
+            with mock.patch.object(bp, "fsync_dir", side_effect=lambda p: (synced.append(pathlib.Path(p)), real(p))[1]):
+                bp.write_private(root / "x.json", b"{}")
+                bp._destroy_user_key(keys, key, OP, USER_A, 2, CHALLENGE, bp._now)
+            self.assertIn(root, synced)                     # the renamed file's directory
+            self.assertGreaterEqual(synced.count(keys), 2)   # key unlinks, then the erased-user marker
+
     def test_tat_reads_complete_files_in_chunks(self):
         data = bytes(range(256)) * 200  # 51 200 bytes: three chunks of at most 18 000
         calls = []

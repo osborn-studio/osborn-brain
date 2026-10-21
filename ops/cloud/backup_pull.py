@@ -205,8 +205,9 @@ def _destroy_user_key(keys: P, signing_key: P, op_id: str, user: str, key_versio
                     os.fsync(f.fileno())
             copy.unlink()
         folder.rmdir()
+        fsync_dir(keys)
     erased[user] = {"op_id": op_id, "destroyed_at": destroyed_at}
-    write_private(keys / ERASED_FILE, json.dumps(erased, sort_keys=True).encode())
+    write_private(keys / ERASED_FILE, json.dumps(erased, sort_keys=True).encode())  # durable before the receipt is signed
     body = {"op_id": op_id, "user": user, "key_version": key_version, "challenge": challenge, "destroyed_at": destroyed_at}
     return {**body, "signature": sign_destroy(signing_key, body)}
 
@@ -248,6 +249,7 @@ def _serve_escrow(fetcher, keys: P, signing_key: P, dest: P | None) -> dict:
         fail("escrow_dest_required")  # the erase intent must have a durable Mac copy before anything is destroyed
     home = keys_home(dest)
     (home / "erase-ops").mkdir(mode=0o700, exist_ok=True)
+    fsync_dir(home)
     acked = set(fetcher.listdir(f"{SPOOL_REMOTE}/acks"))
     # 1. Every operation record is stored durably and ACKNOWLEDGED (by hash) before any key is touched:
     #    the host proceeds to destroy only after it sees the ack for its final record.
@@ -411,6 +413,15 @@ def bun_verify(manifest: P, repo: P = REPO, verifier: P | None = None) -> dict:
     return json.loads(result.stdout.strip().splitlines()[-1])
 
 
+def fsync_dir(path: P) -> None:
+    """Make directory entries (a rename, an unlink, a new file) durable, not just the file contents."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def write_private(path: P, body: bytes) -> None:
     temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -419,6 +430,7 @@ def write_private(path: P, body: bytes) -> None:
         f.flush()
         os.fsync(f.fileno())
     os.replace(temp, path)
+    fsync_dir(path.parent)
 
 
 @contextlib.contextmanager
