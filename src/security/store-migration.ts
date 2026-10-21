@@ -701,12 +701,28 @@ export function destroyPlaintext(options: {
   asideRoot: string;
   alsoDestroy: string[];
   scanRoots: string[];
+  /**
+   * Resume state: the search fragments (short windows of the old plaintext) are written here, 0600,
+   * before the first deletion and shredded after a clean scan. If the command stops half way, the
+   * rerun still has the material to finish cleaning and to verify the survivors.
+   */
+  needleFile?: string;
 }): DestroyReport {
-  const needles = plaintextNeedles(options.asideRoot);
+  let needles: string[];
+  if (options.needleFile && existsSync(options.needleFile)) {
+    needles = JSON.parse(readFileSync(options.needleFile, "utf8")) as string[];
+  } else {
+    needles = existsSync(path.join(options.asideRoot, "brain.sqlite"))
+      ? plaintextNeedles(options.asideRoot)
+      : [];
+    if (options.needleFile)
+      writeFileSync(options.needleFile, JSON.stringify(needles), { mode: 0o600 });
+  }
   let destroyed = 0;
   for (const target of [options.asideRoot, ...options.alsoDestroy])
     destroyed += destroyTree(target);
   const hits = scanForNeedles(options.scanRoots, needles);
   if (hits.length) throw new MigrationError("migration_plaintext_found", hits[0]?.file);
+  if (options.needleFile) shredFile(options.needleFile);
   return { destroyed, needles: needles.length, survivors_scanned: options.scanRoots };
 }

@@ -304,7 +304,7 @@ MAC$  # every pulled export *.cms from before the migration is plaintext history
 
 The new store is built beside the old one (`brain.v2.sqlite`, `state.v2/`): the append-only tables cannot be
 rewritten in place. `destroy` overwrites and unlinks the old tree, internal backups, exports and rollback copies,
-then scans the survivors for fragments of the old plaintext (held in memory only); any hit fails the step. After
+then scans the survivors for fragments of the old plaintext; any hit fails the step. The fragments (short windows of the old text) are written 0600 to `seal-migration.needles` beside `state/` before the first deletion so a stopped `destroy` can be rerun, and shredded after a clean scan. After
 `switch` there is no way back to plaintext.
 
 ### Erase

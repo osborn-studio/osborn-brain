@@ -88,6 +88,7 @@ export function runSealMigration(args: readonly string[]): { exitCode: number; o
         asideRoot: aside,
         alsoDestroy: repeated.get("--also") ?? [],
         scanRoots: repeated.get("--scan") ?? [root],
+        needleFile: path.join(data, "seal-migration.needles"),
       });
       writeJournal(journal, "destroyed");
     }

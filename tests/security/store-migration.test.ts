@@ -18,6 +18,7 @@ import { FileKeyStore } from "../../src/security/key-store.ts";
 import {
   buildSealedStore,
   destroyPlaintext,
+  destroyTree,
   plaintextNeedles,
   switchStores,
   verifySealedStore,
@@ -303,4 +304,40 @@ test("switch resumes from every point between its renames", async () => {
       asideRoot: `${f.root}.old-plaintext`,
     }),
   ).toThrow("migration_order");
+});
+
+test("destroy resumes after a stop part way and still verifies the survivors", async () => {
+  const { f, keys, keysRoot } = await plaintextHost();
+  const toRoot = `${f.root}.v2`;
+  buildSealedStore({ fromRoot: f.root, toRoot, finalRoot: f.root, seal: new ContentSeal(keys) });
+  const aside = `${f.root}.old-plaintext`;
+  switchStores({ fromRoot: f.root, toRoot, asideRoot: aside });
+  const extra = path.join(f.base, "extra2");
+  mkdirSync(extra);
+  const copy = path.join(extra, "export.bin");
+  const [dir] = readdirSync(path.join(aside, "sources"));
+  writeFileSync(copy, readFileSync(path.join(aside, "sources", dir ?? "", "snapshot", "raw")));
+  const needleFile = path.join(f.base, "needles.json");
+  // First run stops after the old tree is gone but before the extra copy is removed: simulated by
+  // destroying the tree by hand once the needles are on disk.
+  const needles = plaintextNeedles(aside);
+  writeFileSync(needleFile, JSON.stringify(needles), { mode: 0o600 });
+  destroyTree(aside);
+  const report = destroyPlaintext({
+    asideRoot: aside,
+    alsoDestroy: [copy],
+    scanRoots: [f.root, keysRoot, extra],
+    needleFile,
+  });
+  expect(report.needles).toBe(needles.length);
+  expect(existsSync(copy)).toBe(false);
+  expect(existsSync(needleFile)).toBe(false); // the fragments themselves are shredded after the clean scan
+  // A surviving copy that cannot be listed is still found on the rerun, and the file is kept for the next try.
+  writeFileSync(path.join(extra, "late-copy"), `x${BODY}`.padEnd(80, "-"));
+  const again = path.join(f.base, "needles2.json");
+  writeFileSync(again, JSON.stringify([`x${BODY}`.padEnd(40, "-")]), { mode: 0o600 });
+  expect(() =>
+    destroyPlaintext({ asideRoot: aside, alsoDestroy: [], scanRoots: [extra], needleFile: again }),
+  ).toThrow("migration_plaintext_found");
+  expect(existsSync(again)).toBe(true);
 });
