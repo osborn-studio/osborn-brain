@@ -244,6 +244,10 @@ def serve_escrow(fetcher, keys: P, signing_key: P, dest: P | None = None) -> dic
 
 
 def _serve_escrow(fetcher, keys: P, signing_key: P, dest: P | None) -> dict:
+    if dest is None:
+        fail("escrow_dest_required")  # the erase intent must have a durable Mac copy before anything is destroyed
+    home = keys_home(dest)
+    (home / "erase-ops").mkdir(mode=0o700, exist_ok=True)
     served = []
     for name in sorted(fetcher.listdir(f"{SPOOL_REMOTE}/requests")):
         if not re.fullmatch(r"[0-9a-f-]{36}\.json", name):
@@ -252,17 +256,18 @@ def _serve_escrow(fetcher, keys: P, signing_key: P, dest: P | None) -> dict:
         if name in fetcher.listdir(f"{SPOOL_REMOTE}/receipts"):
             continue
         request = json.loads(fetcher.read_bytes(f"{SPOOL_REMOTE}/requests/{name}"))
+        # The operation record (challenge, key version, aborted-job evidence) is copied FIRST.
+        if name not in fetcher.listdir(f"{SPOOL_REMOTE}/ops"):
+            fail("escrow_op_missing")
+        write_private(home / "erase-ops" / name, fetcher.read_bytes(f"{SPOOL_REMOTE}/ops/{name}"))
         receipt = _destroy_user_key(keys, signing_key, request["op_id"], request["user"], request["key_version"], request["challenge"], _now)
         fetcher.write_text(receipt_name, json.dumps(receipt, sort_keys=True))
         served.append(request["op_id"])
-    if dest is not None:
-        home = keys_home(dest)
-        for name in fetcher.listdir(f"{SPOOL_REMOTE}/ops"):
-            if re.fullmatch(r"[0-9a-f-]{36}\.json", name):
-                (home / "erase-ops").mkdir(mode=0o700, exist_ok=True)
-                write_private(home / "erase-ops" / name, fetcher.read_bytes(f"{SPOOL_REMOTE}/ops/{name}"))
-        if "tombstones.log" in fetcher.listdir(SPOOL_REMOTE):
-            write_private(home / "tombstones.log", fetcher.read_bytes(f"{SPOOL_REMOTE}/tombstones.log"))
+    for name in fetcher.listdir(f"{SPOOL_REMOTE}/ops"):
+        if re.fullmatch(r"[0-9a-f-]{36}\.json", name):
+            write_private(home / "erase-ops" / name, fetcher.read_bytes(f"{SPOOL_REMOTE}/ops/{name}"))
+    if "tombstones.log" in fetcher.listdir(SPOOL_REMOTE):
+        write_private(home / "tombstones.log", fetcher.read_bytes(f"{SPOOL_REMOTE}/tombstones.log"))
     return {"status": "escrow_served", "served": served}
 
 
@@ -590,7 +595,7 @@ def main(argv: list[str]) -> int:
     se = sub.add_parser("serve-escrow")
     se.add_argument("--key", required=True)
     se.add_argument("--keys", default=default_keys)
-    se.add_argument("--dest")
+    se.add_argument("--dest", default=str(P.home() / ".osborn/brain-cloud-backup/escrow-state"))
     sub.choices["pull"].add_argument("--dest", required=True)
     sub.choices["pull"].add_argument("--keep", type=int, default=30)
     sub.choices["pull"].add_argument("--verifier", help="bundled backup-verifier.js (used instead of --repo)")
@@ -605,7 +610,7 @@ def main(argv: list[str]) -> int:
         elif a.mode == "destroy-user-key":
             result = {"status": "key_destroyed", **destroy_user_key(P(a.keys), P(a.key).absolute(), a.op_id, a.user, a.key_version, a.challenge)}
         elif a.mode == "serve-escrow":
-            result = serve_escrow(TatFetcher(), P(a.keys), P(a.key).absolute(), P(a.dest) if a.dest else None)
+            result = serve_escrow(TatFetcher(), P(a.keys), P(a.key).absolute(), P(a.dest))
         elif a.mode == "pull":
             verifier = P(a.verifier).absolute() if a.verifier else None
             result = pull(TatFetcher(), P(a.dest), P(a.key), P(a.cert), a.keep,

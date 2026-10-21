@@ -182,16 +182,19 @@ test("PA refusing the receipt keeps the op open", async () => {
   expect(h.ops.isErasing(A)).toBe(false);
 });
 
-test("erase needs PA's pending op and an existing key; unknown ops are refused", async () => {
+test("erase needs PA's pending op; a tenant that never had a key still erases; unknown ops are refused", async () => {
   const h = harness();
   await expect(h.runner.erase(A)).rejects.toThrow("erase_not_requested");
-  h.request("cccccccc-cccc-4ccc-8ccc-cccccccccccc", 3);
-  await expect(h.runner.erase("cccccccc-cccc-4ccc-8ccc-cccccccccccc")).rejects.toThrow(
-    "erase_no_key",
-  );
+  const never = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  h.request(never, 3);
+  const op = await h.runner.erase(never);
+  expect(op.key_version).toBe(1);
+  expect(op.steps.map((s) => s.step)).toEqual([0, 1, 2, 3, 4]);
+  expect(h.ledger.records.filter((r) => r.namespace === "brain")).toHaveLength(1);
   await expect(h.runner.resume(opId(77))).rejects.toThrow("erase_unknown_op");
   await expect(h.runner.erase("not-a-user")).rejects.toThrow(EraseError);
-  expect(h.ops.all()).toHaveLength(0);
+  expect(h.ops.all()).toHaveLength(1);
+  expect(h.keys.exists(A)).toBe(true);
 });
 
 test("erase shares the operation lock with key creation, import and remove-owner", async () => {

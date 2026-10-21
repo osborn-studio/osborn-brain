@@ -407,6 +407,15 @@ class UserKeyEscrow(unittest.TestCase):
             self.assertEqual((dest / "tombstones.log").read_text(), "line\n")
             self.assertTrue((dest / "erase-ops" / f"{OP}.json").is_file())
             self.assertEqual(bp.serve_escrow(fetcher, keys, key, dest)["served"], [])
+            # No durable destination, or no operation record on the spool: nothing is destroyed.
+            other = "00000000-0000-4000-8000-000000000002"
+            (host / "escrow" / "spool" / "requests" / f"{other}.json").write_text(
+                json.dumps({"op_id": other, "user": USER_B, "key_version": 2, "challenge": CHALLENGE}))
+            with self.assertRaisesRegex(bp.PullError, "escrow_dest_required"):
+                bp.serve_escrow(fetcher, keys, key, None)
+            with self.assertRaisesRegex(bp.PullError, "escrow_op_missing"):
+                bp.serve_escrow(fetcher, keys, key, dest)
+            self.assertTrue((keys / USER_B / "2.key.cms").is_file())
 
     def test_tat_reads_complete_files_in_chunks(self):
         data = bytes(range(256)) * 200  # 51 200 bytes: three chunks of at most 18 000

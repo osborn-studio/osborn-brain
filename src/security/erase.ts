@@ -215,8 +215,13 @@ export class EraseRunner {
     if (!pending) throw new EraseError("erase_not_requested");
     const done = this.deps.ops.get(pending.op_id);
     if (done) return done;
-    const version = this.deps.keys.versions(user).at(-1);
-    if (version === undefined) throw new EraseError("erase_no_key");
+    // A tenant that never ingested anything has no key yet (keys are created lazily): the erase then
+    // destroys nothing but still completes, tombstones and reports. Version 1 names that empty case.
+    const version = Math.max(
+      this.deps.keys.versions(user).at(-1) ?? 0,
+      this.deps.keys.escrowVersions(user).at(-1) ?? 0,
+      1,
+    );
     const op: EraseOp = {
       op_id: pending.op_id,
       user,

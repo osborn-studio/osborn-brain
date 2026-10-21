@@ -292,7 +292,7 @@ Keys are excluded from `backup_export.py` archives (`backup_member_key_material`
 
 ```sh
 HOST$ bun src/cli/brain-seal-migrate.ts build   --runtime-root /var/lib/osborn-brain/state --keys-dir /var/lib/osborn-brain/user-keys \
-        --escrow-recipient /etc/osborn-brain/backup-recipient.pem --escrow-dir /var/backups/osborn-brain/user-keys
+        --escrow-recipient /var/lib/osborn-brain/escrow/backup-recipient.pem --escrow-dir /var/lib/osborn-brain/escrow/user-keys
 HOST$ bun src/cli/brain-seal-migrate.ts verify  --runtime-root … --keys-dir …     # counts, every sealed column/file vs the original, no old plaintext
 HOST$ bun src/cli/brain-seal-migrate.ts switch  --runtime-root …                  # state -> state.old-plaintext, state.v2 -> state
 # add "sealing": {} to cloud_machine in runtime.json, start the service, check health

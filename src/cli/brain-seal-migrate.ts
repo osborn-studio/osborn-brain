@@ -65,6 +65,7 @@ export function runSealMigration(args: readonly string[]): { exitCode: number; o
         new FileKeyStore({
           dir: keysDir,
           allowCreate: command === "build",
+          ...(escrowDir ? { escrowDir } : {}),
           ...(escrowRecipient && escrowDir
             ? { escrow: cmsEscrow({ recipient: escrowRecipient, outDir: escrowDir }) }
             : {}),
