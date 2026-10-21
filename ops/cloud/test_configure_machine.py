@@ -412,6 +412,11 @@ class OwnersTest(unittest.TestCase):
         with self.assertRaises(cm.ir.InstallError):
             cm.plan_owner_setting(two, "00000000-0000-4000-8000-00000000000c", max_jobs=3)
 
+    def test_pending_feedback_is_a_boolean_in_every_mode(self):
+        for text, expected in (("on", True), ("off", False)):
+            self.assertIs(cm.parse_args(["--pending-feedback", text]).pending_feedback, expected)
+            self.assertIs(cm.parse_args(["--pending-feedback", text, "--user", B]).pending_feedback, expected)
+
     def test_subcommand_arguments(self):
         a = cm.parse_args(["add-owner", "--user", B, "--max-jobs", "8", "--budget-file", "/x.json", "--dry-run"])
         self.assertEqual((a.command, a.user, a.max_jobs, a.budget_file, a.dry_run), ("add-owner", B, 8, "/x.json", True))

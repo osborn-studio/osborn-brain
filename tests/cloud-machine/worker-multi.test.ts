@@ -807,3 +807,20 @@ test("a legacy publication without per-job accounting is held, never published a
     reason: "legacy_usage_unknown",
   });
 });
+
+test("a budgeted owner without a per-job accounting record holds the job instead of publishing zero spend", async () => {
+  const budget: BudgetHooks = {
+    status: () => ({}),
+    canStart: () => true,
+    reconcile: () => {},
+    markReconciliationRequired: () => {},
+    usage: () => null,
+  };
+  const f = fixture({
+    owners: [{ user: A, maxJobs: 5, budget }],
+    queue: [{ user: A, id: jobId(1) }],
+  });
+  expect(await f.worker.tick()).toBe("held");
+  expect(f.calls.some((c) => c.action === "publish")).toBe(false);
+  expect(f.worker.journal.states()[0]).toMatchObject({ phase: "held", reason: "usage_unknown" });
+});

@@ -915,7 +915,12 @@ export class MachineWorker {
           )
             throw new Error("source_conflict");
           const basis = this.#basis(owner, source);
-          const usage = owner.budget?.usage?.({ job_id: job, attempt }, basis) ?? emptyUsage(basis);
+          // A budgeted owner must have a per-job accounting record by the time it publishes: a missing
+          // one is unknown cost and holds the job, never a zero-spend statement. (An owner without any
+          // budget cannot receive jobs from PA, which refuses to enqueue without a bound.)
+          const accounted = owner.budget?.usage?.({ job_id: job, attempt }, basis);
+          if (owner.budget?.usage && !accounted) throw new Error("usage_unknown");
+          const usage = accounted ?? emptyUsage(basis);
           this.#savePacket(job, attempt, owner, analysis, usage);
           await this.#publish(job, attempt, owner, source);
         },
@@ -957,9 +962,12 @@ export class MachineWorker {
   async #recover(error: unknown, processingStateId: string | null) {
     const activeState = () =>
       this.journal.states().find((s) => s.id === processingStateId && active.has(s.phase));
-    if (error instanceof Error && error.message === "legacy_usage_unknown") {
+    if (
+      error instanceof Error &&
+      ["legacy_usage_unknown", "usage_unknown"].includes(error.message)
+    ) {
       const state = activeState();
-      if (state) return await this.#hold(state, "legacy_usage_unknown");
+      if (state) return await this.#hold(state, error.message);
     }
     if (error instanceof Error && error.message === "tenant_fenced") {
       // Local stop for an erase: no PA call (ordinary operations are denied during deletion).
