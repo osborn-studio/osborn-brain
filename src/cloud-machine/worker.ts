@@ -418,9 +418,10 @@ export class MachineWorker {
     const legacy = this.journal.get("publication", key);
     if (!legacy) return null;
     if (machineDigest(legacy.analysis) !== legacy.digest) throw new Error("journal_conflict");
-    const usage =
-      owner.budget?.usage?.({ job_id: job, attempt }, this.#basis(owner, source)) ??
-      emptyUsage(this.#basis(owner, source));
+    // A pre-protocol-2 ledger has no per-job accounting: missing evidence is unknown cost, never zero.
+    // The job is held for explicit reconciliation instead of publishing an invented statement.
+    const usage = owner.budget?.usage?.({ job_id: job, attempt }, this.#basis(owner, source));
+    if (!usage) throw new Error("legacy_usage_unknown");
     return this.#savePacket(job, attempt, owner, legacy.analysis as Record<string, unknown>, usage);
   }
   #savePacket(
@@ -956,6 +957,10 @@ export class MachineWorker {
   async #recover(error: unknown, processingStateId: string | null) {
     const activeState = () =>
       this.journal.states().find((s) => s.id === processingStateId && active.has(s.phase));
+    if (error instanceof Error && error.message === "legacy_usage_unknown") {
+      const state = activeState();
+      if (state) return await this.#hold(state, "legacy_usage_unknown");
+    }
     if (error instanceof Error && error.message === "tenant_fenced") {
       // Local stop for an erase: no PA call (ordinary operations are denied during deletion).
       const state = activeState();

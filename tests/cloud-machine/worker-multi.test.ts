@@ -777,3 +777,33 @@ test("a fence is confirmed only after the drain hook (plaintext purge) succeeded
   });
   await expect(failing.fenceTenant(B)).rejects.toThrow("curator_busy");
 });
+
+test("a legacy publication without per-job accounting is held, never published as zero cost", async () => {
+  const budget: BudgetHooks = {
+    status: () => ({}),
+    canStart: () => true,
+    reconcile: () => {},
+    markReconciliationRequired: () => {},
+    usage: () => null,
+  };
+  const f = fixture({ owners: [{ user: A, maxJobs: 5, budget }], queue: [] });
+  f.worker.journal.transition(null, {
+    id: jobId(100),
+    phase: "running",
+    job_id: jobId(1),
+    attempt: 1,
+  });
+  f.worker.journal.put("publication", jobId(1), {
+    job_id: jobId(1),
+    analysis: { s: 1 },
+    digest: machineDigest({ s: 1 }),
+  });
+  const restarted = f.make({ owners: [{ user: A, maxJobs: 5, budget }] });
+  expect(await restarted.tick()).toBe("held");
+  expect(f.calls.some((c) => c.action === "publish")).toBe(false);
+  expect(restarted.journal.get("publication2", jobId(1))).toBeNull();
+  expect(restarted.journal.states()[0]).toMatchObject({
+    phase: "held",
+    reason: "legacy_usage_unknown",
+  });
+});
