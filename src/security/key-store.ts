@@ -208,6 +208,9 @@ export class FileKeyStore implements KeyProvider {
     } finally {
       closeSync(fd);
     }
+    // The new directory entries too: a key used for durable records must itself survive power loss.
+    fsyncDirectory(path.join(this.dir, user));
+    fsyncDirectory(this.dir);
     this.#cache.set(`${user}/${version}`, key);
   }
   /** Restore import from the Mac escrow. Refuses a user that was erased. */
@@ -297,5 +300,13 @@ export function cmsEscrow(options: { recipient: string; outDir: string }): Escro
       throw new SealError("seal_key_unavailable");
     }
     chmodSync(target, 0o600);
+    const handle = openSync(target, constants.O_RDONLY);
+    try {
+      fsyncSync(handle);
+    } finally {
+      closeSync(handle);
+    }
+    fsyncDirectory(directory);
+    fsyncDirectory(options.outDir);
   };
 }
