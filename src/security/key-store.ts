@@ -19,7 +19,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { type KeyProvider, SealError, USER_ID } from "./content-seal.ts";
-import { withOperationLock } from "./ops-lock.ts";
+import { OperationLocked, withOperationLock } from "./ops-lock.ts";
 
 /** Called whenever a key is created: Mac escrow must exist before the key is used (spec 7.4). */
 export type EscrowWriter = (user: string, version: number, key: Buffer) => void;
@@ -140,6 +140,19 @@ export class FileKeyStore implements KeyProvider {
   create(user: string): { version: number; key: Buffer } {
     if (!USER_ID.test(user)) throw new SealError("seal_invalid");
     if (this.options.isErased?.(user)) throw new SealError("seal_user_erased");
+    // An erase or restore import may hold the lock for a while: wait briefly, then give up.
+    let waited = 0;
+    for (;;) {
+      try {
+        return this.#createLocked(user);
+      } catch (error) {
+        if (!(error instanceof OperationLocked) || waited >= 5000) throw error;
+        Bun.sleepSync(100);
+        waited += 100;
+      }
+    }
+  }
+  #createLocked(user: string): { version: number; key: Buffer } {
     return withOperationLock(this.lockFile, () => {
       const version = (this.versions(user).at(-1) ?? 0) + 1;
       const key = randomBytes(KEY_BYTES);

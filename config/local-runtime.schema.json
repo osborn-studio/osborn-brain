@@ -162,6 +162,22 @@
               }
             }
           }
+        },
+        "sealing": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "etc_dir": {
+              "type": "string",
+              "pattern": "^/",
+              "maxLength": 512
+            },
+            "backup_dir": {
+              "type": "string",
+              "pattern": "^/",
+              "maxLength": 512
+            }
+          }
         }
       },
       "oneOf": [

@@ -15,6 +15,8 @@ export interface CloudMachineConfig {
   owners?: OwnerConfig[];
   producer_commit: string;
   pending_feedback?: boolean;
+  /** Per-user sealing and erasure (spec 7.4); absent on a host that has not migrated yet. */
+  sealing?: { etc_dir?: string; backup_dir?: string };
 }
 /** Hard ceiling of the machine journal (store.latestMachineStates); documented in PA-MACHINE.md. */
 export const JOURNAL_CAPACITY = 2001;

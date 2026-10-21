@@ -28,6 +28,12 @@ const SECURITY_FILES = [
   "ledger-client",
   "surface-scan",
   "store-migration",
+  "erase",
+  "escrow-spool",
+  "fence",
+  "startup-guard",
+  "paths",
+  "seal-runtime",
 ].map((n) => `src/security/${n}.ts`);
 export const PRODUCT_FILES = [
   "package.json",
@@ -36,6 +42,7 @@ export const PRODUCT_FILES = [
   // Operator budget migration CLI (ops/cloud/configure_machine.py --migrate-budget-file).
   "src/cli/brain-machine-budget.ts",
   "src/cli/brain-seal-migrate.ts",
+  "src/cli/brain-erase.ts",
   ...[
     "app.ts",
     "cli.ts",
@@ -225,7 +232,8 @@ function validateInventory(root: string, id: string, installedDependency: boolea
         (!precedingModels || file !== "src/cloud-machine/models.ts") &&
         (!precedingOwners || file !== "src/cloud-machine/owners.ts") &&
         (!precedingSecurity || !SECURITY_FILES.includes(file)) &&
-        (!precedingSecurity || file !== "src/cli/brain-seal-migrate.ts") &&
+        (!precedingSecurity ||
+          !["src/cli/brain-seal-migrate.ts", "src/cli/brain-erase.ts"].includes(file)) &&
         (!precedingBudgetCli || file !== "src/cli/brain-machine-budget.ts") &&
         (!precedingEgress || file !== "src/local-console/deepseek-egress.ts"),
     ),

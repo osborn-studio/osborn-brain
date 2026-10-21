@@ -3,6 +3,9 @@
 
   backup_pull.py pull  --dest <dir> --key <pem> --cert <pem> [--keep 30] [--repo <brain checkout>]
   backup_pull.py drill --export <file.cms> --key <pem> --cert <pem> --work <new dir> [--repo <brain checkout>]
+  backup_pull.py sync-user-keys --dest <dir> [--keys <dir>]
+  backup_pull.py destroy-user-key --op-id <uuid> --user <uuid> --key-version N --challenge <uuid> --key <pem> [--keys <dir>]
+  backup_pull.py serve-escrow --key <pem> [--keys <dir>] [--dest <dir>]
 
 `pull` fetches the newest export from the host through Tencent TAT (18 000-byte chunks, the TAT
 output limit is 24 576 characters), checks the ciphertext hash from the sidecar, decrypts it with
@@ -104,6 +107,131 @@ def safe_extract(archive: bytes, target: P) -> P:
         return target / next(iter(roots))
 
 
+# ---------------------------------------------------------------- per-user key escrow (spec 7.4)
+
+KEYS_REMOTE = "user-keys"
+SPOOL_REMOTE = "escrow-spool"
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+ERASED_FILE = "erased-users.json"
+EXCLUDE_FROM_TIME_MACHINE = True  # tests switch it off
+README = (
+    "Per-user key escrow for the OSBORN Brain cloud host.\n\n"
+    "Each <user>/<version>.key.cms is a user's data key encrypted for the backup certificate.\n"
+    "Do NOT copy, back up or sync this folder: it is excluded from Time Machine on purpose, and the\n"
+    "`destroy-user-key` operation must be able to erase every copy. erased-users.json lists the users\n"
+    "whose keys were destroyed; their keys are never pulled again.\n")
+
+
+def canonical_json(value) -> bytes:
+    """Sorted keys, no whitespace, UTF-8: the bytes src/security/tombstone-log.ts canonicalJson produces."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def keys_home(path: P) -> P:
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    readme = path / "README.txt"
+    if not readme.exists():
+        readme.write_text(README)
+    if EXCLUDE_FROM_TIME_MACHINE and not os.environ.get("BRAIN_NO_TMUTIL"):  # Time Machine must never copy the escrow (best effort; macOS only)
+        try:
+            subprocess.run(["tmutil", "addexclusion", str(path)], capture_output=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return path
+
+
+def erased_users(keys: P) -> dict:
+    try:
+        return json.loads((keys / ERASED_FILE).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def sign_destroy(key: P, body: dict) -> str:
+    """RSA PKCS#1 v1.5 + SHA-256 over the canonical five fields, as the host verifies it."""
+    message = canonical_json({k: body[k] for k in ("op_id", "user", "key_version", "challenge", "destroyed_at")})
+    result = subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(key)], input=message, capture_output=True, timeout=60)
+    if result.returncode != 0:
+        fail("sign_failed")
+    return base64.b64encode(result.stdout).decode()
+
+
+def destroy_user_key(keys: P, signing_key: P, op_id: str, user: str, key_version: int, challenge: str,
+                     now=lambda: time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())) -> dict:
+    """Delete every escrow copy of the user's key and sign the receipt. Idempotent: a repeated request
+    returns the original receipt (same destroyed_at), so a lost reply can simply be asked again."""
+    if not (UUID_RE.match(op_id) and UUID_RE.match(user) and UUID_RE.match(challenge)
+            and isinstance(key_version, int) and key_version >= 1):
+        fail("destroy_request_invalid")
+    keys_home(keys)
+    erased = erased_users(keys)
+    prior = erased.get(user)
+    if prior and prior.get("op_id") != op_id:
+        fail("destroy_op_mismatch")
+    destroyed_at = prior["destroyed_at"] if prior else now()
+    folder = keys / user
+    if folder.is_dir() and not folder.is_symlink():
+        for copy in folder.iterdir():
+            if copy.is_file() and not copy.is_symlink():
+                size = copy.stat().st_size
+                with open(copy, "r+b") as f:  # overwrite before unlink
+                    f.write(b"\0" * size)
+                    f.flush()
+                    os.fsync(f.fileno())
+            copy.unlink()
+        folder.rmdir()
+    erased[user] = {"op_id": op_id, "destroyed_at": destroyed_at}
+    write_private(keys / ERASED_FILE, json.dumps(erased, sort_keys=True).encode())
+    body = {"op_id": op_id, "user": user, "key_version": key_version, "challenge": challenge, "destroyed_at": destroyed_at}
+    return {**body, "signature": sign_destroy(signing_key, body)}
+
+
+def sync_user_keys(fetcher, keys: P) -> dict:
+    """Pull the host's escrow blobs for users that were not erased; an erased user is never pulled again."""
+    keys_home(keys)
+    erased = erased_users(keys)
+    pulled, skipped = [], []
+    for user in sorted(n for n in fetcher.listdir(KEYS_REMOTE) if UUID_RE.match(n)):
+        if user in erased:
+            skipped.append(user)
+            continue
+        for name in sorted(fetcher.listdir(f"{KEYS_REMOTE}/{user}")):
+            if not re.fullmatch(r"\d+\.key\.cms", name):
+                continue
+            target = keys / user / name
+            if target.exists():
+                continue
+            (keys / user).mkdir(mode=0o700, exist_ok=True)
+            write_private(target, fetcher.read_bytes(f"{KEYS_REMOTE}/{user}/{name}"))
+            pulled.append(f"{user}/{name}")
+    return {"status": "keys_synced", "pulled": pulled, "skipped_erased": skipped}
+
+
+def serve_escrow(fetcher, keys: P, signing_key: P, dest: P | None = None) -> dict:
+    """Answer the host's destroy requests: destroy, sign, write the receipt back; keep the Mac's copy
+    of every erase_op and of the tombstone log."""
+    served = []
+    for name in sorted(fetcher.listdir(f"{SPOOL_REMOTE}/requests")):
+        if not re.fullmatch(r"[0-9a-f-]{36}\.json", name):
+            continue
+        receipt_name = f"{SPOOL_REMOTE}/receipts/{name}"
+        if name in fetcher.listdir(f"{SPOOL_REMOTE}/receipts"):
+            continue
+        request = json.loads(fetcher.read_bytes(f"{SPOOL_REMOTE}/requests/{name}"))
+        receipt = destroy_user_key(keys, signing_key, request["op_id"], request["user"], request["key_version"], request["challenge"])
+        fetcher.write_text(receipt_name, json.dumps(receipt, sort_keys=True))
+        served.append(request["op_id"])
+    if dest is not None:
+        home = keys_home(dest)
+        for name in fetcher.listdir(f"{SPOOL_REMOTE}/ops"):
+            if re.fullmatch(r"[0-9a-f-]{36}\.json", name):
+                (home / "erase-ops").mkdir(mode=0o700, exist_ok=True)
+                write_private(home / "erase-ops" / name, fetcher.read_bytes(f"{SPOOL_REMOTE}/ops/{name}"))
+        if "tombstones.log" in fetcher.listdir(SPOOL_REMOTE):
+            write_private(home / "tombstones.log", fetcher.read_bytes(f"{SPOOL_REMOTE}/tombstones.log"))
+    return {"status": "escrow_served", "served": served}
+
+
 # ---------------------------------------------------------------- fetchers
 
 
@@ -123,6 +251,18 @@ class LocalFetcher:
         with open(self.root / name, "rb") as f:
             f.seek(offset)
             return f.read(length)
+
+    def listdir(self, rel: str) -> list[str]:
+        path = self.root / rel
+        return sorted(p.name for p in path.iterdir()) if path.is_dir() else []
+
+    def read_bytes(self, rel: str) -> bytes:
+        return (self.root / rel).read_bytes()
+
+    def write_text(self, rel: str, text: str) -> None:
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
 
 
 # TAT task states that are not final yet (DELIVER_DELAYED is a documented, recoverable delivery delay).
@@ -170,6 +310,24 @@ class TatFetcher:
         if not EXPORT.match(name) or length > CHUNK:
             fail("remote_name_invalid")
         return base64.b64decode(self._run(f"tail -c +{offset + 1} {REMOTE}/{name} | head -c {length} | base64 -w0"))
+
+    @staticmethod
+    def _rel(rel: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", rel) or ".." in rel.split("/"):
+            fail("remote_name_invalid")
+        return f"{REMOTE}/{rel}"
+
+    def listdir(self, rel: str) -> list[str]:
+        return self._run(f"ls -1 {self._rel(rel)} 2>/dev/null || true").split()
+
+    def read_bytes(self, rel: str) -> bytes:
+        # Small escrow blobs and spool records only (one TAT output).
+        return base64.b64decode(self._run(f"head -c 16384 {self._rel(rel)} | base64 -w0"))
+
+    def write_text(self, rel: str, text: str) -> None:
+        payload = base64.b64encode(text.encode()).decode()
+        target = self._rel(rel)
+        self._run(f"mkdir -p $(dirname {target}) && echo {payload} | base64 -d > {target}.tmp && mv {target}.tmp {target}")
 
 
 # ---------------------------------------------------------------- operations
@@ -381,6 +539,18 @@ def main(argv: list[str]) -> int:
         p.add_argument("--key", required=True)
         p.add_argument("--cert", required=True)
         p.add_argument("--repo", default=str(REPO))
+    default_keys = str(P.home() / ".osborn/brain-cloud-backup/user-keys")
+    sk = sub.add_parser("sync-user-keys")
+    sk.add_argument("--keys", default=default_keys)
+    du = sub.add_parser("destroy-user-key")
+    for flag in ("--op-id", "--user", "--challenge", "--key"):
+        du.add_argument(flag, required=True)
+    du.add_argument("--key-version", type=int, required=True)
+    du.add_argument("--keys", default=default_keys)
+    se = sub.add_parser("serve-escrow")
+    se.add_argument("--key", required=True)
+    se.add_argument("--keys", default=default_keys)
+    se.add_argument("--dest")
     sub.choices["pull"].add_argument("--dest", required=True)
     sub.choices["pull"].add_argument("--keep", type=int, default=30)
     sub.choices["pull"].add_argument("--verifier", help="bundled backup-verifier.js (used instead of --repo)")
@@ -390,7 +560,13 @@ def main(argv: list[str]) -> int:
     # launchd stops jobs with SIGTERM (logout, shutdown); turn it into SystemExit so decrypted work is removed.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
-        if a.mode == "pull":
+        if a.mode == "sync-user-keys":
+            result = sync_user_keys(TatFetcher(), P(a.keys))
+        elif a.mode == "destroy-user-key":
+            result = {"status": "key_destroyed", **destroy_user_key(P(a.keys), P(a.key).absolute(), a.op_id, a.user, a.key_version, a.challenge)}
+        elif a.mode == "serve-escrow":
+            result = serve_escrow(TatFetcher(), P(a.keys), P(a.key).absolute(), P(a.dest) if a.dest else None)
+        elif a.mode == "pull":
             verifier = P(a.verifier).absolute() if a.verifier else None
             result = pull(TatFetcher(), P(a.dest), P(a.key), P(a.cert), a.keep,
                           verify=lambda m: bun_verify(m, P(a.repo), verifier))
@@ -400,7 +576,7 @@ def main(argv: list[str]) -> int:
         print(json.dumps({"status": "refused", "error": refusal.args[0]}))
         return 2
     print(json.dumps(result))
-    return 0 if result["status"] in ("pulled_verified", "up_to_date", "restore_verified") else 1
+    return 0 if result["status"] in ("pulled_verified", "up_to_date", "restore_verified", "keys_synced", "key_destroyed", "escrow_served") else 1
 
 
 if __name__ == "__main__":

@@ -2229,6 +2229,15 @@ export class LocalConsoleStore {
       : row;
   }
   /** Sealing is per tenant: only a registered `pa-machine:<user>:` source has an owner to seal for. */
+  /** Does the store hold any source of this tenant (so a sealed key must exist for it)? */
+  hasUserData(user: string): boolean {
+    return (
+      this.#budgetRows<{ n: number }>(
+        "SELECT 1 AS n FROM documents WHERE source_key LIKE ? LIMIT 1",
+        [`pa-machine:${user}:%`],
+      ).length > 0
+    );
+  }
   /** The tenant a version belongs to (for sealing its artifacts), or null for unsealed sources. */
   sealOwner(versionId: string): string | null {
     return this.#userOfVersion(versionId);
