@@ -341,3 +341,62 @@ test("destroy resumes after a stop part way and still verifies the survivors", a
   ).toThrow("migration_plaintext_found");
   expect(existsSync(again)).toBe(true);
 });
+
+test("the CLI never switches or destroys before the previous step succeeded", async () => {
+  const { f, keysRoot } = await plaintextHost();
+  const keys = path.join(keysRoot, "user-keys");
+  const common = ["--runtime-root", f.root];
+  const step = (name: string, extra: string[] = []) =>
+    runSealMigration([name, ...common, ...extra]);
+  expect(step("switch").exitCode).toBe(3); // nothing built
+  expect(step("verify", ["--keys-dir", keys]).exitCode).toBe(3);
+  expect(step("destroy").exitCode).toBe(3);
+  expect(step("build", ["--keys-dir", keys]).exitCode).toBe(0);
+  expect(step("switch").exitCode).toBe(3); // built but not verified
+  expect(existsSync(`${f.root}.v2`)).toBe(true);
+  expect(existsSync(`${f.root}.old-plaintext`)).toBe(false);
+  // A failed build leaves the phase at "building": the half-built tree can only be discarded.
+  const second = await plaintextHost();
+  const root2 = second.f.root;
+  mkdirSync(`${root2}.v2`);
+  const failed = runSealMigration([
+    "build",
+    "--runtime-root",
+    root2,
+    "--keys-dir",
+    path.join(second.keysRoot, "user-keys"),
+  ]);
+  expect(failed.exitCode).toBe(3);
+  expect(runSealMigration(["switch", "--runtime-root", root2]).exitCode).toBe(3);
+  expect(
+    runSealMigration([
+      "verify",
+      "--runtime-root",
+      root2,
+      "--keys-dir",
+      path.join(second.keysRoot, "user-keys"),
+    ]).exitCode,
+  ).toBe(3);
+  expect(runSealMigration(["discard", "--runtime-root", root2]).exitCode).toBe(0);
+  expect(existsSync(`${root2}.v2`)).toBe(false);
+  expect(
+    runSealMigration([
+      "build",
+      "--runtime-root",
+      root2,
+      "--keys-dir",
+      path.join(second.keysRoot, "user-keys"),
+    ]).exitCode,
+  ).toBe(0);
+  expect(
+    runSealMigration([
+      "verify",
+      "--runtime-root",
+      root2,
+      "--keys-dir",
+      path.join(second.keysRoot, "user-keys"),
+    ]).exitCode,
+  ).toBe(0);
+  expect(runSealMigration(["switch", "--runtime-root", root2]).exitCode).toBe(0);
+  expect(runSealMigration(["switch", "--runtime-root", root2]).exitCode).toBe(0); // resumable
+});

@@ -621,12 +621,34 @@ export function plaintextNeedles(root: string): string[] {
   return [...needles];
 }
 
+export type MigrationPhase =
+  | "building"
+  | "built"
+  | "verified"
+  | "switching"
+  | "switched"
+  | "destroying"
+  | "destroyed";
 export interface MigrationJournal {
-  phase: "built" | "verified" | "switched" | "destroyed";
+  phase: MigrationPhase;
   at: string;
 }
-export function writeJournal(file: string, phase: MigrationJournal["phase"]) {
+export function writeJournal(file: string, phase: MigrationPhase) {
   writeFileSync(file, JSON.stringify({ phase, at: new Date().toISOString() }), { mode: 0o600 });
+}
+export function readJournal(file: string): MigrationPhase | null {
+  try {
+    const value = JSON.parse(readFileSync(file, "utf8")) as MigrationJournal;
+    return value.phase;
+  } catch {
+    return null;
+  }
+}
+/** A step may only run from the phases that precede it (resuming the same phase is allowed). */
+export function requirePhase(file: string, allowed: MigrationPhase[]) {
+  const phase = readJournal(file);
+  if (!phase || !allowed.includes(phase))
+    throw new MigrationError("migration_order", phase ?? "none");
 }
 
 /** Moves the plaintext tree aside and the sealed tree into place (service stopped, hard paused). */

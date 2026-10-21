@@ -1,11 +1,14 @@
 #!/usr/bin/env bun
+import { writeFileSync } from "node:fs";
 import path from "node:path";
 import { ContentSeal } from "../security/content-seal.ts";
 import { cmsEscrow, FileKeyStore } from "../security/key-store.ts";
 import {
   buildSealedStore,
   destroyPlaintext,
+  destroyTree,
   MigrationError,
+  requirePhase,
   switchStores,
   verifySealedStore,
   writeJournal,
@@ -23,7 +26,7 @@ export const SEAL_EXIT_CODES = { ok: 0, invalid_arguments: 2, refused: 3, unavai
 
 function parse(args: readonly string[]) {
   const command = args[0];
-  if (!["build", "verify", "switch", "destroy"].includes(command ?? ""))
+  if (!["build", "verify", "switch", "destroy", "discard"].includes(command ?? ""))
     throw new Error("invalid_arguments");
   const values = new Map<string, string>();
   const repeated = new Map<string, string[]>();
@@ -73,17 +76,32 @@ export function runSealMigration(args: readonly string[]): { exitCode: number; o
       );
     };
     let result: object;
-    if (command === "build") {
+    if (command === "discard") {
+      // A partial or rejected staged tree holds only sealed data: remove it and start over.
+      requirePhase(journal, ["building", "built", "verified"]);
+      result = { discarded: destroyTree(toRoot) };
+      writeFileSync(journal, JSON.stringify({ phase: "discarded", at: new Date().toISOString() }), {
+        mode: 0o600,
+      });
+    } else if (command === "build") {
+      // A new build invalidates any earlier verification; a crash leaves the phase at "building".
+      writeJournal(journal, "building");
       result = buildSealedStore({ fromRoot: root, toRoot, finalRoot: root, seal: seal() });
       writeJournal(journal, "built");
     } else if (command === "verify") {
+      requirePhase(journal, ["built", "verified"]);
       result = verifySealedStore({ fromRoot: root, toRoot, finalRoot: root, seal: seal() });
       writeJournal(journal, "verified");
     } else if (command === "switch") {
+      // Only a staged tree that passed `verify` may replace the live one (and later resume mid-way).
+      requirePhase(journal, ["verified", "switching", "switched"]);
+      writeJournal(journal, "switching");
       switchStores({ fromRoot: root, toRoot, asideRoot: aside });
       writeJournal(journal, "switched");
       result = { switched: true, aside };
     } else {
+      requirePhase(journal, ["switched", "destroying", "destroyed"]);
+      writeJournal(journal, "destroying");
       result = destroyPlaintext({
         asideRoot: aside,
         alsoDestroy: repeated.get("--also") ?? [],
