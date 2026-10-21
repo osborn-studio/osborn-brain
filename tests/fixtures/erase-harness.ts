@@ -56,11 +56,16 @@ export function fakeEscrow(keyPem: string) {
     destroyCalls: 0,
     tombstoneSyncs: 0,
     loseResponseOnce: false,
+    registerFailures: 0,
     unreachable: false,
     tamper: null as null | ((r: DestroyReceipt) => DestroyReceipt),
   };
   const channel: EscrowChannel = {
     async registerOp(op) {
+      if (state.registerFailures > 0) {
+        state.registerFailures -= 1;
+        throw new Error("spool unavailable");
+      }
       state.ops.set(op.op_id, structuredClone(op));
     },
     async destroyUserKey(request) {

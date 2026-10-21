@@ -239,6 +239,9 @@ export class EraseRunner {
     // One operation lock for key creation, escrow sync, restore import, remove-owner and erase.
     const lock = acquireOperationLock(this.deps.keys.lockFile);
     try {
+      // The Mac must hold the erase intent before anything destructive happens, also after a crash
+      // between saving the op and registering it (idempotent: the spool record is rewritten).
+      if (!op.steps.some((s) => s.step === 2)) await this.deps.escrow.registerOp(op);
       return await this.#advance(op);
     } finally {
       lock.release();

@@ -241,3 +241,16 @@ test("the Mac's Python receipt (backup_pull.py destroy-user-key) verifies on the
     ),
   ).toThrow("escrow_receipt_invalid");
 });
+
+test("an erase whose Mac registration failed re-registers before any destructive step", async () => {
+  const h = harness();
+  h.request(A, 1);
+  h.escrow.state.registerFailures = 1;
+  await expect(h.runner.erase(A)).rejects.toThrow("spool unavailable");
+  expect(h.ops.get(opId(1))?.steps).toEqual([]); // saved, but nothing destroyed
+  expect(h.keys.exists(A)).toBe(true);
+  expect(h.escrow.state.ops.has(opId(1))).toBe(false);
+  await h.runner.erase(A); // begin() returns the saved op; resume registers it first
+  expect(h.escrow.state.ops.get(opId(1))?.user).toBe(A);
+  expect(h.keys.exists(A)).toBe(false);
+});

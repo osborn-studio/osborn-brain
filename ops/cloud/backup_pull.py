@@ -122,6 +122,10 @@ README = (
     "whose keys were destroyed; their keys are never pulled again.\n")
 
 
+def _now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+
+
 def canonical_json(value) -> bytes:
     """Sorted keys, no whitespace, UTF-8: the bytes src/security/tombstone-log.ts canonicalJson produces."""
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
@@ -156,8 +160,26 @@ def sign_destroy(key: P, body: dict) -> str:
     return base64.b64encode(result.stdout).decode()
 
 
+@contextlib.contextmanager
+def escrow_lock(keys: P):
+    """One Mac-side lock across key synchronization and destruction: a pull can never write a key
+    back after a destroy receipt was signed (the erased-user check and the final write are atomic)."""
+    keys_home(keys)
+    fd = os.open(keys / ".escrow.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def destroy_user_key(keys: P, signing_key: P, op_id: str, user: str, key_version: int, challenge: str,
                      now=lambda: time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())) -> dict:
+    with escrow_lock(keys):
+        return _destroy_user_key(keys, signing_key, op_id, user, key_version, challenge, now)
+
+
+def _destroy_user_key(keys: P, signing_key: P, op_id: str, user: str, key_version: int, challenge: str, now) -> dict:
     """Delete every escrow copy of the user's key and sign the receipt. Idempotent: a repeated request
     returns the original receipt (same destroyed_at), so a lost reply can simply be asked again."""
     if not (UUID_RE.match(op_id) and UUID_RE.match(user) and UUID_RE.match(challenge)
@@ -188,7 +210,11 @@ def destroy_user_key(keys: P, signing_key: P, op_id: str, user: str, key_version
 
 def sync_user_keys(fetcher, keys: P) -> dict:
     """Pull the host's escrow blobs for users that were not erased; an erased user is never pulled again."""
-    keys_home(keys)
+    with escrow_lock(keys):
+        return _sync_user_keys(fetcher, keys)
+
+
+def _sync_user_keys(fetcher, keys: P) -> dict:
     erased = erased_users(keys)
     pulled, skipped = [], []
     for user in sorted(n for n in fetcher.listdir(KEYS_REMOTE) if UUID_RE.match(n)):
@@ -210,6 +236,11 @@ def sync_user_keys(fetcher, keys: P) -> dict:
 def serve_escrow(fetcher, keys: P, signing_key: P, dest: P | None = None) -> dict:
     """Answer the host's destroy requests: destroy, sign, write the receipt back; keep the Mac's copy
     of every erase_op and of the tombstone log."""
+    with escrow_lock(keys):
+        return _serve_escrow(fetcher, keys, signing_key, dest)
+
+
+def _serve_escrow(fetcher, keys: P, signing_key: P, dest: P | None) -> dict:
     served = []
     for name in sorted(fetcher.listdir(f"{SPOOL_REMOTE}/requests")):
         if not re.fullmatch(r"[0-9a-f-]{36}\.json", name):
@@ -218,7 +249,7 @@ def serve_escrow(fetcher, keys: P, signing_key: P, dest: P | None = None) -> dic
         if name in fetcher.listdir(f"{SPOOL_REMOTE}/receipts"):
             continue
         request = json.loads(fetcher.read_bytes(f"{SPOOL_REMOTE}/requests/{name}"))
-        receipt = destroy_user_key(keys, signing_key, request["op_id"], request["user"], request["key_version"], request["challenge"])
+        receipt = _destroy_user_key(keys, signing_key, request["op_id"], request["user"], request["key_version"], request["challenge"], _now)
         fetcher.write_text(receipt_name, json.dumps(receipt, sort_keys=True))
         served.append(request["op_id"])
     if dest is not None:
@@ -321,8 +352,14 @@ class TatFetcher:
         return self._run(f"ls -1 {self._rel(rel)} 2>/dev/null || true").split()
 
     def read_bytes(self, rel: str) -> bytes:
-        # Small escrow blobs and spool records only (one TAT output).
-        return base64.b64decode(self._run(f"head -c 16384 {self._rel(rel)} | base64 -w0"))
+        # Chunked through EOF like the export fetcher: a cumulative log must never be cut short.
+        target, parts, offset = self._rel(rel), [], 0
+        while True:
+            chunk = base64.b64decode(self._run(f"tail -c +{offset + 1} {target} | head -c {CHUNK} | base64 -w0") or b"")
+            parts.append(chunk)
+            offset += len(chunk)
+            if len(chunk) < CHUNK:
+                return b"".join(parts)
 
     def write_text(self, rel: str, text: str) -> None:
         payload = base64.b64encode(text.encode()).decode()

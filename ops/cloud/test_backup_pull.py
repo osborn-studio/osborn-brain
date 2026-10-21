@@ -408,6 +408,50 @@ class UserKeyEscrow(unittest.TestCase):
             self.assertTrue((dest / "erase-ops" / f"{OP}.json").is_file())
             self.assertEqual(bp.serve_escrow(fetcher, keys, key, dest)["served"], [])
 
+    def test_tat_reads_complete_files_in_chunks(self):
+        data = bytes(range(256)) * 200  # 51 200 bytes: three chunks of at most 18 000
+        calls = []
+
+        class Fake(bp.TatFetcher):
+            def _run(self, script):
+                calls.append(script)
+                offset = int(re.search(r"tail -c \+(\d+)", script).group(1)) - 1
+                return base64.b64encode(data[offset:offset + bp.CHUNK]).decode()
+
+        import base64, re
+        self.assertEqual(Fake(tccli=lambda *a: {}).read_bytes("escrow-spool/tombstones.log"), data)
+        self.assertEqual(len(calls), 3)
+
+    def test_sync_and_destroy_share_one_lock_so_a_pull_cannot_resurrect_a_key(self):
+        import fcntl, threading, time
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            key, cert = keypair(root)
+            host = host_with_keys(root, cert)
+            keys = root / "k"
+            bp.keys_home(keys)
+            started = threading.Event()
+            done = []
+            with open(keys / ".escrow.lock", "a+") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)  # another operation holds the lock
+
+                def pull():
+                    started.set()
+                    bp.sync_user_keys(bp.LocalFetcher(host), keys)
+                    done.append(1)
+
+                worker = threading.Thread(target=pull)
+                worker.start()
+                started.wait()
+                time.sleep(0.3)
+                self.assertEqual(done, [], "the pull waits for the lock")
+                bp._destroy_user_key(keys, key, OP, USER_A, 2, CHALLENGE, bp._now)  # inside the lock holder
+                fcntl.flock(held, fcntl.LOCK_UN)
+            worker.join(10)
+            self.assertEqual(done, [1])
+            self.assertFalse((keys / USER_A).exists(), "the erased user was not pulled back")
+            self.assertTrue((keys / USER_B / "1.key.cms").exists())
+
     def test_remote_names_are_confined_to_the_export_directory(self):
         fetcher = bp.TatFetcher(tccli=lambda *a: {})
         for bad in ("../etc/passwd", "a/../../b", "x y", "$(id)", ""):
