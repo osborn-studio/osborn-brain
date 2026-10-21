@@ -362,32 +362,56 @@ def _alive(pid: int) -> bool:
     return True
 
 
+def _stale(path: P) -> bool:
+    """Dead holder, or an old file whose holder never wrote its pid."""
+    try:
+        holder = json.loads(path.read_text())
+    except OSError:
+        return False  # vanished: the next attempt creates it
+    except ValueError:
+        try:
+            return time.time() - path.stat().st_mtime >= UNREADABLE_GRACE_SECONDS
+        except OSError:
+            return False
+    return not (isinstance(holder.get("pid"), int) and _alive(holder["pid"]))
+
+
+def _reclaim(path: P) -> None:
+    """Serialized by a short-lived mutex and re-checked under it, so a process that saw a dead holder
+    can never delete a lock another process created in the meantime."""
+    mutex = path.with_name(path.name + ".reclaim")
+    try:
+        fd = os.open(mutex, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        try:
+            if time.time() - mutex.stat().st_mtime > 5:
+                mutex.unlink()
+        except OSError:
+            pass
+        raise OperationLocked("key_operation_in_progress") from None
+    try:
+        os.close(fd)
+        if not _stale(path):
+            raise OperationLocked("key_operation_in_progress")
+        path.unlink(missing_ok=True)
+    finally:
+        mutex.unlink(missing_ok=True)
+
+
 @contextlib.contextmanager
 def key_operation_lock(path: P | None = None):
     """The operation lock shared with key creation, escrow sync, restore import and `erase` (TypeScript side:
-    src/security/ops-lock.ts). O_EXCL file with the holder's pid; a dead holder's lock is stale and replaced."""
+    src/security/ops-lock.ts). O_EXCL file with the holder's pid; stale locks are reclaimed under a mutex."""
     path = path or KEY_LOCK
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for _ in range(2):
+    for _ in range(3):
         try:
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             break
         except FileExistsError:
-            try:
-                holder = json.loads(path.read_text())
-            except (OSError, ValueError):
-                # Empty/partial file: its holder died before writing the pid. Stale after a grace period.
-                try:
-                    age = time.time() - path.stat().st_mtime
-                except OSError:
-                    continue
-                if age < UNREADABLE_GRACE_SECONDS:
-                    raise OperationLocked("key_operation_in_progress") from None
-                path.unlink(missing_ok=True)
-                continue
-            if isinstance(holder.get("pid"), int) and _alive(holder["pid"]):
-                raise OperationLocked("key_operation_in_progress")
-            path.unlink(missing_ok=True)  # stale: its holder is gone
+            if not _stale(path):
+                raise OperationLocked("key_operation_in_progress") from None
+            _reclaim(path)
     else:
         raise OperationLocked("key_operation_in_progress")
     try:

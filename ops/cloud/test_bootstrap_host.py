@@ -52,6 +52,12 @@ def bundle(**overrides) -> dict:
 
 
 class RestoreSession(unittest.TestCase):
+    def test_sealed_restores_stay_stopped_until_the_watermark_is_proven(self):
+        self.assertTrue(bh.restore_needs_watermark({"cipher": True}, None))
+        self.assertTrue(bh.restore_needs_watermark({}, {"cloud_machine": {"sealing": {}}}))
+        self.assertFalse(bh.restore_needs_watermark({}, {"cloud_machine": {"owner": "x"}}))
+        self.assertFalse(bh.restore_needs_watermark({}, None))
+
     def test_restore_session_is_private_and_names_the_backup(self):
         import tempfile, pathlib, stat
         with tempfile.TemporaryDirectory() as t:

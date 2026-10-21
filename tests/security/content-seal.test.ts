@@ -275,3 +275,22 @@ test("a creation interrupted after the escrow copy was written continues with th
   store.destroyUser(A);
   expect(existsSync(path.join(escrowDir, A))).toBe(false);
 });
+
+test("stale-lock reclamation is serialized: a live reclaimer blocks others and a dead one's mutex expires", () => {
+  const root = tmp();
+  const file = path.join(root, "keys", ".ops.lock");
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ pid: 2 ** 22 + 4242, at: 0 })); // dead holder
+  // Another process is mid-reclaim (fresh mutex): this one must not touch the lock.
+  writeFileSync(`${file}.reclaim`, "");
+  expect(() => acquireOperationLock(file)).toThrow("key_operation_in_progress");
+  expect(existsSync(file)).toBe(true);
+  // That reclaimer died long ago: the mutex itself is stale and is cleared, then the lock is taken.
+  const old = new Date(Date.now() - 60_000);
+  utimesSync(`${file}.reclaim`, old, old);
+  expect(() => acquireOperationLock(file)).toThrow("key_operation_in_progress");
+  const lock = acquireOperationLock(file);
+  expect(JSON.parse(readFileSync(file, "utf8")).pid).toBe(process.pid);
+  lock.release();
+  expect(existsSync(`${file}.reclaim`)).toBe(false);
+});

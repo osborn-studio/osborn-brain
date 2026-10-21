@@ -438,6 +438,25 @@ class OwnersTest(unittest.TestCase):
             con.close()
             self.assertEqual(cm.active_users(db), {"*"})
 
+    def test_stale_reclamation_is_serialized_by_a_mutex(self):
+        with tempfile.TemporaryDirectory() as d:
+            lock = pathlib.Path(d) / "keys" / ".ops.lock"
+            lock.parent.mkdir()
+            lock.write_text(json.dumps({"pid": 2**22 + 4242, "at": 0}))
+            mutex = lock.with_name(lock.name + ".reclaim")
+            mutex.write_text("")  # another process is mid-reclaim
+            with self.assertRaises(cm.OperationLocked):
+                with cm.key_operation_lock(lock):
+                    pass
+            self.assertTrue(lock.exists())
+            os.utime(mutex, (time.time() - 60, time.time() - 60))  # that reclaimer died
+            with self.assertRaises(cm.OperationLocked):
+                with cm.key_operation_lock(lock):
+                    pass
+            with cm.key_operation_lock(lock):
+                self.assertEqual(json.loads(lock.read_text())["pid"], os.getpid())
+            self.assertFalse(mutex.exists())
+
     def test_key_operation_lock_is_exclusive_and_replaces_a_dead_holder(self):
         with tempfile.TemporaryDirectory() as d:
             lock = pathlib.Path(d) / "keys" / ".ops.lock"

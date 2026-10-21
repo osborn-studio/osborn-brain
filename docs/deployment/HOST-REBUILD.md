@@ -322,14 +322,15 @@ recovery state; a key missing with none of those refuses to start (`user_key_mis
 
 ### Restore
 
-After `bootstrap_host.py restore` the file `/var/lib/osborn-brain/control/restore-session.json {restored_at, backup_id}`
+After `bootstrap_host.py restore` of a cipher backup (or a sealing-enabled runtime) the service is left **stopped**
+(`restored_stopped_pending_watermark`) and `/var/lib/osborn-brain/control/restore-session.json {restored_at, backup_id}`
 exists. **Only then** the next start needs the deletion-ledger watermark. The sandboxed service has no network, so the
 operator first runs `sudo -u osborn-brain bun src/cli/brain-watermark.ts verify --config …`: the local tombstone chain
 is continuous, the ledger chain is continuous and its hashes recompute, every Brain tombstone in the ledger exists
 locally with the same hash, the heads agree, and no erased user has a key on the host. It leaves
 `watermark-proof.json {backup_id, local_head}`; the service consumes the proof (and the session file) at start and
 refuses (`restore_watermark_required` / `restore_watermark_failed`) when the proof is missing, for another restore or
-for another log. Ordinary restarts never touch the ledger. Escrowed keys are re-imported with
+for another log; start the service (`systemctl start osborn-brain`) only after the proof and the key import. Ordinary restarts never touch the ledger. Escrowed keys are re-imported with
 `brain-keys import <user> <version> --config … --key-file …` (decrypted on the Mac with the owner key); it refuses a
 user that has a tombstone or a ledger subject. Backups made from a sealed store carry `manifest_version: 2,
 cipher: true`: payload hashes cover ciphertext; `backup_pull.py drill` restores them without any key.

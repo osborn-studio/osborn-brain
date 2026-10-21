@@ -31,9 +31,58 @@ const alive = (pid: number) => {
     return (error as NodeJS.ErrnoException).code !== "ESRCH";
   }
 };
+/** True when the lock file's holder is gone (dead pid) or never finished writing (old, unreadable). */
+function stale(file: string): boolean {
+  let holder: { pid?: unknown } | null = null;
+  try {
+    holder = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    try {
+      return Date.now() - statSync(file).mtimeMs >= UNREADABLE_GRACE_MS;
+    } catch {
+      return false; // vanished meanwhile: the next attempt will simply create it
+    }
+  }
+  return !(typeof holder?.pid === "number" && alive(holder.pid));
+}
+/**
+ * Stale reclamation is serialized by a short-lived mutex, and staleness is re-checked while holding
+ * it: a process that observed a dead holder can never delete a lock another process created since.
+ */
+function reclaimStale(file: string) {
+  const mutex = `${file}.reclaim`;
+  let fd: number;
+  try {
+    fd = openSync(
+      mutex,
+      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+      0o600,
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    try {
+      if (Date.now() - statSync(mutex).mtimeMs > 5_000) unlinkSync(mutex); // its holder died
+    } catch {}
+    throw new OperationLocked("key_operation_in_progress");
+  }
+  try {
+    closeSync(fd);
+    if (stale(file)) {
+      try {
+        unlinkSync(file);
+      } catch {}
+    } else {
+      throw new OperationLocked("key_operation_in_progress");
+    }
+  } finally {
+    try {
+      unlinkSync(mutex);
+    } catch {}
+  }
+}
 export function acquireOperationLock(file: string): { release(): void } {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     let fd: number;
     try {
       fd = openSync(
@@ -43,29 +92,9 @@ export function acquireOperationLock(file: string): { release(): void } {
       );
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      let holder: { pid?: unknown } | null = null;
-      try {
-        holder = JSON.parse(readFileSync(file, "utf8"));
-      } catch {
-        // A holder that died between creating the file and writing its pid leaves an empty/partial
-        // file: after a grace period it is stale, like a dead holder's lock.
-        let age = 0;
-        try {
-          age = Date.now() - statSync(file).mtimeMs;
-        } catch {
-          continue; // vanished meanwhile
-        }
-        if (age < UNREADABLE_GRACE_MS) throw new OperationLocked("key_operation_in_progress");
-        try {
-          unlinkSync(file);
-        } catch {}
-        continue;
-      }
-      if (typeof holder?.pid === "number" && alive(holder.pid))
-        throw new OperationLocked("key_operation_in_progress");
-      try {
-        unlinkSync(file);
-      } catch {}
+      // A live (or still-being-written) holder throws here; a stale one is removed under the mutex.
+      if (!stale(file)) throw new OperationLocked("key_operation_in_progress");
+      reclaimStale(file);
       continue;
     }
     try {

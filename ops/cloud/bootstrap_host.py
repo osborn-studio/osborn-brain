@@ -1362,21 +1362,42 @@ def restore_state(cipher_path: P, sidecar_path: P, key_dir: P, host) -> dict:
             ir.normalize_sidecars(STATE, uid, gid)
             ir.run("systemctl", "start", BRAIN_UNIT)
 
+        try:
+            installed = json.loads(ir.CONFIG.read_text())
+        except (OSError, ValueError):
+            installed = None
+        sealed = restore_needs_watermark(manifest, installed)
         keep_work = True  # if the rollback itself fails, keep every copy for the operator
         # A restore opens a restore session (spec 7.4): the next start must prove the deletion-ledger
         # watermark before it serves; ordinary restarts never need it. Written before Brain starts.
         write_restore_session(meta["backup_id"])
-        outcome = swap_with_rollback(STATE, restored, aside, after, lambda: ir.run("systemctl", "stop", BRAIN_UNIT), start)
+        # A sealed restore is NOT started here: Brain would refuse (watermark proof missing) and the
+        # health check would roll the restore back. The operator verifies the ledger watermark
+        # (brain-watermark verify), re-imports escrowed keys and then starts the service.
+        outcome = swap_with_rollback(STATE, restored, aside, (lambda: None) if sealed else after,
+                                     lambda: ir.run("systemctl", "stop", BRAIN_UNIT), (lambda: None) if sealed else start)
         keep_work = False
         if outcome["status"] != "swapped":
             RESTORE_SESSION.unlink(missing_ok=True)  # nothing was restored
             return {**outcome, "pre_restore": str(aside)}
+        if sealed:
+            return {"status": "restored_stopped_pending_watermark", "backup_id": meta["backup_id"],
+                    "restored_fingerprint": fingerprint, "pause_forced": pause_forced,
+                    "tables": len(manifest["watermarks"]["counts"]), "pre_restore": str(aside), "release": str(release),
+                    "next": ["brain-watermark verify", "brain-keys import (escrowed keys)", "systemctl start osborn-brain"]}
         return {"status": "restored_paused", "backup_id": meta["backup_id"], "restored_fingerprint": fingerprint,
                 "pause_forced": pause_forced, "tables": len(manifest["watermarks"]["counts"]),
                 "pre_restore": str(aside), "release": str(release)}
     finally:
         if not keep_work:
             shutil.rmtree(work, ignore_errors=True)
+
+
+def restore_needs_watermark(manifest: dict, config: dict | None) -> bool:
+    """A cipher backup, or a runtime with sealing, must prove the ledger watermark before it serves."""
+    sealing = isinstance(config, dict) and isinstance(config.get("cloud_machine"), dict) \
+        and "sealing" in config["cloud_machine"]
+    return manifest.get("cipher") is True or sealing
 
 
 def write_restore_session(backup_id: str, path: P | None = None) -> None:
