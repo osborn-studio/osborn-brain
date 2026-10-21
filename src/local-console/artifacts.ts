@@ -73,6 +73,8 @@ const validateSchema = new Ajv({ strict: true, allErrors: true }).compile<BrainA
   artifactSchema,
 );
 const ARTIFACT_LIMIT = 16 * 1024 * 1024;
+/** A sealed payload is the plaintext plus header, nonce and tag; the plaintext limit stays ARTIFACT_LIMIT. */
+const SEAL_OVERHEAD = 4096;
 function identity(a: Omit<BrainArtifact, "artifact_id"> | BrainArtifact): string {
   // Input/config identity deliberately excludes result bytes and volatile run metadata:
   // a different result for this identity must conflict, never silently supersede it.
@@ -277,7 +279,10 @@ export class ArtifactStore {
       manifest.byte_length > ARTIFACT_LIMIT
     )
       throw new Error("invalid_manifest");
-    const bytes = openPayload(id, readSafe(path.join(directory, "artifact.json"), ARTIFACT_LIMIT));
+    const bytes = openPayload(
+      id,
+      readSafe(path.join(directory, "artifact.json"), ARTIFACT_LIMIT + SEAL_OVERHEAD),
+    );
     if (bytes.length !== manifest.byte_length || hashBytes(bytes) !== manifest.sha256)
       throw new Error("artifact_hash_mismatch");
     const artifact = validateArtifact(JSON.parse(bytes.toString("utf8")));
@@ -384,7 +389,8 @@ export class ArtifactStore {
           linkSync(staged, target);
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-          if (!same(readSafe(target, ARTIFACT_LIMIT))) throw new Error("output_conflict");
+          if (!same(readSafe(target, ARTIFACT_LIMIT + SEAL_OVERHEAD)))
+            throw new Error("output_conflict");
         }
         syncDirectory(directory);
       };

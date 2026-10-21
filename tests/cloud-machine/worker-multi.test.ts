@@ -860,3 +860,21 @@ test("one tenant's refused claim stops only that tenant; a transient failure is 
   await expect(flaky.tick()).rejects.toThrow("transport_outcome_unknown"); // nothing else to do: reported
   expect(transient.store.claimCursor(A)?.state).toBe("claiming"); // same request id on the retry
 });
+
+test("a tenant's admission stop keeps its meaning when the owner count changes", () => {
+  const f = fixture({ queue: [] });
+  f.worker.setClaimsStopped(true, A);
+  expect(f.worker.claimsStopped(A)).toBe(true);
+  expect(f.worker.claimsStopped(B)).toBe(false);
+  // B is removed: A's own stop still holds, and the console's single switch shows it.
+  const single = f.make({ owners: [{ user: A, maxJobs: 5 }] });
+  expect(single.claimsStopped(A)).toBe(true);
+  expect(single.claimsStopped()).toBe(true);
+  single.setClaimsStopped(false); // the one switch resumes the one owner
+  expect(single.claimsStopped()).toBe(false);
+  // B comes back: A is no longer stopped, and a tenant stop never turned into a global one.
+  const again = f.make();
+  expect(again.claimsStopped(A)).toBe(false);
+  again.setClaimsStopped(true, B);
+  expect(f.make({ owners: [{ user: A, maxJobs: 5 }] }).claimsStopped(A)).toBe(false);
+});

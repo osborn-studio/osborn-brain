@@ -216,14 +216,22 @@ export class MachineWorker {
   }
   /** A one-owner host keeps the historical single admission record; tenants get their own. */
   #admissionKey(user: string) {
-    return this.owners.length === 1 ? "admission" : `admission:${user}`;
+    return `admission:${user}`;
+  }
+  #stoppedRecord(id: string) {
+    return this.options.store.latestBridgeRecord("cloud_machine_control", id)?.stopped === true;
   }
   /** Persistent admission control: current execution completes, feedback keeps flowing.
-   * With a user: that tenant's own stop OR the global switch (the master gate). */
+   * With a user: that tenant's own stop OR the global switch (the master gate). The tenant key is
+   * the same whatever the owner count is, so adding or removing owners never reinterprets a stop.
+   * Without a user on a one-owner host the console's single switch also shows the owner's stop. */
   claimsStopped(user?: string) {
-    const stopped = (id: string) =>
-      this.options.store.latestBridgeRecord("cloud_machine_control", id)?.stopped === true;
-    return stopped("admission") || (user !== undefined && stopped(this.#admissionKey(user)));
+    if (this.#stoppedRecord("admission")) return true;
+    if (user !== undefined) return this.#stoppedRecord(this.#admissionKey(user));
+    return (
+      this.owners.length === 1 &&
+      this.#stoppedRecord(this.#admissionKey((this.owners[0] as OwnerOptions).user))
+    );
   }
   requireBudgetReconciliation() {
     for (const owner of this.owners)
@@ -274,12 +282,23 @@ export class MachineWorker {
         user === undefined ? this.#reconciliation.size > 0 : this.#reconciliation.has(user);
       if (pending) throw new Error("budget_reconciliation_required");
     }
-    const id = user === undefined ? "admission" : this.#admissionKey(user);
+    const ids =
+      user !== undefined
+        ? [this.#admissionKey(user)]
+        : // The console's single switch on a one-owner host governs the owner too (resume clears both).
+          [
+            "admission",
+            ...(this.owners.length === 1
+              ? [this.#admissionKey((this.owners[0] as OwnerOptions).user)]
+              : []),
+          ];
     this.options.store.bridgeTransaction(() => {
-      const current =
-        this.options.store.latestBridgeRecord("cloud_machine_control", id)?.stopped === true;
-      if (current !== stopped)
-        this.options.store.appendBridgeRecord("cloud_machine_control", id, { stopped });
+      for (const id of ids) {
+        // A global stop writes only the global key; a global resume clears every key it governs.
+        if (stopped && user === undefined && id !== "admission") continue;
+        if (this.#stoppedRecord(id) !== stopped)
+          this.options.store.appendBridgeRecord("cloud_machine_control", id, { stopped });
+      }
     });
   }
   beginDrain() {
