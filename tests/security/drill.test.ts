@@ -146,8 +146,8 @@ test("two owners -> migrate -> erase one (fault injected) -> restore -> sentinel
 
   // ---- global enumeration and recovery survive an erased tenant; the other owner keeps ingesting ------
   store.recoverSnapshots();
-  expect(store.versions().map((v) => v.version_id)).toEqual([versionB?.version_id]);
-  expect(store.erasedVersions().map((v) => v.version_id)).toEqual([versionA?.version_id]);
+  expect(store.versions().map((v) => v.version_id)).toEqual([versionB?.version_id ?? ""]);
+  expect(store.erasedVersions().map((v) => v.version_id)).toEqual([versionA?.version_id ?? ""]);
   expect(store.erasedVersions()[0]?.availability).toBe("unavailable");
   const fresh = await store.ingestBytes({
     bytes: Buffer.from(`# next\n${BODY_B} second article`),

@@ -218,3 +218,19 @@ test("a key destroyed by another process is not served from this process's cache
   operator.destroyUser(A);
   expect(serving.get(A, 1)).toBeNull();
 });
+
+test("erasure eligibility is re-checked inside the key-operation lock (import and create cannot resurrect a key)", () => {
+  const root = tmp();
+  let calls = 0;
+  // The first check (outside the lock) passes; by the time the lock is held the erase has finished.
+  const store = new FileKeyStore({
+    dir: path.join(root, "user-keys"),
+    allowCreate: true,
+    isErased: () => ++calls > 1,
+  });
+  expect(() => store.importKey(A, 1, randomBytes(32))).toThrow("seal_user_erased");
+  expect(store.exists(A)).toBe(false);
+  calls = 0;
+  expect(() => store.create(A)).toThrow("seal_user_erased");
+  expect(store.exists(A)).toBe(false);
+});

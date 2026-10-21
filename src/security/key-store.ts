@@ -162,6 +162,7 @@ export class FileKeyStore implements KeyProvider {
   }
   #createLocked(user: string): { version: number; key: Buffer } {
     return withOperationLock(this.lockFile, () => {
+      if (this.options.isErased?.(user)) throw new SealError("seal_user_erased");
       const version = (this.versions(user).at(-1) ?? 0) + 1;
       const key = randomBytes(KEY_BYTES);
       mkdirSync(path.join(this.dir, user), { recursive: true, mode: 0o700 });
@@ -198,6 +199,9 @@ export class FileKeyStore implements KeyProvider {
       throw new SealError("seal_invalid");
     if (this.options.isErased?.(user)) throw new SealError("seal_user_erased");
     withOperationLock(this.lockFile, () => {
+      // Eligibility is re-checked inside the lock: an erase that finished while this import waited
+      // (or was descheduled) must not have its destroyed key written back.
+      if (this.options.isErased?.(user)) throw new SealError("seal_user_erased");
       mkdirSync(path.join(this.dir, user), { recursive: true, mode: 0o700 });
       this.#write(user, version, key);
       this.#log("import", user, version);

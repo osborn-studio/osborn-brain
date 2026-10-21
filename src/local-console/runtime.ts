@@ -663,13 +663,6 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
       snapshots: path.join(config.runtime_root, "sources"),
       startupIdentity: JSON.stringify(identity),
     });
-    store.recoverAttempts((_worker, startup) => {
-      const state = startupLiveness(startup, options.probe);
-      if (state !== false)
-        throw new Error(state === true ? "instance_active" : "instance_liveness_unknown");
-      return false;
-    });
-    store.recoverSnapshots();
     let pendingErases: Awaited<ReturnType<typeof runStartupChecks>>["pending"] = [];
     if (sealRuntime && config.cloud_machine) {
       const sealed = sealRuntime;
@@ -695,6 +688,14 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
         throw error;
       }
     }
+    // Key checks come first: recovery marks sources of tenants without a key unavailable.
+    store.recoverAttempts((_worker, startup) => {
+      const state = startupLiveness(startup, options.probe);
+      if (state !== false)
+        throw new Error(state === true ? "instance_active" : "instance_liveness_unknown");
+      return false;
+    });
+    store.recoverSnapshots();
     if (config.shadow_review) {
       const sourceStore = store;
       const readPrivate = (name: string) => {
