@@ -22,6 +22,8 @@ export async function verifyRuntimeRole(
       OR has_table_privilege(current_user,'deletion_private.durability','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
       OR has_schema_privilege(current_user,'deletion_private','CREATE')
       OR has_table_privilege(current_user,'deletion_private.tombstone','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+      OR (to_regclass('deletion_private.brain_tombstone') IS NOT NULL
+        AND has_table_privilege(current_user,'deletion_private.brain_tombstone','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES'))
       OR has_table_privilege(current_user,'deletion_private.namespace','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES') AS unsafe
     FROM pg_roles r JOIN pg_class c ON c.oid='deletion_private.namespace'::regclass
     WHERE r.rolname=current_user`;
