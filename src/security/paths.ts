@@ -1,6 +1,12 @@
 import path from "node:path";
 
-/** Fixed locations of the sealing machinery, derived from the runtime root (spec 7.4). */
+/**
+ * Fixed locations of the sealing machinery, derived from the runtime root (spec 7.4). Everything the
+ * sandboxed service reads or writes lives under /var/lib/osborn-brain (the only writable tree of
+ * osborn-brain.service, no network): keys, escrow outbox and spool, erase operations, the control
+ * socket, the restore session and the ledger credentials. Root-only places (/etc, /var/backups) are
+ * reached only by the operator tools and the nightly export.
+ */
 export interface SealingPaths {
   /** `/var/lib/osborn-brain` */
   data: string;
@@ -8,38 +14,36 @@ export interface SealingPaths {
   eraseDir: string;
   tombstoneLog: string;
   intakeDir: string;
+  /** `<data>/control`: fence socket, restore session, watermark proof, ledger config. */
+  controlDir: string;
   fenceSocket: string;
-  /** `/etc/osborn-brain` */
-  etc: string;
   restoreSession: string;
-  recipientCert: string;
+  watermarkProof: string;
   ledgerConfig: string;
-  /** `/var/backups/osborn-brain` */
-  backup: string;
-  /** Escrow copies of the user keys, encrypted for the owner's certificate; pulled by the Mac. */
+  /** `<data>/escrow`: encrypted key copies and the spool the Mac pull agent services over TAT. */
+  escrowRoot: string;
+  recipientCert: string;
   escrowKeysDir: string;
   escrowSpool: string;
 }
-export function sealingPaths(
-  runtimeRoot: string,
-  options: { etc_dir?: string; backup_dir?: string } = {},
-): SealingPaths {
+export function sealingPaths(runtimeRoot: string): SealingPaths {
   const data = path.dirname(runtimeRoot);
-  const etc = options.etc_dir ?? "/etc/osborn-brain";
-  const backup = options.backup_dir ?? "/var/backups/osborn-brain";
+  const control = path.join(data, "control");
+  const escrow = path.join(data, "escrow");
   return {
     data,
     keysDir: path.join(data, "user-keys"),
     eraseDir: path.join(data, "erase-ops"),
     tombstoneLog: path.join(data, "tombstones.log"),
     intakeDir: path.join(runtimeRoot, "intake"),
-    fenceSocket: path.join(data, "control", "fence.sock"),
-    etc,
-    restoreSession: path.join(etc, "restore-session.json"),
-    recipientCert: path.join(etc, "backup-recipient.pem"),
-    ledgerConfig: path.join(etc, "deletion-ledger.json"),
-    backup,
-    escrowKeysDir: path.join(backup, "user-keys"),
-    escrowSpool: path.join(backup, "escrow-spool"),
+    controlDir: control,
+    fenceSocket: path.join(control, "fence.sock"),
+    restoreSession: path.join(control, "restore-session.json"),
+    watermarkProof: path.join(control, "watermark-proof.json"),
+    ledgerConfig: path.join(control, "deletion-ledger.json"),
+    escrowRoot: escrow,
+    recipientCert: path.join(escrow, "backup-recipient.pem"),
+    escrowKeysDir: path.join(escrow, "user-keys"),
+    escrowSpool: path.join(escrow, "spool"),
   };
 }

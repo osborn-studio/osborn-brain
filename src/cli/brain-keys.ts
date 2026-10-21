@@ -30,10 +30,7 @@ export async function runKeys(
     return { exitCode: 2, output: JSON.stringify({ ok: false, error: "invalid_arguments" }) };
   try {
     const runtime = JSON.parse(readFileSync(config, "utf8"));
-    const sealed = openSealRuntime(
-      sealingPaths(runtime.runtime_root, runtime.cloud_machine?.sealing),
-      { allowCreate: false },
-    );
+    const sealed = openSealRuntime(sealingPaths(runtime.runtime_root), { allowCreate: false });
     if (sealed.ledger) {
       // The ledger is authoritative: a restored local log may be older than an erase.
       const subject = sealed.ledger.subject(user);

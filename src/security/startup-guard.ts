@@ -2,7 +2,7 @@ import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import type { EraseOp, EraseOpStore } from "./erase.ts";
 import type { FileKeyStore } from "./key-store.ts";
 import { type LedgerClient, verifyWatermark, WatermarkError } from "./ledger-client.ts";
-import type { TombstoneLog } from "./tombstone-log.ts";
+import { GENESIS, type TombstoneLog } from "./tombstone-log.ts";
 
 /**
  * Start-up checks of a sealed host (spec 7.4), in this order:
@@ -16,7 +16,11 @@ import type { TombstoneLog } from "./tombstone-log.ts";
  */
 export class StartupError extends Error {
   constructor(
-    readonly code: "restore_watermark_failed" | "restore_ledger_unavailable" | "user_key_missing",
+    readonly code:
+      | "restore_watermark_required"
+      | "restore_watermark_failed"
+      | "restore_ledger_unavailable"
+      | "user_key_missing",
     readonly detail?: string,
   ) {
     super(code);
@@ -30,9 +34,14 @@ export interface StartupContext {
   ops: EraseOpStore;
   keys: FileKeyStore;
   tombstones: TombstoneLog;
-  /** Absent when no ledger is configured; a restore session then cannot be cleared. */
+  /**
+   * Only a process with network access passes the ledger (operator tools, tests). The sandboxed
+   * service has none: it consumes the proof `brain-watermark verify` wrote after checking the ledger.
+   */
   ledger?: LedgerClient | undefined;
   restoreSessionFile: string;
+  /** `watermark-proof.json {backup_id, local_head, verified_at}` written by `brain-watermark verify`. */
+  proofFile?: string | undefined;
   owners: string[];
   /** Does the store hold sealed data for the user? */
   hasData: (user: string) => boolean;
@@ -49,6 +58,31 @@ export function readRestoreSession(file: string): RestoreSession | null {
     throw new StartupError("restore_watermark_failed", "restore_session_invalid");
   return value;
 }
+/** The service-side half of the watermark: the proof must be for this restore and this very log. */
+function consumeProof(ctx: StartupContext, session: RestoreSession): StartupResult["watermark"] {
+  let proof: { backup_id?: unknown; local_head?: unknown; ledger_entries?: unknown } | null = null;
+  try {
+    if (ctx.proofFile && existsSync(ctx.proofFile))
+      proof = JSON.parse(readFileSync(ctx.proofFile, "utf8"));
+  } catch {
+    proof = null;
+  }
+  if (!proof) throw new StartupError("restore_watermark_required");
+  let local: ReturnType<TombstoneLog["read"]>;
+  try {
+    local = ctx.tombstones.read();
+  } catch {
+    throw new StartupError("restore_watermark_failed", "watermark_chain_broken");
+  }
+  const head = local.entries.at(-1)?.local_hash ?? GENESIS;
+  if (proof.backup_id !== session.backup_id || proof.local_head !== head)
+    throw new StartupError("restore_watermark_failed", "watermark_proof_stale");
+  const erased = new Set([...ctx.tombstones.users(), ...ctx.ops.completedUsers()]);
+  for (const user of ctx.keys.users())
+    if (ctx.keys.exists(user) && erased.has(user))
+      throw new StartupError("restore_watermark_failed", "watermark_erased_user_has_key");
+  return { local_entries: local.entries.length, ledger_entries: Number(proof.ledger_entries ?? 0) };
+}
 export async function runStartupChecks(ctx: StartupContext): Promise<StartupResult> {
   // 1. erase ops first, before any watermark or key check.
   const pending = ctx.ops.incomplete();
@@ -57,24 +91,28 @@ export async function runStartupChecks(ctx: StartupContext): Promise<StartupResu
   let watermark: StartupResult["watermark"] = null;
   const session = readRestoreSession(ctx.restoreSessionFile);
   if (session) {
-    if (!ctx.ledger) throw new StartupError("restore_ledger_unavailable");
-    let chain: Awaited<ReturnType<LedgerClient["chain"]>>;
-    try {
-      chain = await ctx.ledger.chain(0);
-    } catch {
-      throw new StartupError("restore_ledger_unavailable");
-    }
-    try {
-      watermark = verifyWatermark({
-        log: ctx.tombstones,
-        ledger: chain,
-        keyUsers: ctx.keys.users().filter((user) => ctx.keys.exists(user)),
-        subject: (user) => (ctx.ledger as LedgerClient).subject(user),
-      });
-    } catch (error) {
-      if (error instanceof WatermarkError)
-        throw new StartupError("restore_watermark_failed", error.code);
-      throw error;
+    if (ctx.ledger) {
+      let chain: Awaited<ReturnType<LedgerClient["chain"]>>;
+      try {
+        chain = await ctx.ledger.chain(0);
+      } catch {
+        throw new StartupError("restore_ledger_unavailable");
+      }
+      try {
+        watermark = verifyWatermark({
+          log: ctx.tombstones,
+          ledger: chain,
+          keyUsers: ctx.keys.users().filter((user) => ctx.keys.exists(user)),
+          subject: (user) => (ctx.ledger as LedgerClient).subject(user),
+        });
+      } catch (error) {
+        if (error instanceof WatermarkError)
+          throw new StartupError("restore_watermark_failed", error.code);
+        throw error;
+      }
+    } else {
+      watermark = consumeProof(ctx, session);
+      if (ctx.proofFile && existsSync(ctx.proofFile)) unlinkSync(ctx.proofFile);
     }
     unlinkSync(ctx.restoreSessionFile);
   }

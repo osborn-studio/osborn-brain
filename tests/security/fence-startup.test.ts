@@ -206,7 +206,54 @@ test("startup after a restore: an older tombstone log, an unreachable ledger or 
   await expect(
     runStartupChecks(startup(h, { ledger: undefined, owners: [B] })),
   ).rejects.toMatchObject({
-    code: "restore_ledger_unavailable",
+    code: "restore_watermark_required",
   });
   expect(await Bun.file(session).exists()).toBe(true);
+});
+
+test("startup in the sandbox consumes the operator's watermark proof once, and only for this restore and log", async () => {
+  const h = eraseHarness((fn) => cleanups.push(fn));
+  h.request(A, 1);
+  await h.runner.erase(A);
+  const session = path.join(h.root, "restore-session.json");
+  const proof = path.join(h.root, "watermark-proof.json");
+  const open = (backup = "backup-x") =>
+    writeFileSync(
+      session,
+      JSON.stringify({ restored_at: "2026-10-21T00:00:00Z", backup_id: backup }),
+    );
+  const ctx = (extra: object = {}) => ({
+    ...startup(h, { owners: [B] }),
+    ledger: undefined,
+    proofFile: proof,
+    ...extra,
+  });
+  const head = h.tombstones.head();
+  open();
+  await expect(runStartupChecks(ctx())).rejects.toMatchObject({
+    code: "restore_watermark_required",
+  });
+  writeFileSync(
+    proof,
+    JSON.stringify({ backup_id: "backup-other", local_head: head, ledger_entries: 1 }),
+  );
+  await expect(runStartupChecks(ctx())).rejects.toMatchObject({ detail: "watermark_proof_stale" });
+  writeFileSync(
+    proof,
+    JSON.stringify({ backup_id: "backup-x", local_head: "f".repeat(64), ledger_entries: 1 }),
+  );
+  await expect(runStartupChecks(ctx())).rejects.toMatchObject({ detail: "watermark_proof_stale" });
+  // An erased user's key back on the host fails even with a good proof.
+  writeFileSync(
+    proof,
+    JSON.stringify({ backup_id: "backup-x", local_head: head, ledger_entries: 1 }),
+  );
+  const withKey = { ...ctx(), keys: { users: () => [A], exists: () => true } };
+  await expect(runStartupChecks(withKey as never)).rejects.toMatchObject({
+    detail: "watermark_erased_user_has_key",
+  });
+  const ok = await runStartupChecks(ctx());
+  expect(ok.watermark).toEqual({ local_entries: 1, ledger_entries: 1 });
+  expect(await Bun.file(session).exists()).toBe(false);
+  expect(await Bun.file(proof).exists()).toBe(false);
 });

@@ -269,16 +269,22 @@ not classified (CI), `--list` prints the surface, `--scan <dir>... --needle <tex
 
 ### Where keys live (and never go)
 
+`osborn-brain.service` has no network and can write only `/var/lib/osborn-brain`, so everything the service
+touches lives there; root-only places (`/etc`, `/var/backups`) are used by the operator tools and the nightly export.
+
 | Location | Content |
 |---|---|
 | `/var/lib/osborn-brain/user-keys/<user>/<key_version>.key` (0600, directory 0700) | host key, **outside** `state/` |
-| `/var/backups/osborn-brain/user-keys/<user>/<key_version>.key.cms` | escrow copy encrypted for the backup certificate (written **before** the key is first used) |
+| `/var/lib/osborn-brain/escrow/user-keys/<user>/<key_version>.key.cms` | escrow copy encrypted for the backup certificate, written **before** the key is first used; destroyed with the key |
+| `/var/lib/osborn-brain/escrow/spool/{requests,receipts,ops}` | the erase spool the Mac answers through TAT (`serve-escrow`) |
+| `/var/lib/osborn-brain/escrow/backup-recipient.pem` | service-readable copy of the (public) backup certificate (bootstrap installs it) |
 | `~/.osborn/brain-cloud-backup/user-keys/<user>/<key_version>.key.cms` on the Mac | pulled by `backup_pull.py sync-user-keys`; excluded from Time Machine; README inside |
-| `/var/lib/osborn-brain/erase-ops/`, `tombstones.log`, `control/fence.sock` | erase intent, local tombstone chain, tenant fence socket |
+| `/var/lib/osborn-brain/erase-ops/`, `tombstones.log` | erase intent, local tombstone chain |
+| `/var/lib/osborn-brain/control/` | `fence.sock`, `restore-session.json`, `watermark-proof.json`, `deletion-ledger.json` (ledger credentials, 0600) |
 
 Keys are excluded from `backup_export.py` archives (`backup_member_key_material`), from `backup.ts` internal backups
-(`forbidden` names), and from any HOST-REBUILD archive. `bootstrap_host.py` creates the directories (`user-keys`,
-`erase-ops`, `control`, `state/intake`).
+(`forbidden` names), and from any HOST-REBUILD archive (none of these directories is inside `state/`).
+`bootstrap_host.py` creates the directories and the certificate copy.
 
 ### One-time migration of the plaintext store (rollout step, hard-paused)
 
@@ -303,7 +309,8 @@ then scans the survivors for fragments of the old plaintext (held in memory only
 
 ### Erase
 
-`sudo -u osborn-brain bun src/cli/brain-erase.ts erase <user> --config /etc/osborn-brain/runtime.json` after PA put
+`sudo -u osborn-brain bun src/cli/brain-erase.ts erase <user> --config /var/lib/osborn-brain/state/config/runtime.json`
+(outside the service sandbox, so it has the network for the ledger) after PA put
 the user's operation in `erase_pending`. The operation is recorded (host and Mac) and advanced one idempotent step at
 a time; run `resume <op_id>` after any interruption, also with the service stopped. Steps: 0 online tenant fence
 (local work stopped, callbacks drained, memory released, aborted tasks listed with their usage) -> 1 destroy host
@@ -315,11 +322,18 @@ recovery state; a key missing with none of those refuses to start (`user_key_mis
 
 ### Restore
 
-After `bootstrap_host.py restore` the file `/etc/osborn-brain/restore-session.json {restored_at, backup_id}` exists.
-**Only then** the next start verifies the ledger watermark: the local tombstone chain is continuous, the ledger chain
-is continuous and its hashes recompute, every Brain tombstone in the ledger exists locally with the same hash,
-the heads agree, and no erased user has a key on the host. Failure refuses to start (`restore_watermark_failed`);
-success removes the file. Escrowed keys are re-imported with `brain-keys import <user> <version> --config … --key-file …`
-(decrypted on the Mac with the owner key); it refuses a user that has a tombstone or a ledger subject.
-Ordinary restarts never touch the ledger. Backups made from a sealed store carry `manifest_version: 2, cipher: true`:
-payload hashes cover ciphertext; `backup_pull.py drill` can restore them without any key.
+After `bootstrap_host.py restore` the file `/var/lib/osborn-brain/control/restore-session.json {restored_at, backup_id}`
+exists. **Only then** the next start needs the deletion-ledger watermark. The sandboxed service has no network, so the
+operator first runs `sudo -u osborn-brain bun src/cli/brain-watermark.ts verify --config …`: the local tombstone chain
+is continuous, the ledger chain is continuous and its hashes recompute, every Brain tombstone in the ledger exists
+locally with the same hash, the heads agree, and no erased user has a key on the host. It leaves
+`watermark-proof.json {backup_id, local_head}`; the service consumes the proof (and the session file) at start and
+refuses (`restore_watermark_required` / `restore_watermark_failed`) when the proof is missing, for another restore or
+for another log. Ordinary restarts never touch the ledger. Escrowed keys are re-imported with
+`brain-keys import <user> <version> --config … --key-file …` (decrypted on the Mac with the owner key); it refuses a
+user that has a tombstone or a ledger subject. Backups made from a sealed store carry `manifest_version: 2,
+cipher: true`: payload hashes cover ciphertext; `backup_pull.py drill` restores them without any key.
+
+Known limit of the sandbox: the service cannot reach the ledger, so the start-up auto-resume of an unfinished erase
+only works where the host process has network; otherwise run `brain-erase resume <op_id>` (the tenant stays fenced
+meanwhile).

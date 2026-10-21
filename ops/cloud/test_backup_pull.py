@@ -315,11 +315,11 @@ def host_with_keys(root: pathlib.Path, cert: pathlib.Path) -> pathlib.Path:
     """A host export directory with encrypted escrow blobs for two users and an escrow spool."""
     host = root / "host"
     for user in (USER_A, USER_B):
-        (host / "user-keys" / user).mkdir(parents=True)
+        (host / "escrow" / "user-keys" / user).mkdir(parents=True)
         for version in (1, 2):
-            (host / "user-keys" / user / f"{version}.key.cms").write_bytes(encrypt_bytes(bytes([version]) * 32, cert, root))
+            (host / "escrow" / "user-keys" / user / f"{version}.key.cms").write_bytes(encrypt_bytes(bytes([version]) * 32, cert, root))
     for part in ("requests", "receipts", "ops"):
-        (host / "escrow-spool" / part).mkdir(parents=True)
+        (host / "escrow" / "spool" / part).mkdir(parents=True)
     return host
 
 
@@ -393,15 +393,15 @@ class UserKeyEscrow(unittest.TestCase):
             host = host_with_keys(root, cert)
             keys = root / "mac" / "user-keys"
             bp.sync_user_keys(bp.LocalFetcher(host), keys)
-            (host / "escrow-spool" / "requests" / f"{OP}.json").write_text(
+            (host / "escrow" / "spool" / "requests" / f"{OP}.json").write_text(
                 json.dumps({"op_id": OP, "user": USER_A, "key_version": 2, "challenge": CHALLENGE}))
-            (host / "escrow-spool" / "ops" / f"{OP}.json").write_text(json.dumps({"op_id": OP}))
-            (host / "escrow-spool" / "tombstones.log").write_text("line\n")
+            (host / "escrow" / "spool" / "ops" / f"{OP}.json").write_text(json.dumps({"op_id": OP}))
+            (host / "escrow" / "spool" / "tombstones.log").write_text("line\n")
             fetcher = bp.LocalFetcher(host)
             dest = root / "mac" / "state"
             result = bp.serve_escrow(fetcher, keys, key, dest)
             self.assertEqual(result["served"], [OP])
-            receipt = json.loads((host / "escrow-spool" / "receipts" / f"{OP}.json").read_text())
+            receipt = json.loads((host / "escrow" / "spool" / "receipts" / f"{OP}.json").read_text())
             self.assertTrue(verify_signature(cert, root, receipt))
             self.assertFalse((keys / USER_A).exists())
             self.assertEqual((dest / "tombstones.log").read_text(), "line\n")
@@ -451,6 +451,11 @@ class UserKeyEscrow(unittest.TestCase):
             self.assertEqual(done, [1])
             self.assertFalse((keys / USER_A).exists(), "the erased user was not pulled back")
             self.assertTrue((keys / USER_B / "1.key.cms").exists())
+
+    def test_escrow_paths_resolve_into_the_service_data_tree_and_exports_stay_in_backups(self):
+        fetcher = bp.TatFetcher(tccli=lambda *a: {})
+        self.assertEqual(fetcher._rel("escrow/spool/requests"), "/var/lib/osborn-brain/escrow/spool/requests")
+        self.assertEqual(fetcher._rel("brain-20260926T193000Z-aaaaaaaa.json"), "/var/backups/osborn-brain/brain-20260926T193000Z-aaaaaaaa.json")
 
     def test_remote_names_are_confined_to_the_export_directory(self):
         fetcher = bp.TatFetcher(tccli=lambda *a: {})

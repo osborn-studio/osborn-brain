@@ -178,5 +178,5 @@ byte for byte. The deletion-ledger contract Brain relies on (P3-d): `tombstone_a
 `tombstone_chain` (paged, at most 200 entries per call, `truncated`), CAS on the ledger `hash`, replay by
 `(namespace, op_id)` before the CAS, empty-chain head of 64 zeros, chain hash = sha256 of `seq, namespace, op_id,
 subject, prev_head_hash, log_head_hash, created_at` joined by newline. The host needs
-`/etc/osborn-brain/deletion-ledger.json {url, token, namespace_id, runtime_generation, subject_key}`
+`/var/lib/osborn-brain/control/deletion-ledger.json {url, token, namespace_id, runtime_generation, subject_key}` (0600; read by the operator tools, not by the network-less service)
 (`subject_key` = PA's `BRAIN_READING_LEDGER_INDEX_KEY`, so both sides derive the same pseudonymous subject).

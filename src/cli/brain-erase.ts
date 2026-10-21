@@ -49,7 +49,7 @@ export async function runErase(
   try {
     const runtime = JSON.parse(readFileSync(config, "utf8"));
     if (!runtime?.cloud_machine?.sealing) throw new Error("sealing_not_configured");
-    const paths = sealingPaths(runtime.runtime_root, runtime.cloud_machine.sealing);
+    const paths = sealingPaths(runtime.runtime_root);
     const sealed = overrides.sealRuntime ?? openSealRuntime(paths, { allowCreate: false });
     if (command === "status") {
       return {

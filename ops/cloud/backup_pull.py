@@ -109,8 +109,11 @@ def safe_extract(archive: bytes, target: P) -> P:
 
 # ---------------------------------------------------------------- per-user key escrow (spec 7.4)
 
-KEYS_REMOTE = "user-keys"
-SPOOL_REMOTE = "escrow-spool"
+# The escrow outbox and spool live under the service-writable data tree (the sandboxed service cannot
+# write /var/backups); the root-run TAT commands read and answer them.
+ESCROW_ROOT = "/var/lib/osborn-brain"
+KEYS_REMOTE = "escrow/user-keys"
+SPOOL_REMOTE = "escrow/spool"
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 ERASED_FILE = "erased-users.json"
 EXCLUDE_FROM_TIME_MACHINE = True  # tests switch it off
@@ -346,7 +349,7 @@ class TatFetcher:
     def _rel(rel: str) -> str:
         if not re.fullmatch(r"[A-Za-z0-9._/-]{1,200}", rel) or ".." in rel.split("/"):
             fail("remote_name_invalid")
-        return f"{REMOTE}/{rel}"
+        return f"{ESCROW_ROOT}/{rel}" if rel.startswith("escrow/") else f"{REMOTE}/{rel}"
 
     def listdir(self, rel: str) -> list[str]:
         return self._run(f"ls -1 {self._rel(rel)} 2>/dev/null || true").split()

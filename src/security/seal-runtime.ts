@@ -93,6 +93,12 @@ export function sweepIntake(dir: string, user?: string) {
   return removed;
 }
 export function ensureSealDirectories(paths: SealingPaths) {
-  for (const dir of [paths.intakeDir, paths.eraseDir, `${paths.data}/control`])
+  for (const dir of [
+    paths.intakeDir,
+    paths.eraseDir,
+    paths.controlDir,
+    paths.escrowKeysDir,
+    ...["requests", "receipts", "ops"].map((name) => `${paths.escrowSpool}/${name}`),
+  ])
     mkdirSync(dir, { recursive: true, mode: 0o700 });
 }

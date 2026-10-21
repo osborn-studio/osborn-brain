@@ -651,7 +651,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
   let sealRuntime = options.sealRuntime;
   const sealing = config.cloud_machine?.sealing;
   if (sealing) {
-    const paths = sealingPaths(config.runtime_root, sealing);
+    const paths = sealingPaths(config.runtime_root);
     ensureSealDirectories(paths);
     sealRuntime ??= openSealRuntime(paths, { allowCreate: true });
     setActiveSeal(sealRuntime.seal);
@@ -672,7 +672,8 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
           ops: sealed.ops,
           keys: sealed.keys,
           tombstones: sealed.tombstones,
-          ledger: sealed.ledger,
+          // The sandboxed service has no network: it consumes the operator's watermark proof.
+          proofFile: sealed.paths.watermarkProof,
           restoreSessionFile: sealed.paths.restoreSession,
           owners: machineOwners(config.cloud_machine).map((owner) => owner.user),
           hasData: (user) => liveStore.hasUserData(user),

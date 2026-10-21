@@ -85,7 +85,8 @@ TIMER_UNIT = "osborn-brain-backup.timer"
 COPIED_UNITS = ("osbornbrain.slice", "osborn-brain-console.socket", "osborn-brain-console.service",
                 "osborn-brain-backup.service", TIMER_UNIT)
 STATE_LEAVES = ("sources", "artifacts", "receipts", "logs", "config", "backups", "provider-work", "curator-work", "intake")
-RESTORE_SESSION = P("/etc/osborn-brain/restore-session.json")
+# Under the service-writable data tree: the sandboxed service reads and removes it (it cannot write /etc).
+RESTORE_SESSION = DATA / "control/restore-session.json"
 LOCAL_CONSOLE = {"schema_version": 1, "port": 43127, "concurrency": 1}
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 SSH_KEY = re.compile(r"^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/]{16,8192}={0,2}$")
@@ -1030,7 +1031,12 @@ def resources(env: Env) -> list:
         *(Dir(STATE / leaf, 0o700, BRAIN_USER, under_data=True) for leaf in STATE_LEAVES),
         # Per-user sealing (spec 7.4): keys, erase operations and the control socket live OUTSIDE the
         # state tree, so no backup, export or HOST-REBUILD archive can carry them.
-        *(Dir(DATA / leaf, 0o700, BRAIN_USER, under_data=True) for leaf in ("user-keys", "erase-ops", "control")),
+        *(Dir(DATA / leaf, 0o700, BRAIN_USER, under_data=True)
+          for leaf in ("user-keys", "erase-ops", "control", "escrow", "escrow/user-keys", "escrow/spool",
+                       "escrow/spool/requests", "escrow/spool/receipts", "escrow/spool/ops")),
+        # A service-readable copy of the (public) backup certificate: escrow encryption and receipt checks.
+        File(DATA / "escrow/backup-recipient.pem", 0o644, BRAIN_USER, secret("backup_recipient_cert", str),
+             policy="operator", under_data=True, problems=lambda raw: [] if env.host.cert_ok(raw) else ["certificate_invalid"]),
         File(STATE / "config/runtime.json", 0o600, BRAIN_USER, runtime_body, policy="create_only", under_data=True,
              problems=_json_problems(lambda v: runtime_problems(v, env.release, env.uid()))),
         File(STATE / "config/local-console.json", 0o600, BRAIN_USER, json.dumps(LOCAL_CONSOLE), policy="create_only",
@@ -1376,8 +1382,11 @@ def restore_state(cipher_path: P, sidecar_path: P, key_dir: P, host) -> dict:
 def write_restore_session(backup_id: str, path: P | None = None) -> None:
     """`/etc/osborn-brain/restore-session.json {restored_at, backup_id}`; its presence gates the watermark check."""
     path = path or RESTORE_SESSION
+    account = pwd.getpwnam(BRAIN_USER)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chown(path.parent, account.pw_uid, account.pw_gid)
     ir.replace_atomic(path, json.dumps({"restored_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                                        "backup_id": backup_id}).encode(), 0o600)
+                                        "backup_id": backup_id}).encode(), 0o600, (account.pw_uid, account.pw_gid))
 
 
 # ---------------------------------------------------------------- the real host
