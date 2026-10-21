@@ -1497,11 +1497,32 @@ export class LocalConsoleStore {
       )
       .all(versionId);
   }
+  /**
+   * Every version the process can read. Versions of an erased tenant (key destroyed) stay in the
+   * append-only table as ciphertext and are skipped here; `erasedVersions()` lists them. A sealed row
+   * with no seal installed at all is a misconfiguration, never "erased".
+   */
   versions(): StoredVersion[] {
-    return this.#db
+    return this.#versionRows().readable;
+  }
+  erasedVersions(): StoredVersion[] {
+    return this.#versionRows().erased;
+  }
+  #versionRows() {
+    const readable: StoredVersion[] = [];
+    const erased: StoredVersion[] = [];
+    for (const row of this.#db
       .query<StoredVersion, []>("SELECT * FROM versions ORDER BY rowid")
-      .all()
-      .map((row) => this.#unsealVersion(row));
+      .all()) {
+      try {
+        readable.push(this.#unsealVersion(row));
+      } catch (error) {
+        if (!(error instanceof SealError) || error.code !== "seal_key_unavailable" || !activeSeal())
+          throw error;
+        erased.push(row);
+      }
+    }
+    return { readable, erased };
   }
   locators(canonicalId: string): string[] {
     return this.#db
@@ -2137,7 +2158,7 @@ export class LocalConsoleStore {
   }
 
   recoverSnapshots() {
-    const versions = this.versions();
+    const { readable: versions, erased } = this.#versionRows();
     const inventory = classifySnapshots(
       this.#snapshots,
       new Set(
@@ -2146,6 +2167,12 @@ export class LocalConsoleStore {
     );
     this.#db
       .transaction(() => {
+        // Erased tenants' sources are gone by design: mark them unavailable, once and quietly.
+        for (const version of erased)
+          if (version.availability !== "unavailable")
+            this.#db.run("UPDATE versions SET availability = 'unavailable' WHERE version_id = ?", [
+              version.version_id,
+            ]);
         for (const version of versions) {
           try {
             verifySnapshot(this.#snapshots, JSON.parse(version.snapshot_json) as SourceSnapshot);
