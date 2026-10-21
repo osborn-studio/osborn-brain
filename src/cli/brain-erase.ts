@@ -4,6 +4,7 @@ import path from "node:path";
 import { boundVersion } from "../cloud-machine/budget.ts";
 import { machineOwners } from "../cloud-machine/owners.ts";
 import { paMachineRequest } from "../cloud-machine/transport.ts";
+import { acquireInstanceLock, currentIdentity } from "../local-console/instance-lock.ts";
 import type { EraseError } from "../security/erase.ts";
 import { fenceSocketPath, fenceViaSocket, offlineAbortedJobs } from "../security/fence.ts";
 import { OperationLocked } from "../security/ops-lock.ts";
@@ -74,16 +75,25 @@ export async function runErase(
     const runner = sealed.eraseRunner({
       request: overrides.request ?? paMachineRequest,
       waitMs: Number(value("--wait-ms") ?? 0),
-      // Online: the running service fences the tenant; offline: the stopped ledger is read.
-      fence: async (user) =>
-        (await fenceViaSocket(fenceSocketPath(runtime.runtime_root), user)) ??
-        offlineAbortedJobs(
-          path.join(runtime.runtime_root, "brain.sqlite"),
-          path.join(runtime.runtime_root, "sources"),
-          user,
-          basis(user),
-          first,
-        ),
+      // Online: the running service fences the tenant. Offline only with proof that no instance is
+      // alive: taking the runtime's own instance lock fails while a service (or an unprovable
+      // process) holds it, and the erase then stays pending.
+      fence: async (user) => {
+        const online = await fenceViaSocket(fenceSocketPath(runtime.runtime_root), user);
+        if (online) return online;
+        const lock = acquireInstanceLock(runtime.runtime_root, currentIdentity());
+        try {
+          return offlineAbortedJobs(
+            path.join(runtime.runtime_root, "brain.sqlite"),
+            path.join(runtime.runtime_root, "sources"),
+            user,
+            basis(user),
+            first,
+          );
+        } finally {
+          lock.release();
+        }
+      },
     });
     const op =
       command === "erase"

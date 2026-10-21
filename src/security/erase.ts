@@ -272,6 +272,8 @@ export class EraseRunner {
       this.#record(op, 0, {
         aborted_jobs: fenced.aborted_jobs as unknown as Record<string, unknown>[],
       });
+      // The Mac's copy must carry the aborted tasks and their usage before any key is destroyed.
+      await this.deps.escrow.registerOp(op);
       point?.("after_0");
     }
     // ---- 1: destroy host keys ----------------------------------------------------------------

@@ -257,3 +257,19 @@ test("an erase whose Mac registration failed re-registers before any destructive
   expect(h.escrow.state.ops.get(opId(1))?.user).toBe(A);
   expect(h.keys.exists(A)).toBe(false);
 });
+
+test("the Mac's copy of the operation carries the aborted tasks before its keys are destroyed", async () => {
+  const h = harness();
+  h.request(A, 1);
+  let atDestroy: unknown;
+  const original = h.escrow.channel.destroyUserKey;
+  h.escrow.channel.destroyUserKey = async (request) => {
+    atDestroy = structuredClone(h.escrow.state.ops.get(request.op_id));
+    return original(request);
+  };
+  await h.runner.erase(A);
+  expect(
+    (atDestroy as { steps: { step: number; data: { aborted_jobs: unknown[] } }[] }).steps[0]?.data
+      .aborted_jobs,
+  ).toEqual([{ job_id: opId(500), attempt: 1 }]);
+});
