@@ -100,9 +100,13 @@ export function offlineAbortedJobs(
   const store = new LocalConsoleStore({ path: databasePath, snapshots, readonly: true });
   try {
     const journal = new MachineJournal(store);
+    // Records from before owners[] belong to the owner bound when they were written, not to whoever
+    // happens to be first in today's list.
+    const saved = store.latestBridgeRecord("cloud_machine_legacy_owner", "owner")?.user;
+    const legacyOwner = typeof saved === "string" ? saved : firstOwner;
     const aborted: AbortedJob[] = [];
     for (const state of journal.states()) {
-      const owner = state.user ?? firstOwner;
+      const owner = state.user ?? legacyOwner;
       const unfinished =
         ["claiming", "claimed", "running"].includes(state.phase) ||
         (state.phase === "held" && state.reason === "tenant_erasing");

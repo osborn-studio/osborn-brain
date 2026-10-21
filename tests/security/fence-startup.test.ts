@@ -281,3 +281,19 @@ test("the offline fence removes plaintext left by a crashed run, the user's seal
   expect(readdirSync(work)).toEqual([helper]);
   expect(readdirSync(provider)).toEqual([]);
 });
+
+test("offline fence attributes pre-owners records to the persisted legacy owner, not the current first owner", () => {
+  const f = workerFixture();
+  f.store.appendBridgeRecord("cloud_machine_state", opId(150), {
+    id: opId(150),
+    phase: "running",
+    job_id: opId(250),
+  });
+  f.store.appendBridgeRecord("cloud_machine_legacy_owner", "owner", { user: A });
+  f.store.setPaused(true);
+  const args = [f.database, path.join(f.root, "sources")] as const;
+  expect(offlineAbortedJobs(...args, A, "b", B).aborted_jobs.map((j) => j.job_id)).toEqual([
+    opId(250),
+  ]);
+  expect(offlineAbortedJobs(...args, B, "b", B).aborted_jobs).toEqual([]);
+});
