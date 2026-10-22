@@ -35,7 +35,9 @@ jobs:
       - run: bun run ${{ matrix.command }}
 
   deletion-ledger:
-    runs-on: ${{ vars.CI_RUNS_ON || 'ubuntu-24.04' }}   # org variable CI_RUNS_ON=dmserver moves Linux jobs to the self-hosted runner
+    # Publishes Postgres on the host's 55439 (verify-deletion-ledger.ts pins it): on the self-hosted side this runs on
+    # the single CI_RUNS_ON_DB runner so two jobs never share the port.
+    runs-on: ${{ vars.CI_RUNS_ON_DB || vars.CI_RUNS_ON || 'ubuntu-24.04' }}
     timeout-minutes: 10
     services:
       postgres:
