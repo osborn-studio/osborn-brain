@@ -11,7 +11,6 @@ import { LocalConsoleStore } from "../../src/local-console/store.ts";
 import { ContentSeal, setActiveSeal } from "../../src/security/content-seal.ts";
 import { checkSchema } from "../../src/security/encryption-surface.ts";
 import { EraseOpStore } from "../../src/security/erase.ts";
-import { FileKeyStore } from "../../src/security/key-store.ts";
 import { runStartupChecks, StartupError } from "../../src/security/startup-guard.ts";
 import { scanForNeedles } from "../../src/security/surface-scan.ts";
 import { TombstoneLog } from "../../src/security/tombstone-log.ts";

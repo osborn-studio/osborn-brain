@@ -199,12 +199,16 @@ export class MachineWorker {
     if (this.#legacy) return this.#legacy;
     const store = this.options.store;
     const saved = store.latestBridgeRecord("cloud_machine_legacy_owner", "owner")?.user;
-    if (typeof saved === "string" && UUID.test(saved)) return (this.#legacy = saved);
+    if (typeof saved === "string" && UUID.test(saved)) {
+      this.#legacy = saved;
+      return saved;
+    }
     const first = (this.owners[0] as OwnerOptions).user;
     // Only worth recording when such records exist; later states always carry their user.
     if (store.latestMachineStates().some((state) => state.user === undefined))
       store.appendBridgeRecord("cloud_machine_legacy_owner", "owner", { user: first });
-    return (this.#legacy = first);
+    this.#legacy = first;
+    return first;
   }
   #userOf(state: State) {
     return state.user ?? this.#legacyOwner();
