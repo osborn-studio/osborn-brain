@@ -21,7 +21,7 @@ jobs:
         include:
           - os: macos-14
             command: verify
-          - os: ubuntu-24.04
+          - os: ${{ vars.CI_RUNS_ON || 'ubuntu-24.04' }}
             command: verify:linux
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -35,7 +35,7 @@ jobs:
       - run: bun run ${{ matrix.command }}
 
   deletion-ledger:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNS_ON || 'ubuntu-24.04' }}   # org variable CI_RUNS_ON=dmserver moves Linux jobs to the self-hosted runner
     timeout-minutes: 10
     services:
       postgres:
@@ -59,7 +59,7 @@ jobs:
       - run: bun run scripts/verify-deletion-ledger.ts
 
   managed-ledger:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNS_ON || 'ubuntu-24.04' }}   # org variable CI_RUNS_ON=dmserver moves Linux jobs to the self-hosted runner
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -72,7 +72,8 @@ jobs:
           # Ubuntu's default repository does not carry PG17; use signed PGDG packages.
           sudo install -d /usr/share/postgresql-common/pgdg
           sudo curl --fail --silent --show-error -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
-          printf '%s\n' 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          codename=$(. /etc/os-release && echo "$VERSION_CODENAME")   # noble on GitHub-hosted, jammy on dmserver
+          printf '%s\n' "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${codename}-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
           sudo apt-get update -qq
           sudo apt-get install -y postgresql-17
       - run: python3 scripts/verify-managed-ledger.py
@@ -80,7 +81,7 @@ jobs:
           BRAIN_TEST_PG_BIN: /usr/lib/postgresql/17/bin
 
   cloud-install:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNS_ON || 'ubuntu-24.04' }}   # org variable CI_RUNS_ON=dmserver moves Linux jobs to the self-hosted runner
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -110,7 +111,7 @@ jobs:
   verify:
     if: always()
     needs: [runtime, deletion-ledger, managed-ledger, cloud-install]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNS_ON || 'ubuntu-24.04' }}   # org variable CI_RUNS_ON=dmserver moves Linux jobs to the self-hosted runner
     timeout-minutes: 2
     steps:
       - name: Require every runtime check to pass
