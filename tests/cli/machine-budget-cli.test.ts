@@ -127,3 +127,38 @@ test("argument validation", () => {
     error: "runtime_unavailable",
   });
 });
+
+test("--user migrates only that tenant's budget binding", () => {
+  const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), "budget-cli-user-")));
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(path.join(root, "sources"), { mode: 0o700 });
+  const store = new LocalConsoleStore({
+    path: path.join(root, "brain.sqlite"),
+    snapshots: path.join(root, "sources"),
+  });
+  const budget = new MachineBudget(store, base, A);
+  budget.markStartup();
+  store.setPaused(true);
+  store.appendBridgeRecord("cloud_machine_control", "admission", { stopped: true });
+  budget.reconcile(0, 0, "provider-usage");
+  store.close();
+  const to = path.join(root, "next.json");
+  writeFileSync(to, JSON.stringify({ ...base, id: "new", limit_micro_cny: 300000 }));
+  const r = { root, to };
+  expect(runBudgetCli(args(r, ["--user", "not-a-uuid"])).exitCode).toBe(
+    BUDGET_EXIT_CODES.invalid_arguments,
+  );
+  // Without --user the plain `runtime` binding does not exist for this tenant ledger.
+  expect(runBudgetCli(args(r)).exitCode).toBe(BUDGET_EXIT_CODES.refused);
+  const done = runBudgetCli(args(r, ["--user", A]));
+  expect(done.exitCode).toBe(BUDGET_EXIT_CODES.ok);
+  expect(JSON.parse(done.output)).toMatchObject({
+    ok: true,
+    status: "migrated",
+    from: "old",
+    to: "new",
+  });
+  expect(binding(root)).toBeDefined();
+  expect(runBudgetCli(args(r, ["--user", A, "--dry-run"])).output).toContain("already_migrated");
+});

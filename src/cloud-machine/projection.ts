@@ -14,8 +14,18 @@ export interface PaPins {
   capture_epoch: number;
   workspace_id: string | null;
 }
+export interface PaBound {
+  micro_cny: number;
+  version: string;
+}
 export interface PaSource {
   job_id: string;
+  /** Protocol 2: PA echoes the tenant it served; it must be the user this tick claimed for. */
+  user_id: string;
+  /** The attempt this claim row belongs to (`unique(job_id, attempt)`; spec 3.2). */
+  attempt: number;
+  /** Worst-case spend pinned on the job at enqueue (spec 4); null when PA sent none. */
+  bound: PaBound | null;
   pins: PaPins;
   body: string;
   model: BrainModel;
@@ -29,10 +39,33 @@ export interface PaSource {
   };
 }
 const HASH = /^[a-f0-9]{64}$/;
-export function validatePaSource(value: unknown, owner: string): PaSource {
+/** Local processing identity of one PA attempt: attempts above 1 never reuse earlier stage states. */
+export const processingRevision = (jobId: string, attempt: number) =>
+  attempt === 1 ? `pa_${jobId}` : `pa_${jobId}_a${attempt}`;
+const BOUND_VERSION = /^[A-Za-z0-9._:-]{1,64}$/;
+/**
+ * Tenant-bound validation (spec 7.2): the reply must echo the user this worker asked for, and the
+ * job must belong to that same user. Any other value is a validation hold, never processed.
+ */
+export function validatePaSource(value: unknown, user: string): PaSource {
   if (!value || typeof value !== "object") throw new Error("invalid_pa_source");
-  const s = value as PaSource;
+  const raw = value as Record<string, unknown> & PaSource;
+  const s = raw as PaSource;
   try {
+    const jobBound = (raw.job as unknown as Record<string, unknown> | undefined) ?? {};
+    const boundMicro = jobBound.bound_micro_cny ?? raw.bound_micro_cny;
+    const boundVersionValue = jobBound.bound_version ?? raw.bound_version;
+    const hasBound = boundMicro !== undefined || boundVersionValue !== undefined;
+    if (
+      hasBound &&
+      (!Number.isSafeInteger(boundMicro) ||
+        Number(boundMicro) < 1 ||
+        typeof boundVersionValue !== "string" ||
+        !BOUND_VERSION.test(boundVersionValue))
+    )
+      throw new Error();
+    if (!Number.isSafeInteger(s.attempt) || s.attempt < 1 || s.attempt > 1000) throw new Error();
+    if (s.user_id !== user) throw new Error();
     exactKeys(s.pins, [
       "saved_id",
       "item_id",
@@ -42,10 +75,10 @@ export function validatePaSource(value: unknown, owner: string): PaSource {
       "workspace_id",
     ]);
     if (
-      !UUID.test(owner) ||
+      !UUID.test(user) ||
       !UUID.test(s.job_id) ||
       s.job?.id !== s.job_id ||
-      s.job.user_id !== owner ||
+      s.job.user_id !== user ||
       !["claimed", "published"].includes(s.job.state) ||
       s.job.revoked_at !== null ||
       !Number.isFinite(Date.parse(s.job.expires_at)) ||
@@ -67,6 +100,11 @@ export function validatePaSource(value: unknown, owner: string): PaSource {
       throw new Error();
     return {
       job_id: s.job_id,
+      user_id: s.user_id,
+      attempt: s.attempt,
+      bound: hasBound
+        ? { micro_cny: Number(boundMicro), version: String(boundVersionValue) }
+        : null,
       pins: structuredClone(s.pins),
       body: s.body,
       model: s.model,
@@ -95,7 +133,7 @@ export function projectMachineAnalysis(
     !/^[a-f0-9]{40}$/.test(producerCommit) ||
     view.source_text !== source.body ||
     hashBytes(view.source_text) !== source.pins.body_hash ||
-    view.provenance.processing_revision !== `pa_${source.job_id}` ||
+    view.provenance.processing_revision !== processingRevision(source.job_id, source.attempt) ||
     view.semantic_support !== "unchecked"
   )
     throw new Error("source_conflict");

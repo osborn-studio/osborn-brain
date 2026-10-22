@@ -16,6 +16,9 @@ const body = "Synthetic 原文\r\n😀 exact evidence.";
 function fixture() {
   const source: PaSource = {
     job_id: id,
+    user_id: owner,
+    attempt: 1,
+    bound: null,
     pins: {
       saved_id: id,
       item_id: id,
@@ -167,4 +170,45 @@ test("reading digest survives the existing summary wire field with exact citatio
       .toString(),
   ).toBe("😀 exact evidence.");
   expect(result.semantic_support).toBe("unchecked");
+});
+
+test("protocol 2 source binding: echoed user, attempt and the job's pinned bound are validated", () => {
+  const { source } = fixture();
+  const other = "33333333-3333-4333-8333-333333333333";
+  // The echo and the job must both name the tenant this tick asked for.
+  expect(validatePaSource(source, owner).user_id).toBe(owner);
+  expect(() => validatePaSource({ ...source, user_id: other }, owner)).toThrow("invalid_pa_source");
+  expect(() => validatePaSource(source, other)).toThrow("invalid_pa_source");
+  expect(() => validatePaSource({ ...source, user_id: undefined }, owner)).toThrow(
+    "invalid_pa_source",
+  );
+  for (const attempt of [0, -1, 1.5, 1001, "1", undefined])
+    expect(() => validatePaSource({ ...source, attempt }, owner)).toThrow("invalid_pa_source");
+  expect(validatePaSource({ ...source, attempt: 2 }, owner).attempt).toBe(2);
+  // The pinned bound may sit on the job or at the top level; it is all or nothing.
+  const bound = { micro_cny: 4131088, version: "366b3185e9b6b621" };
+  expect(
+    validatePaSource(
+      {
+        ...source,
+        job: { ...source.job, bound_micro_cny: bound.micro_cny, bound_version: bound.version },
+      },
+      owner,
+    ).bound,
+  ).toEqual(bound);
+  expect(
+    validatePaSource(
+      { ...source, bound_micro_cny: bound.micro_cny, bound_version: bound.version },
+      owner,
+    ).bound,
+  ).toEqual(bound);
+  expect(validatePaSource(source, owner).bound).toBeNull();
+  for (const bad of [
+    { bound_micro_cny: 5 },
+    { bound_version: "v" },
+    { bound_micro_cny: 0, bound_version: "v" },
+    { bound_micro_cny: 1.5, bound_version: "v" },
+    { bound_micro_cny: 5, bound_version: "has space" },
+  ])
+    expect(() => validatePaSource({ ...source, ...bad }, owner)).toThrow("invalid_pa_source");
 });

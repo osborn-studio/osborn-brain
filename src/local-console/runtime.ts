@@ -18,12 +18,23 @@ import Ajv from "ajv";
 import runtimeSchema from "../../config/local-runtime.schema.json" with { type: "json" };
 import semanticSchema from "../../config/local-semantic-score.schema.json" with { type: "json" };
 import { hashBytes } from "../capture/local-source.ts";
-import { MachineBudget, type MachineBudgetConfig } from "../cloud-machine/budget.ts";
+import { MachineBudget } from "../cloud-machine/budget.ts";
 import type { BrainModel } from "../cloud-machine/models.ts";
+import { type CloudMachineConfig, machineOwners } from "../cloud-machine/owners.ts";
 import { machineProcessor } from "../cloud-machine/processor.ts";
 import { startMachineRunner } from "../cloud-machine/runner.ts";
-import { checkPaEgress } from "../cloud-machine/transport.ts";
+import { checkPaEgress, paMachineRequest } from "../cloud-machine/transport.ts";
 import { MachineWorker } from "../cloud-machine/worker.ts";
+import { setActiveSeal } from "../security/content-seal.ts";
+import { fenceSocketPath, startFenceServer } from "../security/fence.ts";
+import { sealingPaths } from "../security/paths.ts";
+import {
+  ensureSealDirectories,
+  openSealRuntime,
+  type SealRuntime,
+  sweepIntake,
+} from "../security/seal-runtime.ts";
+import { runStartupChecks } from "../security/startup-guard.ts";
 import { ShadowQueue } from "../shadow-review/queue.ts";
 import { ArtifactStore } from "./artifacts.ts";
 import { FixedBackupControl } from "./backup-control.ts";
@@ -72,13 +83,7 @@ export interface RuntimeConfig {
   independent_backup_root?: string;
   ima_inbox?: ImaInboxConfig;
   shadow_review?: { max_calls: number };
-  cloud_machine?: {
-    owner: string;
-    producer_commit: string;
-    max_jobs: number;
-    pending_feedback?: boolean;
-    budget?: MachineBudgetConfig;
-  };
+  cloud_machine?: CloudMachineConfig;
   provider?: {
     kind: "deepseek-api";
     model: BrainModel;
@@ -196,8 +201,17 @@ export async function readRuntimeConfig(file: string): Promise<RuntimeConfig> {
       config.source_roots.length !== 1)
   )
     throw new Error("invalid_config");
-  if (config.cloud_machine?.budget && config.cloud_machine.budget.model !== config.provider?.model)
-    throw new Error("invalid_config");
+  if (config.cloud_machine) {
+    // Owners (or the legacy scalar form), unique users and budget ids, one tariff model.
+    let owners: ReturnType<typeof machineOwners>;
+    try {
+      owners = machineOwners(config.cloud_machine);
+    } catch {
+      throw new Error("invalid_config");
+    }
+    if (owners.some((o) => o.budget && o.budget.model !== config.provider?.model))
+      throw new Error("invalid_config");
+  }
   // The cloud/unix-egress sandbox has no TypeSafe route; never bypass it with direct fetch.
   if (
     config.shadow_review &&
@@ -222,7 +236,10 @@ export async function readRuntimeConfig(file: string): Promise<RuntimeConfig> {
       else regular(file, true);
     }
   }
-  for (const name of managedNames) privateTree(path.join(config.runtime_root, name));
+  // A sealed host also keeps its encrypted PA intake under the runtime root.
+  const sealed = config.cloud_machine?.sealing !== undefined;
+  const managed: readonly string[] = sealed ? [...managedNames, "intake"] : managedNames;
+  for (const name of managed) privateTree(path.join(config.runtime_root, name));
   for (const source of config.source_roots)
     if (!safeRuntimePath(source)?.isDirectory()) throw new Error("source_unavailable");
   disjoint([
@@ -233,7 +250,7 @@ export async function readRuntimeConfig(file: string): Promise<RuntimeConfig> {
   if (config.independent_backup_root) privateDirectory(config.independent_backup_root);
   const c = config.dependencies.curator;
   const leaves = [
-    ...managedNames.map((name) => path.join(config.runtime_root, name)),
+    ...managed.map((name) => path.join(config.runtime_root, name)),
     path.join(config.runtime_root, "brain.sqlite"),
     path.join(config.runtime_root, "restore-candidate"),
   ];
@@ -373,6 +390,8 @@ export interface RuntimeOptions {
   shadowFetch?: typeof fetch;
   curatorSpawn?: SpawnCurator;
   gracefulWindowMs?: number;
+  /** Tests: replaces the key/tombstone/ledger machinery of a sealed host. */
+  sealRuntime?: SealRuntime;
   inboxFactory?: (
     store: LocalConsoleStore,
     config: ImaInboxConfig,
@@ -384,6 +403,7 @@ function components(
   databasePath: string,
   options: RuntimeOptions,
   shadow?: ShadowQueue,
+  sealRuntime?: SealRuntime,
 ) {
   const root = config.runtime_root;
   // Providers may return a timeout/error before the killed child is reaped. The process
@@ -462,7 +482,17 @@ function components(
   const artifacts = new ArtifactStore({
     artifactRoot: path.join(root, "artifacts"),
     sourceRoots: config.source_roots,
+    userOf: (versionId) => store.sealOwner(versionId),
   });
+  if (sealRuntime) {
+    // Intermediates never outlive a run: sealed intake and the helper's work files.
+    sweepIntake(sealRuntime.paths.intakeDir);
+    try {
+      curator.purgeWork();
+    } catch {
+      // Left for the next task if a helper is still being reaped.
+    }
+  }
   const reader = new ArticleReader(store, artifacts);
   const machine = config.cloud_machine
     ? (() => {
@@ -470,20 +500,45 @@ function components(
         const intakeRoot = config.source_roots[0];
         if (!intakeRoot || !config.provider) throw new Error("invalid_config");
         privateDirectory(intakeRoot);
-        const budget = config.cloud_machine.budget
-          ? new MachineBudget(store, config.cloud_machine.budget)
-          : undefined;
+        const owners = machineOwners(config.cloud_machine);
+        // Tenant mode (owners[]) scopes every budget record to its user; the legacy scalar form
+        // keeps the historical `runtime` binding until `configure_machine.py migrate-owners`.
+        const tenantMode = config.cloud_machine.owners !== undefined;
+        const budgets = new Map<string, MachineBudget>();
+        for (const owner of owners)
+          if (owner.budget)
+            budgets.set(
+              owner.user,
+              new MachineBudget(store, owner.budget, tenantMode ? owner.user : undefined),
+            );
         const machineWorker = new MachineWorker({
-          owner: config.cloud_machine.owner,
-          maxJobs: config.cloud_machine.max_jobs,
+          owners: owners.map((owner) => {
+            const budget = budgets.get(owner.user);
+            return {
+              user: owner.user,
+              maxJobs: owner.max_jobs,
+              ...(budget
+                ? {
+                    budget: {
+                      status: () => budget.status(),
+                      canStart: () => budget.canStart(),
+                      reconcile: (expected: number, accounted: number, evidence: string) =>
+                        budget.reconcile(expected, accounted, evidence),
+                      markReconciliationRequired: () => budget.markStartup(),
+                      usage: (ref, basis) => budget.jobUsage(ref, basis),
+                      bound: () => budget.articleBound(),
+                    },
+                  }
+                : {}),
+            };
+          }),
           pendingFeedback: config.cloud_machine.pending_feedback ?? false,
-          ...(budget
+          ...(sealRuntime
             ? {
-                budgetStatus: () => budget.status(),
-                budgetCanStart: () => budget.canStart(),
-                budgetReconcile: (expected: number, accounted: number, evidence: string) =>
-                  budget.reconcile(expected, accounted, evidence),
-                budgetMarkReconciliationRequired: () => budget.markStartup(),
+                isErasing: (user: string) => sealRuntime.isErased(user),
+                drainHook: async () => {
+                  await curator.purgeWorkWhenIdle();
+                },
               }
             : {}),
           model: config.provider.model,
@@ -495,16 +550,17 @@ function components(
             artifacts,
             reader,
             intakeRoot,
-            ...(budget ? { budget } : {}),
+            ...(sealRuntime ? { sealedIntakeRoot: sealRuntime.paths.intakeDir } : {}),
+            budgets: (user) => budgets.get(user),
             producerCommit: config.cloud_machine.producer_commit,
             model: config.provider.model,
           }),
         });
         // A restart may be an old-backup restore. Budgeted runtime never resumes
         // paid work automatically; operator reconciliation precedes resumption.
-        if (budget) {
+        if (budgets.size) {
           // Durable marker: a budget migration requires a reconciliation after the latest start.
-          budget.markStartup();
+          for (const budget of budgets.values()) budget.markStartup();
           machineWorker.requireBudgetReconciliation();
         }
         return machineWorker;
@@ -597,6 +653,16 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
   let scanner: Pick<ImaInbox, "start" | "scan" | "view" | "source" | "stop"> | undefined;
   let machineRunner: ReturnType<typeof startMachineRunner> | undefined;
   let shadow: ShadowQueue | undefined;
+  let fenceServer: ReturnType<typeof startFenceServer> | undefined;
+  // Per-user sealing (spec 7.4): installed before the store is opened so every read can decrypt.
+  let sealRuntime = options.sealRuntime;
+  const sealing = config.cloud_machine?.sealing;
+  if (sealing) {
+    const paths = sealingPaths(config.runtime_root);
+    ensureSealDirectories(paths);
+    sealRuntime ??= openSealRuntime(paths, { allowCreate: true });
+    setActiveSeal(sealRuntime.seal);
+  }
   try {
     const database = path.join(config.runtime_root, "brain.sqlite");
     store = new LocalConsoleStore({
@@ -604,6 +670,33 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
       snapshots: path.join(config.runtime_root, "sources"),
       startupIdentity: JSON.stringify(identity),
     });
+    let pendingErases: Awaited<ReturnType<typeof runStartupChecks>>["pending"] = [];
+    if (sealRuntime && config.cloud_machine) {
+      const sealed = sealRuntime;
+      const liveStore = store;
+      try {
+        ({ pending: pendingErases } = await runStartupChecks({
+          ops: sealed.ops,
+          keys: sealed.keys,
+          tombstones: sealed.tombstones,
+          // The sandboxed service has no network: it consumes the operator's watermark proof.
+          proofFile: sealed.paths.watermarkProof,
+          restoreSessionFile: sealed.paths.restoreSession,
+          owners: machineOwners(config.cloud_machine).map((owner) => owner.user),
+          hasData: (user) => liveStore.hasUserData(user),
+        }));
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            component: "brain-seal",
+            state: "startup_refused",
+            reason: (error as { code?: string }).code ?? "startup_check_failed",
+          }),
+        );
+        throw error;
+      }
+    }
+    // Key checks come first: recovery marks sources of tenants without a key unavailable.
     store.recoverAttempts((_worker, startup) => {
       const state = startupLiveness(startup, options.probe);
       if (state !== false)
@@ -638,6 +731,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
       database,
       options,
       shadow,
+      sealRuntime,
     );
     scanner = inbox;
     server = (options.listen ?? startConsole)({
@@ -655,6 +749,29 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
     backup.rediscover();
     if (!store.isPaused()) control.resume();
     if (machine) machineRunner = startMachineRunner(machine, store, config.runtime_root);
+    if (machine && sealRuntime) {
+      const sealed = sealRuntime;
+      fenceServer = startFenceServer(fenceSocketPath(config.runtime_root), machine, (user) =>
+        sealed.keys.forget(user),
+      );
+      // An unfinished erase is resumed once at start; `brain-erase resume` also works offline.
+      if (pendingErases.length && sealed.ledger) {
+        const runner = sealed.eraseRunner({
+          request: paMachineRequest,
+          fence: async (user) => machine.fenceTenant(user),
+        });
+        for (const op of pendingErases)
+          void runner.resume(op.op_id).catch((error) =>
+            console.error(
+              JSON.stringify({
+                component: "brain-erase",
+                state: "resume_pending",
+                reason: (error as { code?: string }).code ?? "erase_resume_failed",
+              }),
+            ),
+          );
+      }
+    }
     const liveStore = store,
       liveServer = server;
     let closing: Promise<{ timed_out: boolean; lock_released: boolean }> | undefined;
@@ -669,6 +786,7 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
         closing ??= (async () => {
           // Clear the collector timer synchronously before waiting on accepted HTTP work.
           const inboxStopped = inbox?.stop();
+          fenceServer?.stop();
           const machineStopped = machineRunner?.stop();
           const shadowStopped = shadow?.stop();
           void inboxStopped?.catch(() => {});
@@ -700,12 +818,15 @@ export async function serveRuntime(file: string, options: RuntimeOptions = {}) {
           }
           shadow?.close();
           liveStore.close(true);
+          if (sealing) setActiveSeal(null);
           return { timed_out: false, lock_released: lock.release() };
         })();
         return closing;
       },
     };
   } catch (error) {
+    fenceServer?.stop();
+    if (sealing) setActiveSeal(null);
     await server?.stop(true);
     await scanner?.stop();
     await machineRunner?.stop();

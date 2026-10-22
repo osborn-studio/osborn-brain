@@ -132,6 +132,69 @@ test("cloud machine configuration requires fixed egress, one private intake and 
   await expect(readRuntimeConfig(f.file)).rejects.toThrow("invalid_config");
 });
 
+test("owners[] configuration: unique users and budget ids, one model, never mixed with the scalar form", async () => {
+  const f = fixture();
+  const budget = (id: string, model = "deepseek-flash") => ({
+    id,
+    model,
+    limit_micro_cny: 300_000_000,
+    input_micro_cny_per_million: 2_000_000,
+    output_micro_cny_per_million: 8_000_000,
+    input_token_ceiling: 1_000_000,
+    tariff_version: "v",
+    tariff_source: "https://example.test/t",
+    per_article_bound_micro_cny: 4_131_088,
+  });
+  const A = "11111111-1111-4111-8111-111111111111";
+  const B = "22222222-2222-4222-8222-222222222222";
+  const base = {
+    ...f.config,
+    provider: { kind: "deepseek-api", model: "deepseek-flash", transport: "unix-egress" },
+  };
+  const machine = (owners: object[], extra: object = {}) => ({
+    ...base,
+    cloud_machine: { owners, producer_commit: "a".repeat(40), ...extra },
+  });
+  f.save(
+    machine([
+      { user: A, max_jobs: 22, budget: budget("a") },
+      { user: B, max_jobs: 8, budget: budget("b") },
+    ]),
+  );
+  expect((await readRuntimeConfig(f.file)).cloud_machine?.owners).toHaveLength(2);
+  const refused: [string, unknown][] = [
+    [
+      "duplicate user",
+      machine([
+        { user: A, max_jobs: 1, budget: budget("a") },
+        { user: A, max_jobs: 1, budget: budget("b") },
+      ]),
+    ],
+    [
+      "reused budget id",
+      machine([
+        { user: A, max_jobs: 1, budget: budget("a") },
+        { user: B, max_jobs: 1, budget: budget("a") },
+      ]),
+    ],
+    [
+      "wrong tariff model",
+      machine([{ user: A, max_jobs: 1, budget: budget("a", "deepseek-v4-pro") }]),
+    ],
+    [
+      "wrong bound",
+      machine([
+        { user: A, max_jobs: 1, budget: { ...budget("a"), per_article_bound_micro_cny: 5 } },
+      ]),
+    ],
+    ["mixed with owner", machine([{ user: A, max_jobs: 1, budget: budget("a") }], { owner: A })],
+  ];
+  for (const [name, config] of refused) {
+    f.save(config);
+    await expect(readRuntimeConfig(f.file), name).rejects.toThrow("invalid_config");
+  }
+});
+
 test("check composes dependencies without runtime DB, HTTP or provider work and returns redacted JSON", async () => {
   const f = fixture();
   const before = readdirSync(f.runtime);

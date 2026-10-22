@@ -100,6 +100,9 @@ async function setup() {
   let artifact = f.artifact;
   let source: PaSource = {
     job_id: id,
+    user_id: owner,
+    attempt: 1,
+    bound: null,
     pins: {
       saved_id: id,
       item_id: id,

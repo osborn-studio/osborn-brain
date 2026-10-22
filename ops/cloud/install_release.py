@@ -198,6 +198,10 @@ def plan_config(old: dict, release_dir: str) -> dict:
         fail("config_ima_inbox")
     if not isinstance(old.get("cloud_machine"), dict):
         fail("config_cloud_machine")
+    machine = old["cloud_machine"]
+    # cloud_machine.owners[] excludes the legacy scalar owner / max_jobs / budget (config/local-runtime.schema.json).
+    if "owners" in machine and any(k in machine for k in ("owner", "max_jobs", "budget")):
+        fail("config_owners_mixed")
     new = json.loads(json.dumps(old))
     curator = new["dependencies"]["curator"]
     curator["package_root"] = f"{release_dir}/curator"

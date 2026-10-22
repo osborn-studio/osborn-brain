@@ -51,6 +51,30 @@ def bundle(**overrides) -> dict:
     return value
 
 
+class RestoreSession(unittest.TestCase):
+    def test_sealed_restores_stay_stopped_until_the_watermark_is_proven(self):
+        self.assertTrue(bh.restore_needs_watermark({"cipher": True}, None))
+        self.assertTrue(bh.restore_needs_watermark({}, {"cloud_machine": {"sealing": {}}}))
+        self.assertFalse(bh.restore_needs_watermark({}, {"cloud_machine": {"owner": "x"}}))
+        self.assertFalse(bh.restore_needs_watermark({}, None))
+
+    def test_restore_session_is_private_and_names_the_backup(self):
+        import tempfile, pathlib, stat
+        with tempfile.TemporaryDirectory() as t:
+            target = pathlib.Path(t) / "restore-session.json"
+            from unittest import mock
+            with mock.patch.object(bh.pwd, "getpwnam", return_value=mock.Mock(pw_uid=os.getuid(), pw_gid=os.getgid())), \
+                    mock.patch.object(bh.os, "chown"):
+                bh.write_restore_session("backup-22222222-2222-4222-8222-222222222222", target)
+            body = json.loads(target.read_text())
+            self.assertEqual(sorted(body), ["backup_id", "restored_at"])
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+
+    def test_key_material_directories_sit_outside_the_state_tree(self):
+        self.assertIn("intake", bh.STATE_LEAVES)
+        self.assertEqual(str(bh.RESTORE_SESSION), str(bh.DATA / "control/restore-session.json"))
+
+
 class BundleRules(unittest.TestCase):
     def test_valid_bundle_passes(self):
         self.assertEqual(bh.validate_bundle(bundle())["provider_model"], "deepseek-flash")
@@ -95,6 +119,39 @@ class BundleRules(unittest.TestCase):
         with self.assertRaises(bh.BootstrapError) as caught:
             bh.validate_bundle(bundle(cloud_machine=machine))
         self.assertEqual(caught.exception.args[0], "secret_invalid:cloud_machine")
+
+    def test_owners_form_is_validated_with_configure_machine_rules(self):
+        def owner(user, ident, **over):
+            b = budget(id=ident, **over)
+            b["per_article_bound_micro_cny"] = bh.cm.article_bound(b)
+            return {"user": user, "max_jobs": 3, "budget": b}
+        A, B = "00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000b"
+        good = {"owners": [owner(A, "a"), owner(B, "b")], "producer_commit": "a" * 40}
+        self.assertEqual(bh.validate_bundle(bundle(cloud_machine=good))["cloud_machine"], good)
+        legacy_mixed = {**good, "owner": A}
+        reused_budget = {"owners": [owner(A, "a"), owner(B, "a")], "producer_commit": "a" * 40}
+        duplicate_user = {"owners": [owner(A, "a"), owner(A, "b")], "producer_commit": "a" * 40}
+        no_budget = {"owners": [{"user": A, "max_jobs": 3}], "producer_commit": "a" * 40}
+        wrong_bound = {"owners": [{**owner(A, "a"), "budget": {**owner(A, "a")["budget"], "per_article_bound_micro_cny": 7}}],
+                       "producer_commit": "a" * 40}
+        wrong_model = {"owners": [owner(A, "a", model="deepseek-v4-pro")], "producer_commit": "a" * 40}
+        for name, machine in (("mixed", legacy_mixed), ("reused budget id", reused_budget), ("duplicate user", duplicate_user),
+                              ("no budget", no_budget), ("wrong bound", wrong_bound), ("wrong model", wrong_model)):
+            with self.subTest(name), self.assertRaises(bh.BootstrapError) as caught:
+                bh.validate_bundle(bundle(cloud_machine=machine))
+            self.assertEqual(caught.exception.args[0], "secret_invalid:cloud_machine")
+
+    def test_runtime_problems_reject_inconsistent_owners(self):
+        A = "00000000-0000-4000-8000-00000000000a"
+        b = budget(id="a")
+        b["per_article_bound_micro_cny"] = bh.cm.article_bound(b)
+        config = {"runtime_root": str(bh.STATE), "provider": {"kind": "deepseek-api", "transport": "unix-egress",
+                                                              "model": "deepseek-flash"},
+                  "cloud_machine": {"owners": [{"user": A, "max_jobs": 3, "budget": b}], "producer_commit": "a" * 40},
+                  "source_roots": ["/x"], "dependencies": {}}
+        self.assertNotIn("config_owners", bh.runtime_problems(config, None, None))
+        config["cloud_machine"]["owner"] = A
+        self.assertIn("config_owners", bh.runtime_problems(config, None, None))
 
     def test_the_production_credential_shape_is_accepted(self):
         # Live /etc/osborn-brain/deepseek.json carries platform and saved_at as well (synthetic values here).

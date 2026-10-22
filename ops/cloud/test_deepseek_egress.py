@@ -25,13 +25,20 @@ def request(**updates):
 
 class EgressTests(unittest.TestCase):
     def test_feedback_capabilities_are_bounded_and_exact(self):
-        self.assertEqual(egress.validate_pa_request({'action': 'feedback_pending'}), {'action': 'feedback_pending'})
-        self.assertEqual(egress.validate_pa_request({'action': 'feedback_replay', 'after_event_id': None})['after_event_id'], None)
-        for value in [12, 'invalid', {}, True]:
+        U = '11111111-1111-4111-8111-111111111111'
+        egress.configure_purpose('pa-machine')
+        try:
+            self.assertEqual(egress.validate_pa_request({'action': 'feedback_pending', 'user_id': U}), {'action': 'feedback_pending', 'user_id': U})
+            self.assertEqual(egress.validate_pa_request({'action': 'feedback_replay', 'user_id': U, 'after_event_id': None})['after_event_id'], None)
+            for value in [12, 'invalid', {}, True]:
+                with self.assertRaises(ValueError):
+                    egress.validate_pa_request({'action': 'feedback_replay', 'user_id': U, 'after_event_id': value})
             with self.assertRaises(ValueError):
-                egress.validate_pa_request({'action': 'feedback_replay', 'after_event_id': value})
-        with self.assertRaises(ValueError):
-            egress.validate_pa_request({'action': 'feedback_pending', 'owner': 'caller'})
+                egress.validate_pa_request({'action': 'feedback_pending', 'user_id': U, 'owner': 'caller'})
+            with self.assertRaises(ValueError):  # protocol 2: the tenant must always be named
+                egress.validate_pa_request({'action': 'feedback_pending'})
+        finally:
+            egress.configure_purpose('deepseek')
 
     def test_valid_fixed_request(self):
         for model in egress.MODELS:
@@ -200,22 +207,34 @@ class PaEgressTests(unittest.TestCase):
         self.assertEqual(egress.ENDPOINT, '/api/brain-machine-worker')
         self.assertEqual(egress.SOCKET, '/run/osborn-brain-pa-egress/pa.sock')
         uid = '11111111-1111-4111-8111-111111111111'
-        self.assertEqual(egress.validate_request(json.dumps({'action':'claim','request_id':uid}).encode())['request_id'], uid)
+        self.assertEqual(egress.validate_request(json.dumps({'action':'claim','request_id':uid,'user_id':uid}).encode())['request_id'], uid)
         # A claim may report the worker's configured model (item 10); only allow-listed models pass.
-        self.assertEqual(egress.validate_request(json.dumps({'action':'claim','request_id':uid,'model':'deepseek-v4-pro'}).encode())['model'], 'deepseek-v4-pro')
+        self.assertEqual(egress.validate_request(json.dumps({'action':'claim','request_id':uid,'user_id':uid,'model':'deepseek-v4-pro'}).encode())['model'], 'deepseek-v4-pro')
         for model in ('gpt-x', None, 1):
             with self.assertRaises(ValueError):
-                egress.validate_request(json.dumps({'action':'claim','request_id':uid,'model':model}).encode())
-        self.assertEqual(egress.validate_request(json.dumps({'action':'shadow_check','job_id':uid,'grant_id':uid}).encode())['grant_id'], uid)
+                egress.validate_request(json.dumps({'action':'claim','request_id':uid,'user_id':uid,'model':model}).encode())
+        self.assertEqual(egress.validate_request(json.dumps({'action':'shadow_check','job_id':uid,'grant_id':uid,'user_id':uid}).encode())['grant_id'], uid)
         for action in ('shadow_authorize','shadow_revoke'):
-            with self.assertRaises(ValueError): egress.validate_request(json.dumps({'action':action,'job_id':uid,'grant_id':uid}).encode())
-        for payload in ({'action':'enqueue'}, {'action':'feedback','job_id':uid}, {'action':'claim','request_id':uid,'url':'https://evil.test'}, {'action':'job','job_id':'bad'}, {'action':'publish','job_id':uid,'analysis':{},'digest':'bad'}, {'action':'report','job_id':uid,'error_code':'accepted_by_human'}):
-            with self.assertRaises(ValueError):
-                egress.validate_request(json.dumps(payload).encode())
+            with self.assertRaises(ValueError): egress.validate_request(json.dumps({'action':action,'job_id':uid,'grant_id':uid,'user_id':uid}).encode())
         with self.assertRaises(ValueError):
             egress.validate_request(request())
         with self.assertRaises(ValueError):
             egress.configure_purpose('arbitrary-proxy')
+
+    def test_protocol_2_operation_matrix_matches_the_shared_fixture(self):
+        # The same file drives tests/cloud-machine/transport.test.ts: relay and transport cannot drift.
+        fixture = json.loads((pathlib.Path(__file__).resolve().parents[2] / 'tests/fixtures/pa-protocol2-ops.json').read_text())
+        for body in fixture['valid']:
+            with self.subTest(action=body['action']):
+                self.assertEqual(egress.validate_request(json.dumps(body).encode()), body)
+        for case in fixture['invalid']:
+            with self.subTest(case['name']), self.assertRaises(ValueError):
+                egress.validate_request(json.dumps(case['body']).encode())
+
+    def test_duplicate_keys_are_refused(self):
+        uid = '11111111-1111-4111-8111-111111111111'
+        with self.assertRaises(ValueError):
+            egress.validate_request(('{"action":"job","job_id":"%s","user_id":"%s","user_id":"%s"}' % (uid, uid, uid)).encode())
 
     def test_separate_credential_profile(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ):
@@ -241,7 +260,8 @@ class PaEgressTests(unittest.TestCase):
             self.assertEqual(egress.upstream(b'{}','synthetic-worker-token-'*3),(200,b'{"ok":true}'))
         self.assertEqual(calls[0],('www.osbornpa.com',30))
         self.assertEqual(calls[1][0:2],('POST','/api/brain-machine-worker'))
-        self.assertEqual(set(calls[1][2]),{'Authorization','Content-Type'})
+        # Only the fixed protocol marker travels beside the credential and content type.
+        self.assertEqual(calls[1][2],{'Authorization':'Bearer '+'synthetic-worker-token-'*3,'Content-Type':'application/json','X-PA-Machine-Protocol':'2'})
 
 
 if __name__ == '__main__':

@@ -17,6 +17,7 @@
     "canary:security": "bun run scripts/run-security-canary.ts",
     "test": "bun test --path-ignore-patterns='vendor/**'",
     "docs:lint": "bun run scripts/lint-docs.ts",
+    "security:surface": "bun run scripts/encryption-surface.ts --check",
     "gate:a": "bun run verify && bun run scripts/gate-a.ts",
     "gate:b": "bun run scripts/gate-b.ts",
     "gate:c": "bun run scripts/gate-c.ts",

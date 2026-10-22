@@ -21,6 +21,7 @@ import Ajv from "ajv";
 import schema from "../../config/local-backup-manifest.schema.json";
 import release from "../../package.json";
 import { hashBytes, type SourceSnapshot } from "../capture/local-source.ts";
+import { isSealedFile, isSealedValue } from "../security/content-seal.ts";
 import type { LocalConsoleStore } from "./store.ts";
 
 export type FaultDomain = "internal_disk" | "independent_disk";
@@ -59,7 +60,9 @@ export interface BackupEntry {
   sha256: string | null;
 }
 export interface BackupManifest {
-  manifest_version: 1;
+  manifest_version: 1 | 2;
+  /** v2: sealed (per-user encrypted) records; payload hashes are over the ciphertext (spec 7.4). */
+  cipher?: true;
   schema_version: 1;
   release_version: string;
   database_schema_version: number;
@@ -108,7 +111,7 @@ const tables = [
   "locators",
 ] as const;
 const forbidden =
-  /(^|[._-])(env|auth|credentials?|secrets?|tokens?|passwords?|providers?)([._-]|$)|(?:-wal|-shm)$|^\.(?:ssh|aws|claude|codex)$/i;
+  /(^|[._-])(env|auth|credentials?|secrets?|tokens?|passwords?|providers?)([._-]|$)|(?:-wal|-shm)$|^\.(?:ssh|aws|claude|codex)$|^user-keys$|\.key(?:\.cms)?$/i;
 function hasControl(value: string): boolean {
   return [...value].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
 }
@@ -259,6 +262,57 @@ function portableImage(bytes: Buffer): Buffer {
   copy[19] = 1;
   return copy;
 }
+/**
+ * Sealed snapshot rows cannot be opened without keys, so they are tied to their files through the
+ * plaintext manifests: for every raw hash the number of sealed rows equals the number of manifests,
+ * and each raw file is a sealed file (ciphertext, hash taken over the ciphertext) at least as long as
+ * the plaintext it protects.
+ */
+function sealedSources(
+  rows: { raw_sha256: string }[],
+  indexed: Map<string, BackupEntry>,
+  root: string | undefined,
+) {
+  if (!root) return;
+  const base = root.endsWith("/sources") ? root : path.join(root, "sources");
+  const manifests = new Map<string, { id: string; byte_length: number }[]>();
+  for (const id of readdirSync(base)) {
+    const manifestPath = path.join(base, id, "snapshot", "manifest.json");
+    let manifest: SourceSnapshot;
+    try {
+      manifest = JSON.parse(readSafe(manifestPath, 65536).toString("utf8")) as SourceSnapshot;
+    } catch {
+      continue;
+    }
+    manifests.set(manifest.raw_sha256, [
+      ...(manifests.get(manifest.raw_sha256) ?? []),
+      { id, byte_length: manifest.byte_length },
+    ]);
+  }
+  const wanted = new Map<string, number>();
+  for (const row of rows) wanted.set(row.raw_sha256, (wanted.get(row.raw_sha256) ?? 0) + 1);
+  for (const [sha, count] of wanted) {
+    // A plaintext snapshot with identical bytes (another source) shares the hash: only the sealed
+    // files are matched against the sealed rows.
+    const sealed = (manifests.get(sha) ?? []).filter(({ id }) => {
+      try {
+        return isSealedFile(readSafe(path.join(base, id, "snapshot", "raw")).subarray(0, 16));
+      } catch {
+        return false;
+      }
+    });
+    if (sealed.length < count) fail("incomplete_backup");
+    for (const { id, byte_length } of sealed) {
+      const entry = indexed.get(`sources/${id}/snapshot/raw`);
+      if (
+        entry?.kind !== "file" ||
+        entry.byte_size <= byte_length ||
+        !indexed.has(`sources/${id}/snapshot/manifest.json`)
+      )
+        fail("incomplete_backup");
+    }
+  }
+}
 function databaseInfo(
   bytes: Buffer,
   entries?: BackupEntry[],
@@ -298,13 +352,23 @@ function databaseInfo(
       wiki_rowid: maximum("SELECT coalesce(max(rowid),0) AS n FROM wiki_revisions"),
       counts,
     };
+    // Sealed (per-user encrypted) records make this a v2, cipher backup (spec 7.4).
+    const cipher = db
+      .query<{ snapshot_json: string }, []>("SELECT snapshot_json FROM versions")
+      .all()
+      .some((row) => isSealedValue(row.snapshot_json));
     if (entries) {
       const indexed = new Map(entries.map((e) => [e.path, e]));
+      const sealedRows: { raw_sha256: string }[] = [];
       for (const row of db
         .query<{ snapshot_json: string; raw_sha256: string }, []>(
           "SELECT snapshot_json, raw_sha256 FROM versions",
         )
         .all()) {
+        if (isSealedValue(row.snapshot_json)) {
+          sealedRows.push(row);
+          continue;
+        }
         const snapshot = JSON.parse(row.snapshot_json) as SourceSnapshot;
         absolute(snapshot.raw_path);
         const subpath = snapshot.raw_path.split("/").slice(-3).join("/");
@@ -332,6 +396,7 @@ function databaseInfo(
           if (JSON.stringify(saved) !== row.snapshot_json) fail("incomplete_backup");
         }
       }
+      if (sealedRows.length) sealedSources(sealedRows, indexed, payloadRoot ?? snapshotRoot);
       for (const row of db
         .query<{ output: string }, []>(
           "SELECT r.output FROM results r JOIN jobs j USING(job_id) WHERE j.stage='commit_result' AND j.state='succeeded'",
@@ -345,7 +410,11 @@ function databaseInfo(
           fail("incomplete_backup");
       }
     }
-    return { database_schema_version: version, watermarks };
+    return {
+      database_schema_version: version,
+      watermarks,
+      ...(cipher ? { cipher: true as const } : {}),
+    };
   } catch (error) {
     if (error instanceof BackupError) throw error;
     return fail("invalid_sqlite");
@@ -453,7 +522,9 @@ export function verifyBackup(manifestPath: string): BackupManifest {
     const info = databaseInfo(readSafe(path.join(root, "brain.sqlite")), actual, undefined, root);
     if (
       info.database_schema_version !== manifest.database_schema_version ||
-      JSON.stringify(info.watermarks) !== JSON.stringify(manifest.watermarks)
+      JSON.stringify(info.watermarks) !== JSON.stringify(manifest.watermarks) ||
+      (info.cipher === true) !== (manifest.cipher === true) ||
+      (manifest.manifest_version === 2) !== (manifest.cipher === true)
     )
       fail("integrity_mismatch");
     if (actual.some((e) => e.path === "config/local-console.json"))
@@ -545,7 +616,7 @@ export function createBackup(options: BackupOptions): {
       const entries = inventory(staging, true);
       databaseInfo(bytes, entries, options.snapshotRoot);
       const manifest: BackupManifest = {
-        manifest_version: 1,
+        manifest_version: info.cipher ? 2 : 1,
         schema_version: 1,
         release_version: release.version,
         ...info,

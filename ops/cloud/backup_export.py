@@ -81,8 +81,12 @@ def wait_for_backup(read_status, previous: str | None, timeout: float, sleep=tim
     raise AssertionError  # unreachable
 
 
+KEY_MATERIAL = re.compile(r"(^|/)user-keys(/|$)|\.key(\.cms)?$")
+
+
 def build_archive(backup_dir: P, out: P) -> None:
-    """Stream a deterministic tar.xz of one backup directory, rooted at its name, into `out`."""
+    """Stream a deterministic tar.xz of one backup directory, rooted at its name, into `out`.
+    Per-user key material (host key store, escrow blobs) is never part of an archive (spec 7.4)."""
     entries: list[tuple[str, P | None]] = [(backup_dir.name, None)]
     for dirpath, dirnames, filenames in os.walk(backup_dir):
         dirnames.sort()
@@ -90,6 +94,8 @@ def build_archive(backup_dir: P, out: P) -> None:
             path = P(dirpath) / name
             info = path.lstat()
             rel = f"{backup_dir.name}/{path.relative_to(backup_dir).as_posix()}"
+            if KEY_MATERIAL.search(rel):
+                fail("backup_member_key_material")
             if stat.S_ISDIR(info.st_mode):
                 entries.append((rel, None))
             elif stat.S_ISREG(info.st_mode):

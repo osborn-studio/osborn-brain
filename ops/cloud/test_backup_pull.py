@@ -21,6 +21,7 @@ def load(name):
 
 
 bp = load("backup_pull")
+bp.EXCLUDE_FROM_TIME_MACHINE = False
 be = load("backup_export")
 BID = "backup-22222222-2222-4222-8222-222222222222"
 
@@ -301,6 +302,194 @@ class DrillVerdict(unittest.TestCase):
                            ("store_left_db_unchanged", False), ("paused", False)):
             with self.subTest(key=key):
                 self.assertEqual(bp.drill_verdict({**good, key: value}), "restore_failed")
+
+
+
+USER_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+USER_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+OP = "00000000-0000-4000-8000-000000000001"
+CHALLENGE = "00000000-0000-4000-8000-000000001001"
+
+
+def host_with_keys(root: pathlib.Path, cert: pathlib.Path) -> pathlib.Path:
+    """A host export directory with encrypted escrow blobs for two users and an escrow spool."""
+    host = root / "host"
+    for user in (USER_A, USER_B):
+        (host / "escrow" / "user-keys" / user).mkdir(parents=True)
+        for version in (1, 2):
+            (host / "escrow" / "user-keys" / user / f"{version}.key.cms").write_bytes(encrypt_bytes(bytes([version]) * 32, cert, root))
+    for part in ("requests", "receipts", "ops", "acks"):
+        (host / "escrow" / "spool" / part).mkdir(parents=True)
+    return host
+
+
+def verify_signature(cert: pathlib.Path, root: pathlib.Path, receipt: dict) -> bool:
+    pub = root / "pub.pem"
+    pub.write_bytes(subprocess.run(["openssl", "x509", "-in", str(cert), "-pubkey", "-noout"], capture_output=True, check=True).stdout)
+    message = root / "message.bin"
+    message.write_bytes(bp.canonical_json({k: receipt[k] for k in ("op_id", "user", "key_version", "challenge", "destroyed_at")}))
+    signature = root / "sig.bin"
+    signature.write_bytes(__import__("base64").b64decode(receipt["signature"]))
+    return subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(pub), "-signature", str(signature), str(message)],
+                          capture_output=True).returncode == 0
+
+
+class UserKeyEscrow(unittest.TestCase):
+    """Spec 7.4: the Mac keeps encrypted key copies, destroys them on request and signs the proof."""
+
+    def test_sync_pulls_blobs_with_private_modes_and_never_pulls_an_erased_user(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            key, cert = keypair(root)
+            host = host_with_keys(root, cert)
+            keys = root / "mac" / "user-keys"
+            result = bp.sync_user_keys(bp.LocalFetcher(host), keys)
+            self.assertEqual(len(result["pulled"]), 4)
+            self.assertTrue((keys / "README.txt").is_file())
+            self.assertEqual((keys / USER_A / "1.key.cms").stat().st_mode & 0o777, 0o600)
+            self.assertEqual(bp.sync_user_keys(bp.LocalFetcher(host), keys)["pulled"], [])
+            bp.destroy_user_key(keys, key, OP, USER_A, 2, CHALLENGE)
+            self.assertFalse((keys / USER_A).exists())
+            again = bp.sync_user_keys(bp.LocalFetcher(host), keys)
+            self.assertEqual(again["skipped_erased"], [USER_A])
+            self.assertFalse((keys / USER_A).exists())
+            self.assertTrue((keys / USER_B / "2.key.cms").is_file())
+
+    def test_the_stored_blob_is_the_key_and_only_the_owner_key_reads_it(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            key, cert = keypair(root)
+            host = host_with_keys(root, cert)
+            bp.sync_user_keys(bp.LocalFetcher(host), root / "k")
+            plain = bp.decrypt((root / "k" / USER_A / "2.key.cms").read_bytes(), key, cert)
+            self.assertEqual(plain, bytes([2]) * 32)
+
+    def test_destroy_is_signed_idempotent_and_removes_every_version(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            key, cert = keypair(root)
+            keys = root / "k"
+            bp.sync_user_keys(bp.LocalFetcher(host_with_keys(root, cert)), keys)
+            first = bp.destroy_user_key(keys, key, OP, USER_A, 2, CHALLENGE, now=lambda: "2026-10-21T00:00:00.000Z")
+            self.assertTrue(verify_signature(cert, root, first))
+            self.assertEqual(first["destroyed_at"], "2026-10-21T00:00:00.000Z")
+            self.assertFalse((keys / USER_A).exists())
+            # A lost reply is asked again: same receipt, same destroyed_at, still valid.
+            second = bp.destroy_user_key(keys, key, OP, USER_A, 2, CHALLENGE, now=lambda: "2030-01-01T00:00:00.000Z")
+            self.assertEqual(second, first)
+            # Another op cannot reuse the erased user's slot; the signature does not verify for changed fields.
+            with self.assertRaisesRegex(bp.PullError, "destroy_op_mismatch"):
+                bp.destroy_user_key(keys, key, "00000000-0000-4000-8000-000000000002", USER_A, 2, CHALLENGE)
+            forged = {**first, "challenge": "00000000-0000-4000-8000-000000009999"}
+            self.assertFalse(verify_signature(cert, root, forged))
+            for bad in (("x", USER_A, 1, CHALLENGE), (OP, "nope", 1, CHALLENGE), (OP, USER_A, 0, CHALLENGE), (OP, USER_A, 1, "c")):
+                with self.assertRaisesRegex(bp.PullError, "destroy_request_invalid"):
+                    bp.destroy_user_key(keys, key, *bad)
+
+    def test_serve_escrow_answers_requests_once_and_keeps_the_mac_copies(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            key, cert = keypair(root)
+            host = host_with_keys(root, cert)
+            keys = root / "mac" / "user-keys"
+            bp.sync_user_keys(bp.LocalFetcher(host), keys)
+            (host / "escrow" / "spool" / "requests" / f"{OP}.json").write_text(
+                json.dumps({"op_id": OP, "user": USER_A, "key_version": 2, "challenge": CHALLENGE}))
+            (host / "escrow" / "spool" / "ops" / f"{OP}.json").write_text(json.dumps({"op_id": OP}))
+            (host / "escrow" / "spool" / "tombstones.log").write_text("line\n")
+            fetcher = bp.LocalFetcher(host)
+            dest = root / "mac" / "state"
+            result = bp.serve_escrow(fetcher, keys, key, dest)
+            self.assertEqual(result["served"], [OP])
+            receipt = json.loads((host / "escrow" / "spool" / "receipts" / f"{OP}.json").read_text())
+            self.assertTrue(verify_signature(cert, root, receipt))
+            self.assertFalse((keys / USER_A).exists())
+            ack = json.loads((host / "escrow" / "spool" / "acks" / f"{OP}.json").read_text())
+            import hashlib
+            self.assertEqual(ack["sha256"], hashlib.sha256((host / "escrow" / "spool" / "ops" / f"{OP}.json").read_bytes()).hexdigest())
+            self.assertEqual((dest / "tombstones.log").read_text(), "line\n")
+            self.assertTrue((dest / "erase-ops" / f"{OP}.json").is_file())
+            self.assertEqual(bp.serve_escrow(fetcher, keys, key, dest)["served"], [])
+            # No durable destination, or no operation record on the spool: nothing is destroyed.
+            other = "00000000-0000-4000-8000-000000000002"
+            (host / "escrow" / "spool" / "requests" / f"{other}.json").write_text(
+                json.dumps({"op_id": other, "user": USER_B, "key_version": 2, "challenge": CHALLENGE}))
+            with self.assertRaisesRegex(bp.PullError, "escrow_dest_required"):
+                bp.serve_escrow(fetcher, keys, key, None)
+            with self.assertRaisesRegex(bp.PullError, "escrow_op_missing"):
+                bp.serve_escrow(fetcher, keys, key, dest)
+            self.assertTrue((keys / USER_B / "2.key.cms").is_file())
+
+    def test_acknowledged_state_is_durable_down_to_the_directory(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            key, cert = keypair(root)
+            host = host_with_keys(root, cert)
+            keys = root / "k"
+            bp.sync_user_keys(bp.LocalFetcher(host), keys)
+            synced = []
+            real = bp.fsync_dir
+            with mock.patch.object(bp, "fsync_dir", side_effect=lambda p: (synced.append(pathlib.Path(p)), real(p))[1]):
+                bp.write_private(root / "x.json", b"{}")
+                bp._destroy_user_key(keys, key, OP, USER_A, 2, CHALLENGE, bp._now)
+            self.assertIn(root, synced)                     # the renamed file's directory
+            self.assertGreaterEqual(synced.count(keys), 2)   # key unlinks, then the erased-user marker
+
+    def test_tat_reads_complete_files_in_chunks(self):
+        data = bytes(range(256)) * 200  # 51 200 bytes: three chunks of at most 18 000
+        calls = []
+
+        class Fake(bp.TatFetcher):
+            def _run(self, script):
+                calls.append(script)
+                offset = int(re.search(r"tail -c \+(\d+)", script).group(1)) - 1
+                return base64.b64encode(data[offset:offset + bp.CHUNK]).decode()
+
+        import base64, re
+        self.assertEqual(Fake(tccli=lambda *a: {}).read_bytes("escrow-spool/tombstones.log"), data)
+        self.assertEqual(len(calls), 3)
+
+    def test_sync_and_destroy_share_one_lock_so_a_pull_cannot_resurrect_a_key(self):
+        import fcntl, threading, time
+        with tempfile.TemporaryDirectory() as t:
+            root = pathlib.Path(t)
+            key, cert = keypair(root)
+            host = host_with_keys(root, cert)
+            keys = root / "k"
+            bp.keys_home(keys)
+            started = threading.Event()
+            done = []
+            with open(keys / ".escrow.lock", "a+") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)  # another operation holds the lock
+
+                def pull():
+                    started.set()
+                    bp.sync_user_keys(bp.LocalFetcher(host), keys)
+                    done.append(1)
+
+                worker = threading.Thread(target=pull)
+                worker.start()
+                started.wait()
+                time.sleep(0.3)
+                self.assertEqual(done, [], "the pull waits for the lock")
+                bp._destroy_user_key(keys, key, OP, USER_A, 2, CHALLENGE, bp._now)  # inside the lock holder
+                fcntl.flock(held, fcntl.LOCK_UN)
+            worker.join(10)
+            self.assertEqual(done, [1])
+            self.assertFalse((keys / USER_A).exists(), "the erased user was not pulled back")
+            self.assertTrue((keys / USER_B / "1.key.cms").exists())
+
+    def test_escrow_paths_resolve_into_the_service_data_tree_and_exports_stay_in_backups(self):
+        fetcher = bp.TatFetcher(tccli=lambda *a: {})
+        self.assertEqual(fetcher._rel("escrow/spool/requests"), "/var/lib/osborn-brain/escrow/spool/requests")
+        self.assertEqual(fetcher._rel("brain-20260926T193000Z-aaaaaaaa.json"), "/var/backups/osborn-brain/brain-20260926T193000Z-aaaaaaaa.json")
+
+    def test_remote_names_are_confined_to_the_export_directory(self):
+        fetcher = bp.TatFetcher(tccli=lambda *a: {})
+        for bad in ("../etc/passwd", "a/../../b", "x y", "$(id)", ""):
+            with self.assertRaisesRegex(bp.PullError, "remote_name_invalid"):
+                fetcher.listdir(bad)
 
 
 if __name__ == "__main__":

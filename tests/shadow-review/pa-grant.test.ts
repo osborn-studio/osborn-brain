@@ -7,6 +7,9 @@ const id = "11111111-1111-4111-8111-111111111111",
   owner = "22222222-2222-4222-8222-222222222222";
 const source: PaSource = {
   job_id: id,
+  user_id: owner,
+  attempt: 1,
+  bound: null,
   pins: {
     saved_id: id,
     item_id: id,
@@ -57,7 +60,7 @@ test("fresh PA grant is queried every preparation and returned fence rechecks pa
     },
     request: async (body) => {
       calls++;
-      expect(body).toEqual({ action: "shadow_check", job_id: id, grant_id: id });
+      expect(body).toEqual({ action: "shadow_check", job_id: id, grant_id: id, user_id: owner });
       return { ok: true, grant: grant() };
     },
   });

@@ -1,7 +1,9 @@
+import { hashBytes } from "../capture/local-source.ts";
 import type { ProviderExecution, ProviderRequest } from "../local-console/provider.ts";
 import type { LocalConsoleStore } from "../local-console/store.ts";
 import { isBrainModel } from "./models.ts";
 import { machineDigest } from "./projection.ts";
+import { type MachineUsage, UUID } from "./transport.ts";
 
 /** Operator-reviewed CNY tariff; values are micro-CNY per million tokens.
  * Context ceiling must be the provider's enforced input ceiling, not an estimate.
@@ -15,8 +17,46 @@ export interface MachineBudgetConfig {
   input_token_ceiling: number;
   tariff_version: string;
   tariff_source: string;
+  /** Derived worst-case spend of one article (two paid calls); exported to PA (spec 7.3).
+   * Not part of the budget identity: adding it never conflicts with a persisted config. */
+  per_article_bound_micro_cny?: number;
 }
 const integer = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) > 0;
+/** Requests use max_tokens 8192, but a truncated response reports one more completion token. */
+export const MAX_REPORTED_OUTPUT_TOKENS = 8193;
+function callCeiling(config: MachineBudgetConfig): bigint {
+  return (
+    (BigInt(config.input_token_ceiling) * BigInt(config.input_micro_cny_per_million) +
+      BigInt(MAX_REPORTED_OUTPUT_TOKENS) * BigInt(config.output_micro_cny_per_million) +
+      999999n) /
+    1000000n
+  );
+}
+/** Worst case of one article: the admission rule reserves two paid calls (see canStart). */
+export function perArticleBound(config: MachineBudgetConfig): number {
+  const value = 2n * callCeiling(config);
+  return value > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(value);
+}
+/** Changes whenever the tariff or ceilings behind the bound change. */
+export function boundVersion(config: MachineBudgetConfig): string {
+  return hashBytes(
+    [
+      "article-bound-v1",
+      config.tariff_version,
+      config.input_micro_cny_per_million,
+      config.output_micro_cny_per_million,
+      config.input_token_ceiling,
+      MAX_REPORTED_OUTPUT_TOKENS,
+    ].join("|"),
+  ).slice(0, 16);
+}
+/** Budget identity: the persisted config record never includes derived fields. */
+export function budgetIdentity(
+  config: MachineBudgetConfig,
+): Omit<MachineBudgetConfig, "per_article_bound_micro_cny"> {
+  const { per_article_bound_micro_cny: _derived, ...identity } = config;
+  return identity;
+}
 export function validBudgetConfig(config: MachineBudgetConfig): boolean {
   return (
     !!config &&
@@ -33,7 +73,9 @@ export function validBudgetConfig(config: MachineBudgetConfig): boolean {
     typeof config.tariff_version === "string" &&
     !!config.tariff_version &&
     typeof config.tariff_source === "string" &&
-    config.tariff_source.startsWith("https://")
+    config.tariff_source.startsWith("https://") &&
+    (config.per_article_bound_micro_cny === undefined ||
+      config.per_article_bound_micro_cny === perArticleBound(config))
   );
 }
 // Every record kind that marks a budget id as used.
@@ -49,41 +91,115 @@ const BUDGET_KINDS = [
 const CALL_STATES = new Set(["reserved", "estimated", "unknown"]);
 const ACTIVE_PHASES = new Set(["claiming", "claimed", "running"]);
 const LEDGER_LIMIT = 200000;
-/** Requests use max_tokens 8192 (pinned by the egress relay), but a response cut off there is
- * reported with one more completion token (observed 2026-09-29). The ledger reserves, admits
- * and settles against the largest count max_tokens can produce; anything above is a violation. */
-export const MAX_REPORTED_OUTPUT_TOKENS = 8193;
+/** Identity comparisons ignore the owning user: it is attribution, not part of the budget. */
+const withoutUser = <T extends Record<string, unknown>>(record: T) => {
+  const { user: _user, ...rest } = record;
+  return rest;
+};
+export interface JobRef {
+  job_id: string;
+  attempt: number;
+}
 export class MachineBudget {
+  /** Binding key: `runtime:<user>` in tenant mode, the historical `runtime` otherwise. */
+  readonly bindingKey: string;
   constructor(
     readonly store: LocalConsoleStore,
     readonly config: MachineBudgetConfig,
+    readonly user?: string,
   ) {
     if (!validBudgetConfig(config)) throw new Error("invalid_budget");
+    if (user !== undefined && !UUID.test(user)) throw new Error("invalid_budget");
+    this.bindingKey = user ? `runtime:${user}` : "runtime";
     this.store.bridgeTransaction(() => {
-      const binding = this.store.latestBridgeRecord("machine_budget_binding", "runtime");
+      let binding = this.store.latestBridgeRecord("machine_budget_binding", this.bindingKey);
+      if (!binding && user) binding = this.#adoptLegacy();
       if (
         !binding &&
         this.store.latestBridgeRecordsByKind("machine_budget_config", LEDGER_LIMIT).length
-      )
-        throw new Error("budget_history_without_binding");
+      ) {
+        // A tenant joining a ledger that already serves other budgets starts clean; only a
+        // pre-tenant ledger (no per-user binding anywhere) is an unbound history.
+        const anyTenant = this.store
+          .latestBridgeRecordsByKind("machine_budget_binding", LEDGER_LIMIT)
+          .some((b) => b.id.startsWith("runtime:"));
+        if (!user || !anyTenant) throw new Error("budget_history_without_binding");
+      }
       if (binding && binding.id !== config.id)
         throw new Error("budget_rotation_requires_migration");
+      const owner = this.store.latestBridgeRecord("machine_budget_config", config.id)?.user;
+      if (user && owner !== undefined && owner !== user) throw new Error("budget_user_mismatch");
       const migration = this.store.latestBridgeRecord("machine_budget_migration", config.id);
       if (
         migration &&
-        (binding?.migration !== machineDigest(migration) ||
+        (binding?.migration !== machineDigest(withoutUser(migration)) ||
           binding?.previous !== migration.from ||
-          migration.to_config_digest !== machineDigest(config) ||
+          migration.to_config_digest !== machineDigest(budgetIdentity(config)) ||
           !this.store.latestBridgeRecord("machine_budget_closed", String(migration.from)))
       )
         throw new Error("budget_migration_mismatch");
-      if (!binding)
-        this.store.appendBridgeRecord("machine_budget_binding", "runtime", { id: config.id });
+      if (!binding) this.#append("machine_budget_binding", this.bindingKey, { id: config.id });
       const prior = this.store.latestBridgeRecord("machine_budget_config", config.id);
-      if (prior && machineDigest(prior) !== machineDigest(config))
+      if (prior && machineDigest(withoutUser(prior)) !== machineDigest(budgetIdentity(config)))
         throw new Error("budget_config_conflict");
-      if (!prior) this.store.appendBridgeRecord("machine_budget_config", config.id, { ...config });
+      if (!prior) this.#append("machine_budget_config", config.id, { ...budgetIdentity(config) });
     });
+  }
+  /** Every record is attributed to its user in tenant mode (spec 7.3). */
+  #append(kind: string, id: string, record: Record<string, unknown>) {
+    this.store.appendBridgeRecord(kind, id, this.user ? { ...record, user: this.user } : record);
+  }
+  /**
+   * One-time, idempotent, verified upgrade of the pre-tenant ledger: the budget bound to the plain
+   * `runtime` key belongs to the legacy owner. Its latest records are re-appended with `user`.
+   */
+  #adoptLegacy(): Record<string, unknown> | null {
+    const legacy = this.store.latestBridgeRecord("machine_budget_binding", "runtime");
+    if (!legacy || legacy.id !== this.config.id || !this.user) return null;
+    // Already attributed to some tenant (this one never reaches here with a binding): not ours.
+    if (this.store.latestBridgeRecord("machine_budget_config", this.config.id)?.user !== undefined)
+      return null;
+    const before = {
+      total: this.store.latestBridgeRecord("machine_budget_total", this.config.id),
+      calls: this.store
+        .latestBridgeRecordsByKind("machine_budget_call", LEDGER_LIMIT)
+        .filter((c) => c.record.budget === this.config.id),
+    };
+    for (const kind of [
+      "machine_budget_config",
+      "machine_budget_total",
+      "machine_budget_migration",
+      "machine_budget_closed",
+      "machine_budget_violation",
+      "machine_budget_reconciliation",
+      "machine_budget_reconciliation_required",
+    ]) {
+      const record = this.store.latestBridgeRecord(kind, this.config.id);
+      if (record && record.user === undefined) this.#append(kind, this.config.id, record);
+    }
+    for (const call of before.calls)
+      if (call.record.user === undefined) this.#append("machine_budget_call", call.id, call.record);
+    // The chain behind a migrated budget stays attributable too.
+    const previous = legacy.previous;
+    if (typeof previous === "string") {
+      for (const kind of ["machine_budget_closed", "machine_budget_violation"]) {
+        const record = this.store.latestBridgeRecord(kind, previous);
+        if (record && record.user === undefined) this.#append(kind, previous, record);
+      }
+    }
+    const binding = withoutUser(legacy);
+    this.#append("machine_budget_binding", this.bindingKey, binding);
+    const after = this.store.latestBridgeRecord("machine_budget_total", this.config.id);
+    const calls = this.store
+      .latestBridgeRecordsByKind("machine_budget_call", LEDGER_LIMIT)
+      .filter((c) => c.record.budget === this.config.id);
+    if (
+      Number(after?.committed ?? 0) !== Number(before.total?.committed ?? 0) ||
+      calls.length !== before.calls.length ||
+      calls.some((c) => c.record.user !== this.user)
+    )
+      throw new Error("budget_upgrade_mismatch");
+    return this.store.latestBridgeRecord("machine_budget_binding", this.bindingKey);
   }
   private amount(input: number, output: number) {
     const value =
@@ -125,24 +241,27 @@ export class MachineBudget {
     this.store.bridgeTransaction(() => {
       if (this.status().committed_micro_cny !== expected)
         throw new Error("budget_reconciliation_conflict");
-      this.store.appendBridgeRecord("machine_budget_reconciliation", this.config.id, {
+      this.#append("machine_budget_reconciliation", this.config.id, {
         expected,
         accounted,
         evidence,
       });
-      this.store.appendBridgeRecord("machine_budget_total", this.config.id, {
+      this.#append("machine_budget_total", this.config.id, {
         committed: accounted,
       });
     });
   }
   /** Each start requires a fresh operator reconciliation (also before any budget migration). */
   markStartup() {
-    this.store.appendBridgeRecord("machine_budget_reconciliation_required", this.config.id, {
+    this.#append("machine_budget_reconciliation_required", this.config.id, {
       at: new Date().toISOString(),
     });
   }
   private blocked() {
-    const previous = this.store.latestBridgeRecord("machine_budget_binding", "runtime")?.previous;
+    const previous = this.store.latestBridgeRecord(
+      "machine_budget_binding",
+      this.bindingKey,
+    )?.previous;
     return (
       !!this.store.latestBridgeRecord("machine_budget_violation", this.config.id) ||
       (typeof previous === "string" &&
@@ -158,7 +277,7 @@ export class MachineBudget {
         BigInt(this.config.limit_micro_cny)
     );
   }
-  reserve(request: ProviderRequest) {
+  reserve(request: ProviderRequest, ref?: JobRef) {
     if (request.model !== this.config.model) throw new Error("budget_model_conflict");
     const reserved = this.amount(this.config.input_token_ceiling, MAX_REPORTED_OUTPUT_TOKENS);
     this.store.bridgeTransaction(() => {
@@ -171,16 +290,67 @@ export class MachineBudget {
       const next = this.status().committed_micro_cny + reserved;
       if (!Number.isSafeInteger(next) || next > this.config.limit_micro_cny)
         throw new Error("budget_exhausted");
-      this.store.appendBridgeRecord("machine_budget_call", key, {
+      this.#append("machine_budget_call", key, {
         reserved,
         state: "reserved",
         input_hash: request.input_hash,
         budget: this.config.id,
+        ...(ref ? { job_id: ref.job_id, attempt: ref.attempt } : {}),
       });
-      this.store.appendBridgeRecord("machine_budget_total", this.config.id, { committed: next });
+      this.#append("machine_budget_total", this.config.id, { committed: next });
+      if (ref)
+        this.#jobCall(ref, { key, input_tokens: 0, output_tokens: 0, cost_micro_cny: reserved });
     });
   }
-  settle(request: ProviderRequest, result: ProviderExecution) {
+  /** One per-job record of every paid call, latest wins; the source of `usage` (spec 4). */
+  #jobCall(
+    ref: JobRef,
+    call: { key: string; input_tokens: number; output_tokens: number; cost_micro_cny: number },
+  ) {
+    const id = `${ref.job_id}:${ref.attempt}`;
+    const prior = this.store.latestBridgeRecord("machine_budget_job", id);
+    const previous = prior?.calls;
+    const calls: { key: string }[] = Array.isArray(previous) ? [...previous] : [];
+    const index = calls.findIndex((c) => c.key === call.key);
+    if (index >= 0) calls[index] = call;
+    else calls.push(call);
+    this.#append("machine_budget_job", id, {
+      budget: this.config.id,
+      job_id: ref.job_id,
+      attempt: ref.attempt,
+      calls,
+    });
+  }
+  /**
+   * The per-article usage statement for PA (spec 4): one entry per paid call, costs as accounted by
+   * this ledger (reserve for unknown outcomes), tied to the bound version it was priced against.
+   * Null when no paid call was recorded for this attempt.
+   */
+  jobUsage(ref: JobRef, basisVersion: string): MachineUsage | null {
+    const record = this.store.latestBridgeRecord(
+      "machine_budget_job",
+      `${ref.job_id}:${ref.attempt}`,
+    );
+    // Another budget's statement for the same job id is never ours.
+    if (!record || record.budget !== this.config.id || !Array.isArray(record.calls)) return null;
+    const calls = (
+      record.calls as { input_tokens: number; output_tokens: number; cost_micro_cny: number }[]
+    ).map((c) => ({
+      input_tokens: c.input_tokens,
+      output_tokens: c.output_tokens,
+      cost_micro_cny: c.cost_micro_cny,
+    }));
+    return {
+      calls,
+      total_micro_cny: calls.reduce((sum, c) => sum + c.cost_micro_cny, 0),
+      basis_version: basisVersion,
+    };
+  }
+  /** The bound PA reserves per article, with the version behind it. */
+  articleBound() {
+    return { micro_cny: perArticleBound(this.config), version: boundVersion(this.config) };
+  }
+  settle(request: ProviderRequest, result: ProviderExecution, ref?: JobRef) {
     this.store.bridgeTransaction(() => {
       const key = this.key(request);
       const prior = this.store.latestBridgeRecord("machine_budget_call", key);
@@ -194,7 +364,7 @@ export class MachineBudget {
         (typeof input === "number" && input > this.config.input_token_ceiling) ||
         (typeof output === "number" && output > MAX_REPORTED_OUTPUT_TOKENS)
       )
-        this.store.appendBridgeRecord("machine_budget_violation", this.config.id, {
+        this.#append("machine_budget_violation", this.config.id, {
           exceeded: true,
         });
       const known =
@@ -222,19 +392,31 @@ export class MachineBudget {
         Number(output) >= 0;
       const reported = validUsage ? this.amount(Number(input), Number(output)) : 0;
       const charged = known ? reported : Math.max(Number(prior.reserved), reported);
-      this.store.appendBridgeRecord("machine_budget_call", key, {
+      this.#append("machine_budget_call", key, {
         ...prior,
         state: known ? "estimated" : "unknown",
         accounted: charged,
         usage: usage ?? null,
         receipt_hash: env.raw_receipt_hash,
       });
-      this.store.appendBridgeRecord("machine_budget_total", this.config.id, {
+      this.#append("machine_budget_total", this.config.id, {
         committed: Math.min(
           Number.MAX_SAFE_INTEGER,
           this.status().committed_micro_cny - Number(prior.reserved) + charged,
         ),
       });
+      const jobRef =
+        ref ??
+        (typeof prior.job_id === "string" && Number.isSafeInteger(prior.attempt)
+          ? { job_id: prior.job_id, attempt: Number(prior.attempt) }
+          : undefined);
+      if (jobRef)
+        this.#jobCall(jobRef, {
+          key,
+          input_tokens: validUsage ? Number(input) : 0,
+          output_tokens: validUsage ? Number(output) : 0,
+          cost_micro_cny: charged,
+        });
     });
   }
 }
@@ -262,8 +444,11 @@ export interface BudgetMigrationResult {
 export function migrateMachineBudget(
   store: LocalConsoleStore,
   request: BudgetMigrationRequest,
-  { dryRun = false }: { dryRun?: boolean } = {},
+  { dryRun = false, user }: { dryRun?: boolean; user?: string } = {},
 ): BudgetMigrationResult {
+  if (user !== undefined && !UUID.test(user)) throw new Error("budget_invalid_migration");
+  const bindingKey = user ? `runtime:${user}` : "runtime";
+  const tag = <T extends object>(record: T) => (user ? { ...record, user } : record);
   const { from, to, carry, evidence } = request ?? ({} as BudgetMigrationRequest);
   if (
     typeof from !== "string" ||
@@ -274,10 +459,10 @@ export function migrateMachineBudget(
   )
     throw new Error("budget_invalid_migration");
   if (!validBudgetConfig(to)) throw new Error("invalid_budget");
-  const toDigest = machineDigest(to);
+  const toDigest = machineDigest(budgetIdentity(to));
   const plan = (): BudgetMigrationResult & { records?: [string, string, object][] } => {
     if (to.id === from) throw new Error("budget_id_reused");
-    const binding = store.latestBridgeRecord("machine_budget_binding", "runtime");
+    const binding = store.latestBridgeRecord("machine_budget_binding", bindingKey);
     // Idempotency first: a completed identical request is recognised before first-time checks.
     if (binding?.id === to.id) {
       const done = store.latestBridgeRecord("machine_budget_migration", to.id);
@@ -303,14 +488,24 @@ export function migrateMachineBudget(
     const fromConfig = store.latestBridgeRecord("machine_budget_config", from);
     if (!binding || binding.id !== from || !fromConfig)
       throw new Error("budget_migration_from_mismatch");
-    if (
-      !store.isPaused() ||
-      store.latestBridgeRecord("cloud_machine_control", "admission")?.stopped !== true
-    )
+    const stopped = (id: string) =>
+      store.latestBridgeRecord("cloud_machine_control", id)?.stopped === true;
+    if (!store.isPaused() || !(stopped("admission") || (user && stopped(`admission:${user}`))))
       throw new Error("budget_migration_not_drained");
-    if (store.latestMachineStates().some((state) => ACTIVE_PHASES.has(String(state.phase))))
+    // A state without a user predates tenants: it may belong to anyone, so it blocks everyone.
+    if (
+      store
+        .latestMachineStates()
+        .some(
+          (state) =>
+            ACTIVE_PHASES.has(String(state.phase)) &&
+            (!user || state.user === undefined || state.user === user),
+        )
+    )
       throw new Error("budget_migration_jobs_active");
-    const calls = store.latestBridgeRecordsByKind("machine_budget_call", LEDGER_LIMIT);
+    const calls = store
+      .latestBridgeRecordsByKind("machine_budget_call", LEDGER_LIMIT)
+      .filter((call) => !user || call.record.budget === from);
     if (calls.some((call) => !CALL_STATES.has(String(call.record.state))))
       throw new Error("budget_migration_ledger_invalid");
     if (calls.some((call) => call.record.state === "reserved"))
@@ -348,14 +543,14 @@ export function migrateMachineBudget(
       from_committed: fromCommitted,
       carried_committed: carried,
       records: [
-        ["machine_budget_closed", from, { to: to.id, committed: fromCommitted }],
-        ["machine_budget_migration", to.id, migration],
-        ["machine_budget_config", to.id, { ...to }],
-        ["machine_budget_total", to.id, { committed: carried }],
+        ["machine_budget_closed", from, tag({ to: to.id, committed: fromCommitted })],
+        ["machine_budget_migration", to.id, tag(migration)],
+        ["machine_budget_config", to.id, tag({ ...budgetIdentity(to) })],
+        ["machine_budget_total", to.id, tag({ committed: carried })],
         [
           "machine_budget_binding",
-          "runtime",
-          { id: to.id, previous: from, migration: machineDigest(migration) },
+          bindingKey,
+          tag({ id: to.id, previous: from, migration: machineDigest(migration) }),
         ],
       ],
     };

@@ -2,8 +2,11 @@
 
 import importlib.util
 import json
+import os
 import pathlib
+import sqlite3
 import tempfile
+import time
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -295,6 +298,190 @@ class ArgumentsTest(unittest.TestCase):
     def test_requires_at_least_one_setting(self):
         with self.assertRaises(SystemExit):
             cm.parse_args(["--dry-run"])
+
+
+
+A = "00000000-0000-4000-8000-00000000000a"
+B = "00000000-0000-4000-8000-00000000000b"
+
+
+def owner_config() -> dict:
+    """A host already migrated to owners[] (A with the legacy 300 CNY budget)."""
+    old = config()
+    old["cloud_machine"]["budget"] = budget()
+    return cm.migrate_owners_config(old)[0]
+
+
+class OwnersTest(unittest.TestCase):
+    """Spec 7.1: cloud_machine.owners[], add-owner / remove-owner, per_article_bound_micro_cny."""
+
+    def test_article_bound_is_two_worst_case_calls_with_a_pinned_vector(self):
+        # Same vector as tests/cloud-machine/owners.test.ts: 1M input tokens at 2 CNY/M, 8193 output at 8 CNY/M.
+        self.assertEqual(cm.article_bound(budget()), 4_131_088)
+        self.assertEqual(cm.bound_version(budget()), "366b3185e9b6b621")
+
+    def test_a_declared_bound_must_equal_the_computed_one(self):
+        self.assertEqual(cm.validate_budget(budget(per_article_bound_micro_cny=4_131_088))["per_article_bound_micro_cny"], 4_131_088)
+        for bad in (1, 4_131_087, True, "4131088"):
+            with self.assertRaises(cm.ir.InstallError):
+                cm.validate_budget(budget(per_article_bound_micro_cny=bad))
+        with self.assertRaises(cm.ir.InstallError) as caught:
+            cm.with_bound(budget(per_article_bound_micro_cny=5))
+        self.assertEqual(caught.exception.args[0], "bound_mismatch")
+
+    def test_migrate_owners_converts_the_scalar_form_once(self):
+        old = config()
+        old["cloud_machine"]["budget"] = budget()
+        new, changes = cm.migrate_owners_config(old)
+        self.assertEqual(changes, ["owners_migrated"])
+        machine = new["cloud_machine"]
+        self.assertEqual(sorted(machine), ["owners", "producer_commit"])
+        self.assertEqual(machine["owners"], [{"user": A, "max_jobs": 22, "budget": {**budget(), "per_article_bound_micro_cny": 4_131_088}}])
+        self.assertEqual(cm.migrate_owners_config(new), (new, []), "idempotent")
+        self.assertEqual(old, {**config(), "cloud_machine": {**config()["cloud_machine"], "budget": budget()}}, "input untouched")
+
+    def test_migrate_owners_needs_a_bound_budget(self):
+        with self.assertRaises(cm.ir.InstallError) as caught:
+            cm.migrate_owners_config(config())
+        self.assertEqual(caught.exception.args[0], "owner_budget_required")
+
+    def test_add_owner_appends_and_converts_the_legacy_form_first(self):
+        old = config()
+        old["cloud_machine"]["budget"] = budget()
+        new, changes = cm.plan_add_owner(old, B, 8, budget(id="deepseek-flash-50cny-b", limit_micro_cny=50_000_000))
+        self.assertEqual(changes, ["owners_migrated", "owner_added"])
+        owners = new["cloud_machine"]["owners"]
+        self.assertEqual([o["user"] for o in owners], [A, B])
+        self.assertEqual(owners[1]["max_jobs"], 8)
+        self.assertEqual(owners[1]["budget"]["per_article_bound_micro_cny"], 4_131_088)
+        again, changes = cm.plan_add_owner(owner_config(), B, 8, budget(id="b2"))
+        self.assertEqual(changes, ["owner_added"])
+        self.assertEqual(len(again["cloud_machine"]["owners"]), 2)
+
+    def test_add_owner_refusals(self):
+        base = owner_config()
+        for args, code in (
+            ((A, 8, budget(id="other")), "owner_exists"),
+            ((B, 8, budget()), "budget_id_not_unique"),
+            (("not-a-uuid", 8, budget(id="x")), "owner_invalid"),
+            ((B, 0, budget(id="x")), "max_jobs_invalid"),
+            ((B, 2001, budget(id="x")), "max_jobs_invalid"),
+            ((B, 8, budget(id="x", model="deepseek-v4-pro")), "budget_model_mismatch"),
+        ):
+            with self.assertRaises(cm.ir.InstallError, msg=code) as caught:
+                cm.plan_add_owner(base, *args)
+            self.assertEqual(caught.exception.args[0], code)
+
+    def test_owner_limit(self):
+        old = owner_config()
+        for i in range(1, cm.MAX_OWNERS):
+            old, _ = cm.plan_add_owner(old, f"00000000-0000-4000-8000-0000000001{i:02x}", 1, budget(id=f"b{i}"))
+        with self.assertRaises(cm.ir.InstallError) as caught:
+            cm.plan_add_owner(old, B, 1, budget(id="one-too-many"))
+        self.assertEqual(caught.exception.args[0], "owners_limit")
+
+    def test_mixed_forms_are_refused(self):
+        mixed = owner_config()
+        mixed["cloud_machine"]["owner"] = A
+        with self.assertRaises(cm.ir.InstallError) as caught:
+            cm.owners_of(mixed["cloud_machine"])
+        self.assertEqual(caught.exception.args[0], "owners_mixed_forms")
+
+    def test_remove_owner(self):
+        two, _ = cm.plan_add_owner(owner_config(), B, 8, budget(id="b2"))
+        new, changes = cm.plan_remove_owner(two, B)
+        self.assertEqual(changes, ["owner_removed"])
+        self.assertEqual([o["user"] for o in new["cloud_machine"]["owners"]], [A])
+        for old, user, code in ((new, A, "owner_last"), (two, "00000000-0000-4000-8000-00000000000c", "owner_unknown"),
+                                (config(), A, "owners_not_migrated")):
+            with self.assertRaises(cm.ir.InstallError) as caught:
+                cm.plan_remove_owner(old, user)
+            self.assertEqual(caught.exception.args[0], code)
+
+    def test_per_owner_settings(self):
+        two, _ = cm.plan_add_owner(owner_config(), B, 8, budget(id="b2"))
+        new, changes = cm.plan_owner_setting(two, B, max_jobs=12)
+        self.assertEqual(changes, ["max_jobs"])
+        self.assertEqual([o["max_jobs"] for o in new["cloud_machine"]["owners"]], [22, 12])
+        migrated, changes = cm.plan_owner_setting(two, B, migrate_budget=budget(id="b3"))
+        self.assertEqual(changes, ["budget_migration"])
+        self.assertEqual(migrated["cloud_machine"]["owners"][1]["budget"]["id"], "b3")
+        with self.assertRaises(cm.ir.InstallError) as caught:  # budget ids stay unique across owners
+            cm.plan_owner_setting(two, B, migrate_budget=budget())
+        self.assertEqual(caught.exception.args[0], "budget_id_not_unique")
+        with self.assertRaises(cm.ir.InstallError):
+            cm.plan_owner_setting(two, "00000000-0000-4000-8000-00000000000c", max_jobs=3)
+
+    def test_pending_feedback_is_a_boolean_in_every_mode(self):
+        for text, expected in (("on", True), ("off", False)):
+            self.assertIs(cm.parse_args(["--pending-feedback", text]).pending_feedback, expected)
+            self.assertIs(cm.parse_args(["--pending-feedback", text, "--user", B]).pending_feedback, expected)
+
+    def test_subcommand_arguments(self):
+        a = cm.parse_args(["add-owner", "--user", B, "--max-jobs", "8", "--budget-file", "/x.json", "--dry-run"])
+        self.assertEqual((a.command, a.user, a.max_jobs, a.budget_file, a.dry_run), ("add-owner", B, 8, "/x.json", True))
+        self.assertEqual(cm.parse_args(["remove-owner", "--user", B]).command, "remove-owner")
+        self.assertEqual(cm.parse_args(["migrate-owners"]).command, "migrate-owners")
+        self.assertIsNone(cm.parse_args(["--max-jobs", "5"]).command)
+        with self.assertRaises(SystemExit):
+            cm.parse_args(["add-owner", "--user", B])
+
+    def test_active_users_sees_unfinished_tasks_per_user(self):
+        with tempfile.TemporaryDirectory() as d:
+            db = pathlib.Path(d) / "brain.sqlite"
+            con = sqlite3.connect(db)
+            con.execute("create table events(offset integer primary key, event_json text)")
+            def state(offset, ident, user, phase):
+                record = {"id": ident, "phase": phase, "job_id": None, **({"user": user} if user else {})}
+                con.execute("insert into events values (?,?)", (offset, json.dumps({"aggregate_type": "pa_bridge", "aggregate_id": ident,
+                            "payload": {"decision": "cloud_machine_state", "record": record}})))
+            state(1, "s1", A, "running")
+            state(2, "s2", B, "published")
+            state(3, "s3", None, "claimed")
+            state(4, "s1", A, "published")  # later record wins
+            con.commit()
+            con.close()
+            self.assertEqual(cm.active_users(db), {"*"})
+
+    def test_stale_reclamation_is_serialized_by_a_mutex(self):
+        with tempfile.TemporaryDirectory() as d:
+            lock = pathlib.Path(d) / "keys" / ".ops.lock"
+            lock.parent.mkdir()
+            lock.write_text(json.dumps({"pid": 2**22 + 4242, "at": 0}))
+            mutex = lock.with_name(lock.name + ".reclaim")
+            mutex.write_text("")  # another process is mid-reclaim
+            with self.assertRaises(cm.OperationLocked):
+                with cm.key_operation_lock(lock):
+                    pass
+            self.assertTrue(lock.exists())
+            os.utime(mutex, (time.time() - 60, time.time() - 60))  # that reclaimer died
+            with self.assertRaises(cm.OperationLocked):
+                with cm.key_operation_lock(lock):
+                    pass
+            with cm.key_operation_lock(lock):
+                self.assertEqual(json.loads(lock.read_text())["pid"], os.getpid())
+            self.assertFalse(mutex.exists())
+
+    def test_key_operation_lock_is_exclusive_and_replaces_a_dead_holder(self):
+        with tempfile.TemporaryDirectory() as d:
+            lock = pathlib.Path(d) / "keys" / ".ops.lock"
+            with cm.key_operation_lock(lock):
+                with self.assertRaises(cm.OperationLocked):
+                    with cm.key_operation_lock(lock):
+                        pass
+            self.assertFalse(lock.exists())
+            lock.parent.mkdir(exist_ok=True)
+            lock.write_text(json.dumps({"pid": 2**22 + 12345, "at": 0}))  # no such process
+            with cm.key_operation_lock(lock):
+                self.assertEqual(json.loads(lock.read_text())["pid"], os.getpid())
+            # A holder that died before writing its pid: fresh files wait, old ones are stale.
+            lock.write_text("")
+            with self.assertRaises(cm.OperationLocked):
+                with cm.key_operation_lock(lock):
+                    pass
+            os.utime(lock, (time.time() - 60, time.time() - 60))
+            with cm.key_operation_lock(lock):
+                self.assertEqual(json.loads(lock.read_text())["pid"], os.getpid())
 
 
 if __name__ == "__main__":

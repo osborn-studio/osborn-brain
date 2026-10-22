@@ -33,6 +33,8 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run bootstrap:gbrain
       - run: bun run ${{ matrix.command }}
+      # Every schema column must be classified by the encryption surface registry (spec 7.4).
+      - run: bun run security:surface
 
   deletion-ledger:
     runs-on: ubuntu-24.04

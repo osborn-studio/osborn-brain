@@ -29,6 +29,9 @@ function fixture() {
   store.setPaused(false);
   const source: PaSource = {
     job_id: job,
+    user_id: owner,
+    attempt: 1,
+    bound: null,
     body: "Synthetic source",
     pins: {
       saved_id: job,
@@ -209,20 +212,17 @@ test("feedback is durably recorded before acknowledgement; lost reply preserves 
   expect(acks[0]).toEqual(acks[1]);
   expect(f.store.listJudgments()).toHaveLength(0);
 });
-test("idle polling reuses one claim ID without growing the journal", async () => {
+test("idle polling never grows the journal (the per-tenant claim cursor is overwritten in place)", async () => {
   const f = fixture();
-  const ids = new Set<unknown>();
   const worker = new MachineWorker({
     ...f.options,
-    request: async (input) => {
-      ids.add(input.request_id);
-      return { ok: true, job: null };
-    },
+    request: async () => ({ ok: true, job: null }),
   });
   const before = f.store.events().length;
   for (let n = 0; n < 100; n++) expect(await worker.tick()).toBe("empty");
-  expect(ids.size).toBe(1);
-  expect(f.store.events().length - before).toBe(1);
+  expect(f.store.events().length - before).toBe(0);
+  expect(f.store.claimCursors()).toHaveLength(1);
+  expect(f.store.claimCursor(owner)?.state).toBe("idle");
 });
 test("PA execution CAS blocks a second paid invocation after restoring a pre-start Brain backup", async () => {
   const f = fixture();
@@ -338,8 +338,13 @@ test("paid contract rejection commits its held state and global pause atomically
 });
 test("operator can abandon an unknown active state only when paused and idle, with a durable reason", async () => {
   const f = fixture();
-  f.loseClaim();
-  await expect(f.worker.tick()).rejects.toThrow();
+  const crashing = new MachineWorker({
+    ...f.options,
+    process: async () => {
+      throw new Error("crash");
+    },
+  });
+  await expect(crashing.tick()).rejects.toThrow("crash");
   const state = f.worker.journal.states()[0];
   if (!state) throw new Error("fixture");
   expect(() => f.worker.abandon(state.id)).toThrow("control_busy");
@@ -370,11 +375,12 @@ test("journal participates in the same SQLite recovery image, preserving dispatc
   writeFileSync(restoredPath, image);
   const restored = new LocalConsoleStore({ path: restoredPath, snapshots: f.snapshots });
   cleanups.push(() => restored.close());
-  const before = f.worker.journal.get("publication", job);
+  const before = f.worker.journal.get("publication2", job);
+  expect(before?.user_id).toBe(owner);
   const journal = new MachineJournal(restored);
-  expect(journal.get("publication", job)).toEqual(before);
+  expect(journal.get("publication2", job)).toEqual(before);
   expect(journal.states()[0]?.phase).toBe("running");
-  expect(() => journal.put("publication", job, { changed: true })).toThrow("journal_conflict");
+  expect(() => journal.put("publication2", job, { changed: true })).toThrow("journal_conflict");
 });
 
 test("pending feedback works without local article journal and survives lost ACK across restart", async () => {
@@ -609,6 +615,7 @@ test("claim reports the configured model to PA, and omits it when none is config
   expect(claim).toEqual({
     action: "claim",
     request_id: expect.any(String),
+    user_id: owner,
     model: "deepseek-flash",
   });
   const g = fixture();
@@ -616,5 +623,6 @@ test("claim reports the configured model to PA, and omits it when none is config
   expect(Object.keys(g.calls.find((c) => c.action === "claim") ?? {}).sort()).toEqual([
     "action",
     "request_id",
+    "user_id",
   ]);
 });

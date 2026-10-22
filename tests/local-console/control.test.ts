@@ -406,3 +406,44 @@ test("inbox control exposes unconfigured state and accepts one fixed scan withou
   release();
   await work;
 });
+
+test("machine controls pass an optional, validated tenant to the worker", async () => {
+  const f = await fixture();
+  const seen: unknown[] = [];
+  const user = "11111111-1111-4111-8111-111111111111";
+  const control = new ConsoleControl({
+    store: f.store,
+    pipeline: () => {
+      throw new Error("unused");
+    },
+    reader: {} as ArticleReader,
+    cloudMachineMode: true,
+    machineControl: {
+      status: () => ({}),
+      abandon: () => ({}),
+      setClaimsStopped: (stopped: boolean, who?: string) => {
+        seen.push(["stop", stopped, who]);
+      },
+      requestBudgetReconciliation: (who?: string) => {
+        seen.push(["request", who]);
+      },
+      reconcileBudget: (startup: string, e: number, a: number, ev: string, who?: string) => {
+        seen.push(["reconcile", startup, e, a, ev, who]);
+        return {};
+      },
+    },
+  });
+  control.machineAdmission({ stopped: true, user });
+  control.machineAdmission({ stopped: false });
+  control.requestMachineBudgetReconciliation({ user });
+  control.reconcileMachineBudget({ startup: user, expected: 1, accounted: 2, evidence: "x", user });
+  expect(seen).toEqual([
+    ["stop", true, user],
+    ["stop", false, undefined],
+    ["request", user],
+    ["reconcile", user, 1, 2, "x", user],
+  ]);
+  for (const bad of ["x", 7, null, "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"])
+    expect(() => control.machineAdmission({ stopped: true, user: bad })).toThrow("invalid_input");
+  expect(seen).toHaveLength(4);
+});

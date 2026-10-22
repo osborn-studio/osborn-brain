@@ -19,12 +19,32 @@ import dependencyPins from "./runtime-dependencies.json";
 
 // Explicit runtime closure. Worker modules remain individual files so import.meta.url
 // continues to refer to backup-control.ts after the development checkout is removed.
+// Per-user sealing, key store, tombstones, erase and store migration (P3-c, spec 7.4).
+const SECURITY_FILES = [
+  "content-seal",
+  "key-store",
+  "ops-lock",
+  "tombstone-log",
+  "ledger-client",
+  "surface-scan",
+  "store-migration",
+  "erase",
+  "escrow-spool",
+  "fence",
+  "startup-guard",
+  "paths",
+  "seal-runtime",
+].map((n) => `src/security/${n}.ts`);
 export const PRODUCT_FILES = [
   "package.json",
   "bun.lock",
   "src/cli/brain-local-runtime.ts",
   // Operator budget migration CLI (ops/cloud/configure_machine.py --migrate-budget-file).
   "src/cli/brain-machine-budget.ts",
+  "src/cli/brain-seal-migrate.ts",
+  "src/cli/brain-erase.ts",
+  "src/cli/brain-keys.ts",
+  "src/cli/brain-watermark.ts",
   ...[
     "app.ts",
     "cli.ts",
@@ -70,12 +90,13 @@ export const PRODUCT_FILES = [
   "src/shadow-review/egress.ts",
   "src/shadow-review/pa-grant.ts",
   "src/shadow-review/pa-queue-binding.ts",
-  ...["transport", "projection", "worker", "processor", "runner", "budget", "models"].map(
+  ...["transport", "projection", "worker", "processor", "runner", "budget", "models", "owners"].map(
     (n) => `src/cloud-machine/${n}.ts`,
   ),
   "src/domain/canonical-identity.ts",
   "src/domain/event-ledger.ts",
   "src/security/provider-policy.ts",
+  ...SECURITY_FILES,
   ...[
     "article-quality-rating.json",
     "event.schema.json",
@@ -170,6 +191,12 @@ function validateInventory(root: string, id: string, installedDependency: boolea
   // Releases before the model allow-list (knowledge loop item 10) have no models.ts.
   const precedingModels =
     installedDependency && !Object.hasOwn(m.files, "src/cloud-machine/models.ts");
+  // Releases before multi-owner tenancy (P3-c) have no owners.ts.
+  const precedingOwners =
+    installedDependency && !Object.hasOwn(m.files, "src/cloud-machine/owners.ts");
+  // Releases before per-user sealing have no src/security/content-seal.ts.
+  const precedingSecurity =
+    installedDependency && !Object.hasOwn(m.files, "src/security/content-seal.ts");
   const precedingBudgetCli =
     installedDependency && !Object.hasOwn(m.files, "src/cli/brain-machine-budget.ts");
   const precedingJevEgress =
@@ -205,6 +232,15 @@ function validateInventory(root: string, id: string, installedDependency: boolea
         (!precedingMachine || !file.startsWith("src/cloud-machine/")) &&
         (!precedingBudget || file !== "src/cloud-machine/budget.ts") &&
         (!precedingModels || file !== "src/cloud-machine/models.ts") &&
+        (!precedingOwners || file !== "src/cloud-machine/owners.ts") &&
+        (!precedingSecurity || !SECURITY_FILES.includes(file)) &&
+        (!precedingSecurity ||
+          ![
+            "src/cli/brain-seal-migrate.ts",
+            "src/cli/brain-erase.ts",
+            "src/cli/brain-keys.ts",
+            "src/cli/brain-watermark.ts",
+          ].includes(file)) &&
         (!precedingBudgetCli || file !== "src/cli/brain-machine-budget.ts") &&
         (!precedingEgress || file !== "src/local-console/deepseek-egress.ts"),
     ),

@@ -1,0 +1,650 @@
+{
+  "valid": [
+    {
+      "action": "claim",
+      "request_id": "55555555-5555-4555-8555-555555555555",
+      "user_id": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "action": "claim",
+      "request_id": "55555555-5555-4555-8555-555555555555",
+      "user_id": "11111111-1111-4111-8111-111111111111",
+      "model": "deepseek-flash"
+    },
+    {
+      "action": "claim",
+      "request_id": "55555555-5555-4555-8555-555555555555",
+      "user_id": "11111111-1111-4111-8111-111111111111",
+      "model": "deepseek-flash",
+      "bound_micro_cny": 4131088,
+      "bound_version": "366b3185e9b6b621"
+    },
+    {
+      "action": "job",
+      "job_id": "22222222-2222-4222-8222-222222222222",
+      "user_id": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "action": "shadow_check",
+      "job_id": "22222222-2222-4222-8222-222222222222",
+      "grant_id": "33333333-3333-4333-8333-333333333333",
+      "user_id": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "action": "start",
+      "job_id": "22222222-2222-4222-8222-222222222222",
+      "user_id": "11111111-1111-4111-8111-111111111111",
+      "execution_id": "44444444-4444-4444-8444-444444444444",
+      "attempt": 1
+    },
+    {
+      "action": "publish",
+      "job_id": "22222222-2222-4222-8222-222222222222",
+      "user_id": "11111111-1111-4111-8111-111111111111",
+      "attempt": 2,
+      "analysis": {
+        "a": 1
+      },
+      "usage": {
+        "calls": [
+          {
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "cost_micro_cny": 120
+          },
+          {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cost_micro_cny": 0
+          }
+        ],
+        "total_micro_cny": 120,
+        "basis_version": "366b3185e9b6b621"
+      },
+      "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "action": "report",
+      "job_id": "22222222-2222-4222-8222-222222222222",
+      "user_id": "11111111-1111-4111-8111-111111111111",
+      "attempt": 1,
+      "error_code": "quota"
+    },
+    {
+      "action": "report",
+      "job_id": "22222222-2222-4222-8222-222222222222",
+      "user_id": "11111111-1111-4111-8111-111111111111",
+      "attempt": 1,
+      "error_code": "bound_exceeded",
+      "bound_micro_cny": 4131088,
+      "bound_version": "366b3185e9b6b621"
+    },
+    {
+      "action": "feedback_pending",
+      "user_id": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "action": "feedback_replay",
+      "user_id": "11111111-1111-4111-8111-111111111111",
+      "after_event_id": null
+    },
+    {
+      "action": "feedback_replay",
+      "user_id": "11111111-1111-4111-8111-111111111111",
+      "after_event_id": "44444444-4444-4444-8444-444444444444"
+    },
+    {
+      "action": "feedback_outbox",
+      "job_id": "22222222-2222-4222-8222-222222222222",
+      "user_id": "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "action": "feedback_ack",
+      "job_id": "22222222-2222-4222-8222-222222222222",
+      "user_id": "11111111-1111-4111-8111-111111111111",
+      "event_id": "44444444-4444-4444-8444-444444444444",
+      "receipt_id": "55555555-5555-4555-8555-555555555555"
+    },
+    {
+      "action": "usage_report",
+      "user_id": "11111111-1111-4111-8111-111111111111",
+      "job_id": "22222222-2222-4222-8222-222222222222",
+      "attempt": 1,
+      "usage": {
+        "calls": [
+          {
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "cost_micro_cny": 120
+          },
+          {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cost_micro_cny": 0
+          }
+        ],
+        "total_micro_cny": 120,
+        "basis_version": "366b3185e9b6b621"
+      }
+    },
+    {
+      "action": "erase_pending"
+    },
+    {
+      "action": "erase_receipt",
+      "op_id": "66666666-6666-4666-8666-666666666666",
+      "user_id": "11111111-1111-4111-8111-111111111111",
+      "seq": 7,
+      "log_head_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "receipt": "receipt-0001",
+      "aborted_jobs": []
+    },
+    {
+      "action": "erase_receipt",
+      "op_id": "66666666-6666-4666-8666-666666666666",
+      "user_id": "11111111-1111-4111-8111-111111111111",
+      "seq": 7,
+      "log_head_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "receipt": "55555555-5555-4555-8555-555555555555",
+      "aborted_jobs": [
+        {
+          "job_id": "22222222-2222-4222-8222-222222222222",
+          "attempt": 1
+        },
+        {
+          "job_id": "44444444-4444-4444-8444-444444444444",
+          "attempt": 2,
+          "usage": {
+            "calls": [
+              {
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "cost_micro_cny": 120
+              },
+              {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cost_micro_cny": 0
+              }
+            ],
+            "total_micro_cny": 120,
+            "basis_version": "366b3185e9b6b621"
+          },
+          "usage_digest": "1348fe52b5f600fc2d6f08f00475d6c6b2e2769a29c267be905faaa62cc72aa5"
+        }
+      ]
+    }
+  ],
+  "invalid": [
+    {
+      "name": "claim without user_id",
+      "body": {
+        "action": "claim",
+        "request_id": "55555555-5555-4555-8555-555555555555"
+      }
+    },
+    {
+      "name": "claim with bad user_id",
+      "body": {
+        "action": "claim",
+        "request_id": "55555555-5555-4555-8555-555555555555",
+        "user_id": "nope"
+      }
+    },
+    {
+      "name": "claim bound without version",
+      "body": {
+        "action": "claim",
+        "request_id": "55555555-5555-4555-8555-555555555555",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "bound_micro_cny": 5
+      }
+    },
+    {
+      "name": "claim unknown model",
+      "body": {
+        "action": "claim",
+        "request_id": "55555555-5555-4555-8555-555555555555",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "model": "gpt"
+      }
+    },
+    {
+      "name": "claim extra key",
+      "body": {
+        "action": "claim",
+        "request_id": "55555555-5555-4555-8555-555555555555",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "url": "https://evil.test"
+      }
+    },
+    {
+      "name": "job without user_id",
+      "body": {
+        "action": "job",
+        "job_id": "22222222-2222-4222-8222-222222222222"
+      }
+    },
+    {
+      "name": "start without attempt",
+      "body": {
+        "action": "start",
+        "job_id": "22222222-2222-4222-8222-222222222222",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "execution_id": "44444444-4444-4444-8444-444444444444"
+      }
+    },
+    {
+      "name": "start attempt zero",
+      "body": {
+        "action": "start",
+        "job_id": "22222222-2222-4222-8222-222222222222",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "execution_id": "44444444-4444-4444-8444-444444444444",
+        "attempt": 0
+      }
+    },
+    {
+      "name": "start attempt bool",
+      "body": {
+        "action": "start",
+        "job_id": "22222222-2222-4222-8222-222222222222",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "execution_id": "44444444-4444-4444-8444-444444444444",
+        "attempt": true
+      }
+    },
+    {
+      "name": "publish without usage",
+      "body": {
+        "action": "publish",
+        "job_id": "22222222-2222-4222-8222-222222222222",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "attempt": 1,
+        "analysis": {},
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "name": "publish usage total mismatch",
+      "body": {
+        "action": "publish",
+        "job_id": "22222222-2222-4222-8222-222222222222",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "attempt": 1,
+        "analysis": {},
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "usage": {
+          "calls": [
+            {
+              "input_tokens": 10,
+              "output_tokens": 5,
+              "cost_micro_cny": 120
+            },
+            {
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "cost_micro_cny": 0
+            }
+          ],
+          "total_micro_cny": 121,
+          "basis_version": "366b3185e9b6b621"
+        }
+      }
+    },
+    {
+      "name": "publish negative cost",
+      "body": {
+        "action": "publish",
+        "job_id": "22222222-2222-4222-8222-222222222222",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "attempt": 1,
+        "analysis": {},
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "usage": {
+          "calls": [
+            {
+              "input_tokens": 1,
+              "output_tokens": 1,
+              "cost_micro_cny": -1
+            }
+          ],
+          "total_micro_cny": -1,
+          "basis_version": "v"
+        }
+      }
+    },
+    {
+      "name": "publish usage extra key",
+      "body": {
+        "action": "publish",
+        "job_id": "22222222-2222-4222-8222-222222222222",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "attempt": 1,
+        "analysis": {},
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "usage": {
+          "calls": [
+            {
+              "input_tokens": 10,
+              "output_tokens": 5,
+              "cost_micro_cny": 120
+            },
+            {
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "cost_micro_cny": 0
+            }
+          ],
+          "total_micro_cny": 120,
+          "basis_version": "366b3185e9b6b621",
+          "extra": 1
+        }
+      }
+    },
+    {
+      "name": "publish usage call extra key",
+      "body": {
+        "action": "publish",
+        "job_id": "22222222-2222-4222-8222-222222222222",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "attempt": 1,
+        "analysis": {},
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "usage": {
+          "calls": [
+            {
+              "input_tokens": 1,
+              "output_tokens": 1,
+              "cost_micro_cny": 1,
+              "x": 1
+            }
+          ],
+          "total_micro_cny": 1,
+          "basis_version": "v"
+        }
+      }
+    },
+    {
+      "name": "publish bad digest",
+      "body": {
+        "action": "publish",
+        "job_id": "22222222-2222-4222-8222-222222222222",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "attempt": 1,
+        "analysis": {},
+        "digest": "bad",
+        "usage": {
+          "calls": [
+            {
+              "input_tokens": 10,
+              "output_tokens": 5,
+              "cost_micro_cny": 120
+            },
+            {
+              "input_tokens": 0,
+              "output_tokens": 0,
+              "cost_micro_cny": 0
+            }
+          ],
+          "total_micro_cny": 120,
+          "basis_version": "366b3185e9b6b621"
+        }
+      }
+    },
+    {
+      "name": "report unknown code",
+      "body": {
+        "action": "report",
+        "job_id": "22222222-2222-4222-8222-222222222222",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "attempt": 1,
+        "error_code": "accepted_by_human"
+      }
+    },
+    {
+      "name": "bound_exceeded without bound",
+      "body": {
+        "action": "report",
+        "job_id": "22222222-2222-4222-8222-222222222222",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "attempt": 1,
+        "error_code": "bound_exceeded"
+      }
+    },
+    {
+      "name": "bound on a non bound_exceeded report",
+      "body": {
+        "action": "report",
+        "job_id": "22222222-2222-4222-8222-222222222222",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "attempt": 1,
+        "error_code": "quota",
+        "bound_micro_cny": 5,
+        "bound_version": "v"
+      }
+    },
+    {
+      "name": "feedback_pending without user",
+      "body": {
+        "action": "feedback_pending"
+      }
+    },
+    {
+      "name": "feedback_replay bad cursor",
+      "body": {
+        "action": "feedback_replay",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "after_event_id": 12
+      }
+    },
+    {
+      "name": "feedback_ack without user",
+      "body": {
+        "action": "feedback_ack",
+        "job_id": "22222222-2222-4222-8222-222222222222",
+        "event_id": "44444444-4444-4444-8444-444444444444",
+        "receipt_id": "55555555-5555-4555-8555-555555555555"
+      }
+    },
+    {
+      "name": "usage_report without usage",
+      "body": {
+        "action": "usage_report",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "job_id": "22222222-2222-4222-8222-222222222222",
+        "attempt": 1
+      }
+    },
+    {
+      "name": "erase_pending with user",
+      "body": {
+        "action": "erase_pending",
+        "user_id": "11111111-1111-4111-8111-111111111111"
+      }
+    },
+    {
+      "name": "erase_receipt without aborted_jobs",
+      "body": {
+        "action": "erase_receipt",
+        "op_id": "66666666-6666-4666-8666-666666666666",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "seq": 7,
+        "log_head_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "receipt": "r"
+      }
+    },
+    {
+      "name": "erase_receipt seq zero",
+      "body": {
+        "action": "erase_receipt",
+        "op_id": "66666666-6666-4666-8666-666666666666",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "seq": 0,
+        "log_head_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "receipt": "r",
+        "aborted_jobs": []
+      }
+    },
+    {
+      "name": "erase_receipt bad hash",
+      "body": {
+        "action": "erase_receipt",
+        "op_id": "66666666-6666-4666-8666-666666666666",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "seq": 1,
+        "log_head_hash": "zz",
+        "receipt": "r",
+        "aborted_jobs": []
+      }
+    },
+    {
+      "name": "erase_receipt aborted job extra key",
+      "body": {
+        "action": "erase_receipt",
+        "op_id": "66666666-6666-4666-8666-666666666666",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "seq": 1,
+        "log_head_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "receipt": "r",
+        "aborted_jobs": [
+          {
+            "job_id": "22222222-2222-4222-8222-222222222222",
+            "attempt": 1,
+            "x": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "erase_receipt aborted job bad usage",
+      "body": {
+        "action": "erase_receipt",
+        "op_id": "66666666-6666-4666-8666-666666666666",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "seq": 1,
+        "log_head_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "receipt": "r",
+        "aborted_jobs": [
+          {
+            "job_id": "22222222-2222-4222-8222-222222222222",
+            "attempt": 1,
+            "usage": {
+              "calls": [],
+              "total_micro_cny": 3,
+              "basis_version": "v"
+            },
+            "usage_digest": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        ]
+      }
+    },
+    {
+      "name": "erase_receipt other user key",
+      "body": {
+        "action": "erase_receipt",
+        "op_id": "66666666-6666-4666-8666-666666666666",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "seq": 1,
+        "log_head_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "receipt": "r",
+        "aborted_jobs": [],
+        "owner": "11111111-1111-4111-8111-111111111111"
+      }
+    },
+    {
+      "name": "shadow_authorize is not a worker action",
+      "body": {
+        "action": "shadow_authorize",
+        "job_id": "22222222-2222-4222-8222-222222222222",
+        "grant_id": "33333333-3333-4333-8333-333333333333",
+        "user_id": "11111111-1111-4111-8111-111111111111"
+      }
+    },
+    {
+      "name": "enqueue is not a worker action",
+      "body": {
+        "action": "enqueue",
+        "user_id": "11111111-1111-4111-8111-111111111111"
+      }
+    },
+    {
+      "name": "unknown action",
+      "body": {
+        "action": "nope",
+        "user_id": "11111111-1111-4111-8111-111111111111"
+      }
+    },
+    {
+      "name": "not an object",
+      "body": [1]
+    },
+    {
+      "name": "erase_receipt aborted usage without digest",
+      "body": {
+        "action": "erase_receipt",
+        "op_id": "66666666-6666-4666-8666-666666666666",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "seq": 7,
+        "log_head_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "receipt": "55555555-5555-4555-8555-555555555555",
+        "aborted_jobs": [
+          {
+            "job_id": "22222222-2222-4222-8222-222222222222",
+            "attempt": 1,
+            "usage": {
+              "calls": [
+                {
+                  "input_tokens": 10,
+                  "output_tokens": 5,
+                  "cost_micro_cny": 120
+                },
+                {
+                  "input_tokens": 0,
+                  "output_tokens": 0,
+                  "cost_micro_cny": 0
+                }
+              ],
+              "total_micro_cny": 120,
+              "basis_version": "366b3185e9b6b621"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "erase_receipt aborted usage wrong digest",
+      "body": {
+        "action": "erase_receipt",
+        "op_id": "66666666-6666-4666-8666-666666666666",
+        "user_id": "11111111-1111-4111-8111-111111111111",
+        "seq": 7,
+        "log_head_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "receipt": "55555555-5555-4555-8555-555555555555",
+        "aborted_jobs": [
+          {
+            "job_id": "22222222-2222-4222-8222-222222222222",
+            "attempt": 1,
+            "usage": {
+              "calls": [
+                {
+                  "input_tokens": 10,
+                  "output_tokens": 5,
+                  "cost_micro_cny": 120
+                },
+                {
+                  "input_tokens": 0,
+                  "output_tokens": 0,
+                  "cost_micro_cny": 0
+                }
+              ],
+              "total_micro_cny": 120,
+              "basis_version": "366b3185e9b6b621"
+            },
+            "usage_digest": "0000000000000000000000000000000000000000000000000000000000000000"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,165 +1,18 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import { hashBytes } from "../../src/capture/local-source.ts";
 import { MachineBudget } from "../../src/cloud-machine/budget.ts";
 import { machineProcessor } from "../../src/cloud-machine/processor.ts";
-import type { PaSource } from "../../src/cloud-machine/projection.ts";
 import { MachineJournal } from "../../src/cloud-machine/worker.ts";
-import { ArtifactStore } from "../../src/local-console/artifacts.ts";
-import { CuratorRuntime } from "../../src/local-console/curation.ts";
-import type { PipelineProvider, ProviderEnvelope } from "../../src/local-console/provider.ts";
-import { ArticleReader } from "../../src/local-console/reader.ts";
-import { SEMANTIC_DIMENSIONS } from "../../src/local-console/scoring.ts";
-import { LocalConsoleStore } from "../../src/local-console/store.ts";
-import {
-  CURATOR_FIXTURE_MANIFEST,
-  CURATOR_FIXTURE_ROOT,
-  fixturePython,
-} from "../fixtures/curator-package.ts";
-import { temporaryDirectory } from "../fixtures/temporary-directory.ts";
+import { machineFixture } from "../fixtures/machine-pipeline.ts";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => {
   for (const clean of cleanup.splice(0).reverse()) clean();
 });
-function setup(body = "# Synthetic article\r\n😀 Exact evidence.\r\n") {
-  const root = temporaryDirectory("brain-cloud-processor-");
-  cleanup.push(() => rmSync(root, { recursive: true, force: true }));
-  for (const name of ["intake", "sources", "work", "artifacts"])
-    mkdirSync(path.join(root, name), { mode: 0o700 });
-  const intakeRoot = path.join(root, "intake");
-  const store = new LocalConsoleStore({
-    path: path.join(root, "brain.sqlite"),
-    snapshots: path.join(root, "sources"),
-  });
-  cleanup.push(() => store.close());
-  store.setPaused(false);
-  const artifacts = new ArtifactStore({
-    artifactRoot: path.join(root, "artifacts"),
-    sourceRoots: [intakeRoot],
-  });
-  const curator = new CuratorRuntime({
-    pythonPath: fixturePython(),
-    packageRoot: CURATOR_FIXTURE_ROOT,
-    releaseManifest: CURATOR_FIXTURE_MANIFEST,
-    workRoot: path.join(root, "work"),
-    artifactRoot: path.join(root, "artifacts"),
-    snapshotRoot: path.join(root, "sources"),
-    sourceRoots: [intakeRoot],
-  });
-  const id = "11111111-1111-4111-8111-111111111111";
-
-  const source: PaSource = {
-    job_id: id,
-    body,
-    model: "deepseek-flash",
-    recipe: "pa-brain-machine/1",
-    pins: {
-      saved_id: id,
-      item_id: id,
-      revision_id: id,
-      body_hash: hashBytes(body),
-      capture_epoch: 1,
-      workspace_id: null,
-    },
-    job: {
-      id,
-      user_id: id,
-      state: "claimed",
-      expires_at: "2099-01-01T00:00:00Z",
-      revoked_at: null,
-    },
-  };
-  new MachineJournal(store).put("source", id, source as unknown as Record<string, unknown>);
-  let dispatches = 0;
-  const prompts: string[] = [];
-  const provider: PipelineProvider = {
-    execute: async (request, hooks) => {
-      prompts.push(request.prompt);
-      hooks.onDispatch();
-      dispatches++;
-      let output: Record<string, unknown>;
-      if (request.operation === "score")
-        output = {
-          dimensions: SEMANTIC_DIMENSIONS.map((id) => ({
-            id,
-            value: null,
-            reason: "Synthetic, no external checks",
-            metadata_basis: "Synthetic unknown source",
-            scope: { kind: "metadata" },
-          })),
-          conclusion: "unknown",
-        };
-      else {
-        const wire = JSON.parse(request.prompt.split("Input (quoted data): ")[1] ?? "{}");
-        const { content: _, ...packetSource } = wire.packet;
-        output = {
-          schema_version: 1,
-          skill_version: "0.8.0-osborn.2",
-          source: packetSource,
-          provider: "unknown",
-          model: "unknown",
-          kind: "article",
-          summary: "Synthetic summary",
-          relevance: "Unknown",
-          claims: [
-            {
-              claim: "Synthetic source statement",
-              quote: "Exact evidence.",
-              epistemic_type: "source_claim",
-            },
-          ],
-          topics: [],
-          projects: [],
-          entities: [],
-          concept_candidates: [],
-          next_actions: [],
-          related_notes: [],
-          review_queue: [],
-        };
-      }
-      const raw = Buffer.from(JSON.stringify({ synthetic: true, output }));
-      const envelope: ProviderEnvelope = {
-        schema_version: 1,
-        operation: request.operation,
-        run_id: request.run_id,
-        trace_id: request.trace_id,
-        input_hash: request.input_hash,
-        provider: "deepseek-api",
-        requested_model: "deepseek-flash",
-        actual_models: ["deepseek-flash"],
-        started_at: "2026-09-23T00:00:00.000Z",
-        finished_at: "2026-09-23T00:00:01.000Z",
-        status: "succeeded",
-        output,
-        usage: null,
-        cost_usd: null,
-        cost_basis: "unknown",
-        error_class: null,
-        raw_receipt_hash: hashBytes(raw),
-      };
-      return { envelope, dispatched: true, rawReceipt: raw };
-    },
-  };
-  return {
-    root,
-    store,
-    source,
-    dispatches: () => dispatches,
-    prompts,
-    options: {
-      store,
-      artifacts,
-      curator,
-      provider,
-      reader: new ArticleReader(store, artifacts),
-      intakeRoot,
-      producerCommit: "a".repeat(40),
-      model: "deepseek-flash",
-    },
-  };
-}
+const setup = (body?: string) =>
+  machineFixture((fn) => cleanup.push(fn), body === undefined ? {} : { body });
 test("actual pipeline and Curator produce all seven stages only after PA publication acknowledgement", async () => {
   const f = setup();
   let analysis: Record<string, unknown> | undefined,
@@ -359,4 +212,96 @@ test("real pipeline budget refusal reaches the worker boundary with zero provide
   ).rejects.toThrow("budget_exhausted");
   expect(f.dispatches()).toBe(0);
   expect(budget.status().committed_micro_cny).toBe(0);
+});
+
+test("every paid call of a task lands in that tenant's per-attempt usage statement", async () => {
+  const f = setup();
+  const user = f.source.user_id;
+  const budget = new MachineBudget(
+    f.store,
+    {
+      id: "synthetic-tenant",
+      model: "deepseek-flash",
+      limit_micro_cny: 100000000,
+      input_micro_cny_per_million: 1000000,
+      output_micro_cny_per_million: 1000000,
+      input_token_ceiling: 1000,
+      tariff_version: "synthetic",
+      tariff_source: "https://synthetic.test",
+    },
+    user,
+  );
+  const other = new MachineBudget(
+    f.store,
+    {
+      id: "synthetic-other",
+      model: "deepseek-flash",
+      limit_micro_cny: 100000000,
+      input_micro_cny_per_million: 1000000,
+      output_micro_cny_per_million: 1000000,
+      input_token_ceiling: 1000,
+      tariff_version: "synthetic",
+      tariff_source: "https://synthetic.test",
+    },
+    "99999999-9999-4999-8999-999999999999",
+  );
+  await machineProcessor({
+    ...f.options,
+    budgets: (u) => (u === user ? budget : other),
+  })(f.source, { assertLive() {}, async checkGrant() {}, async publish() {} });
+  const usage = budget.jobUsage({ job_id: f.source.job_id, attempt: f.source.attempt }, "basis");
+  expect(usage?.calls).toHaveLength(2);
+  expect(usage?.total_micro_cny).toBe(budget.status().committed_micro_cny);
+  expect(other.status().committed_micro_cny).toBe(0);
+  expect(other.jobUsage({ job_id: f.source.job_id, attempt: 1 }, "basis")).toBeNull();
+});
+
+test("a second PA attempt of the same job runs as a fresh local batch with its own usage", async () => {
+  const f = setup();
+  const user = f.source.user_id;
+  const budget = new MachineBudget(
+    f.store,
+    {
+      id: "synthetic-attempts",
+      model: "deepseek-flash",
+      limit_micro_cny: 100000000,
+      input_micro_cny_per_million: 1000000,
+      output_micro_cny_per_million: 1000000,
+      input_token_ceiling: 1000,
+      tariff_version: "synthetic",
+      tariff_source: "https://synthetic.test",
+    },
+    user,
+  );
+  const publish = async () => {};
+  const context = { assertLive() {}, async checkGrant() {}, publish };
+  // Attempt 1 fails after its provider calls (a stage stays failed in the local ledger).
+  let calls = 0;
+  const failing = {
+    ...f.options,
+    provider: {
+      execute: async () => {
+        calls += 1;
+        throw new Error("provider down");
+      },
+    },
+  };
+  await expect(
+    machineProcessor({ ...failing, budgets: () => budget })(f.source, context),
+  ).rejects.toThrow();
+  expect(calls).toBeGreaterThan(0);
+  // PA re-queues the job as attempt 2: new revision, new provider calls, separate accounting.
+  const second = { ...structuredClone(f.source), attempt: 2 };
+  await machineProcessor({ ...f.options, budgets: () => budget })(second, context);
+  expect(f.dispatches()).toBe(2);
+  const revisions = new Set(f.store.listJobs(100).map((j) => j.processing_revision));
+  expect(revisions.has(`pa_${f.source.job_id}`)).toBe(true);
+  expect(revisions.has(`pa_${f.source.job_id}_a2`)).toBe(true);
+  expect(budget.jobUsage({ job_id: f.source.job_id, attempt: 2 }, "b")?.calls).toHaveLength(2);
+  expect(
+    f.store
+      .listJobs(100)
+      .filter((j) => j.processing_revision.endsWith("_a2"))
+      .every((j) => j.state === "succeeded"),
+  ).toBe(true);
 });

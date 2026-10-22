@@ -14,6 +14,7 @@ import path from "node:path";
 import Ajv from "ajv";
 import artifactSchema from "../../config/local-curation-artifact.schema.json" with { type: "json" };
 import { hashBytes, type SourceSnapshot, verifySnapshot } from "../capture/local-source.ts";
+import { activeSeal, isSealedFile, SealError } from "../security/content-seal.ts";
 import {
   type Coverage,
   CURATOR_PACKAGE,
@@ -72,6 +73,8 @@ const validateSchema = new Ajv({ strict: true, allErrors: true }).compile<BrainA
   artifactSchema,
 );
 const ARTIFACT_LIMIT = 16 * 1024 * 1024;
+/** A sealed payload is the plaintext plus header, nonce and tag; the plaintext limit stays ARTIFACT_LIMIT. */
+const SEAL_OVERHEAD = 4096;
 function identity(a: Omit<BrainArtifact, "artifact_id"> | BrainArtifact): string {
   // Input/config identity deliberately excludes result bytes and volatile run metadata:
   // a different result for this identity must conflict, never silently supersede it.
@@ -225,6 +228,17 @@ interface ArtifactManifest {
 export interface ArtifactStoreOptions {
   artifactRoot: string;
   sourceRoots: readonly string[];
+  /** The tenant a version belongs to, when its artifacts must be sealed (spec 7.4). */
+  userOf?: (versionId: string) => string | null;
+}
+/** Context binding a sealed artifact file to its identity. */
+export const artifactSealContext = (id: string) => ({ table: "file:artifact", row_id: id });
+/** The plaintext of a stored artifact payload (sealed or legacy plaintext). */
+function openPayload(id: string, stored: Buffer): Buffer {
+  if (!isSealedFile(stored)) return stored;
+  const seal = activeSeal();
+  if (!seal) throw new SealError("seal_key_unavailable");
+  return seal.openFile(artifactSealContext(id), stored);
 }
 export type ArtifactCheckpoint = (
   point: "after_staging" | "after_payload" | "after_manifest",
@@ -265,7 +279,10 @@ export class ArtifactStore {
       manifest.byte_length > ARTIFACT_LIMIT
     )
       throw new Error("invalid_manifest");
-    const bytes = readSafe(path.join(directory, "artifact.json"), ARTIFACT_LIMIT);
+    const bytes = openPayload(
+      id,
+      readSafe(path.join(directory, "artifact.json"), ARTIFACT_LIMIT + SEAL_OVERHEAD),
+    );
     if (bytes.length !== manifest.byte_length || hashBytes(bytes) !== manifest.sha256)
       throw new Error("artifact_hash_mismatch");
     const artifact = validateArtifact(JSON.parse(bytes.toString("utf8")));
@@ -294,6 +311,17 @@ export class ArtifactStore {
     const artifact = validateArtifact(JSON.parse(stableJson(value)));
     const bytes = Buffer.from(stableJson(artifact));
     if (bytes.length > ARTIFACT_LIMIT) throw new Error("output_limit");
+    // With sealing active a tenant's artifact is stored encrypted; identity and hashes stay plaintext.
+    const owner = this.#options.userOf?.(artifact.version_id) ?? null;
+    const seal = activeSeal();
+    const stored =
+      owner && seal
+        ? seal.sealFile(artifactSealContext(artifact.artifact_id), owner, bytes)
+        : bytes;
+    const sameStored = (existing: Buffer) =>
+      isSealedFile(existing) || isSealedFile(stored)
+        ? openPayload(artifact.artifact_id, existing).equals(bytes)
+        : existing.equals(stored);
     const directory = this.#directory(artifact.artifact_id);
     try {
       mkdirSync(directory, { mode: 0o700 });
@@ -338,7 +366,7 @@ export class ArtifactStore {
         byte_length: bytes.length,
       };
       for (const [file, content] of [
-        [stagedPayload, bytes],
+        [stagedPayload, stored],
         [stagedManifest, Buffer.from(stableJson(manifest))],
       ] as const) {
         const fd = openSync(
@@ -355,20 +383,21 @@ export class ArtifactStore {
       }
       syncDirectory(directory);
       checkpoint?.("after_staging");
-      const publish = (staged: string, target: string, expected: Buffer) => {
+      const publish = (staged: string, target: string, same: (existing: Buffer) => boolean) => {
         safePath(directory);
         try {
           linkSync(staged, target);
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-          if (!readSafe(target, ARTIFACT_LIMIT).equals(expected))
+          if (!same(readSafe(target, ARTIFACT_LIMIT + SEAL_OVERHEAD)))
             throw new Error("output_conflict");
         }
         syncDirectory(directory);
       };
-      publish(stagedPayload, path.join(directory, "artifact.json"), bytes);
+      publish(stagedPayload, path.join(directory, "artifact.json"), sameStored);
       checkpoint?.("after_payload");
-      publish(stagedManifest, manifestPath, Buffer.from(stableJson(manifest)));
+      const manifestBytes = Buffer.from(stableJson(manifest));
+      publish(stagedManifest, manifestPath, (existing) => existing.equals(manifestBytes));
       checkpoint?.("after_manifest");
       this.read(artifact.artifact_id);
       unlinkSync(stagedPayload);

@@ -11,6 +11,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -499,6 +500,34 @@ export class CuratorRuntime {
       )
     )
       throw new Error("dependency_unavailable");
+  }
+  /**
+   * Removes every intermediate the helper process needed: the article Markdown, validated result
+   * files and the sidecar tree. The frozen helper script itself stays. Called after each task so
+   * article text and curated results never outlive their use (spec 7.4); also at startup.
+   */
+  purgeWork(): number {
+    if (this.#busy || this.#unreaped > 0) throw new Error("output_conflict");
+    const root = this.#options.workRoot;
+    let removed = 0;
+    for (const name of readdirSync(root)) {
+      if (name === path.basename(this.#helper)) continue;
+      rmSync(path.join(root, name), { recursive: true, force: true });
+      removed += 1;
+    }
+    return removed;
+  }
+  /** Waits for a killed helper to be reaped, then purges; throws if it still cannot (never a silent skip). */
+  async purgeWorkWhenIdle(timeoutMs = 15_000): Promise<number> {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      try {
+        return this.purgeWork();
+      } catch (error) {
+        if (Date.now() >= deadline) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
   }
   async #exclusive<T>(action: () => Promise<T>): Promise<T> {
     if (this.#busy || this.#unreaped > 0) throw new Error("output_conflict");
