@@ -38,6 +38,8 @@
 - 观察到的唯一副作用：`brain-watermark verify` 在无还原会话时，`openSealRuntime(allowCreate:false)` 仍会在运行目录旁
   创建空目录 `user-keys/`。该目录位于配置指定的数据目录内，不越界；测试把它钉为唯一差异。是否收紧属于后续安全包，不在本包。
 
+- 与 `local-console-install.test.ts` 一致，该测试用 macOS 构建发布，故从 `test:linux` 中排除（`package.json`）；临时目录用 `os.tmpdir()`（Codex 代码评审第 1 轮 P1，已吸收）。
+
 ## 不做
 
 - 不新增 `--help`、不改任何 CLI 行为、不把 `brain-policy-console` 加入发布包（需要先决定 `src/recommendation/` 的发布闭包）。
@@ -45,7 +47,7 @@
 
 ## 文件所有权
 
-仅 `tests/ops/packaged-cli.test.ts` 与本文档；不触碰 `ops/`、`src/`、`config/`。
+`tests/ops/packaged-cli.test.ts`、本文档与 `package.json` 的 `test:linux` 排除项；不触碰 `ops/`、`src/`、`config/`。
 
 ## 审计记录
 

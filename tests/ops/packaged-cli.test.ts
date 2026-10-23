@@ -9,6 +9,7 @@ import {
   realpathSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { removeTree } from "../../ops/local-console/files.ts";
 import {
@@ -34,7 +35,7 @@ let base = "";
 let release: { root: string; id: string };
 
 beforeAll(async () => {
-  base = mkdtempSync("/private/tmp/osborn-packaged-cli-");
+  base = mkdtempSync(path.join(realpathSync(tmpdir()), "osborn-packaged-cli-"));
   release = await buildRelease({
     source: repository,
     destination: `${base}/release`,

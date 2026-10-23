@@ -32,7 +32,7 @@
     "verify": "bun run lint && bun run typecheck && bun run test && bun run docs:lint",
     "runtime:local": "bun run src/cli/brain-local-runtime.ts",
     "installer:local": "bun run ops/local-console/cli.ts",
-    "test:linux": "bun run test --path-ignore-patterns='tests/ops/local-console-install.test.ts'",
+    "test:linux": "bun run test --path-ignore-patterns='tests/ops/local-console-install.test.ts' --path-ignore-patterns='tests/ops/packaged-cli.test.ts'",
     "verify:linux": "bun run lint && bun run typecheck && bun run test:linux && bun run docs:lint"
   },
   "dependencies": {
