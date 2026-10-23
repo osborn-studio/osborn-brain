@@ -117,4 +117,5 @@ CPU/内存受虚拟化和容器环境影响，不等于容器配额或可分配�
 上线盘点时必须用 `df -B1 <directory>` 与探针输出交叉核对块单位；未核对前不得把
 磁盘字节结果视为已验证容量证据。开发验证见 [探针验证记录](HOST-PROBE-VERIFICATION.md)。
 
+- [打包发布 CLI 测试（W8）](PACKAGED-CLI-TESTS.md)：新 CLI 的打包目录 `--help`、清单与无副作用子命令测试。
 - [阅读梗概 v8](READING-DIGEST.md)：DeepSeek 编辑目标、历史 revision 和安装边界。
