@@ -115,8 +115,11 @@ export function httpLedger(config: LedgerConfig, fetcher: typeof fetch = fetch):
       throw new LedgerError("LEDGER_UNAVAILABLE");
     }
     if (!response.ok || !data || typeof data !== "object") {
+      // The ledger server reports a conflict as {error: "LEDGER_CONFLICT"} (409); `code` is accepted too.
       throw new LedgerError(
-        data?.code === "LEDGER_CONFLICT" ? "LEDGER_CONFLICT" : "LEDGER_UNAVAILABLE",
+        data?.error === "LEDGER_CONFLICT" || data?.code === "LEDGER_CONFLICT"
+          ? "LEDGER_CONFLICT"
+          : "LEDGER_UNAVAILABLE",
       );
     }
     return data;

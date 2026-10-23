@@ -13,6 +13,7 @@ import {
   type FenceResult,
 } from "../../src/security/erase.ts";
 import { FileKeyStore } from "../../src/security/key-store.ts";
+import type { LedgerClient, LedgerRecord } from "../../src/security/ledger-client.ts";
 import { TombstoneLog } from "../../src/security/tombstone-log.ts";
 import { fakeLedger } from "./fake-ledger.ts";
 import { temporaryDirectory } from "./temporary-directory.ts";
@@ -101,6 +102,33 @@ export function fakeEscrow(keyPem: string) {
   return { channel, state };
 }
 
+/**
+ * A real ledger behind the fake's shape: every record the client returns is captured in `records`
+ * so the fake PA can check the receipt tuple against what the ledger really answered.
+ */
+function adoptLedger(inner: LedgerClient): ReturnType<typeof fakeLedger> {
+  const records: LedgerRecord[] = [];
+  const keep = (record: LedgerRecord) => {
+    if (!records.some((r) => r.seq === record.seq)) records.push(record);
+    return record;
+  };
+  const client: LedgerClient = {
+    subject: inner.subject,
+    head: () => inner.head(),
+    append: async (input) => keep(await inner.append(input)),
+    chain: async (since) => (await inner.chain(since)).map(keep),
+  };
+  const unsupported = () => {
+    throw new Error("fault injection belongs to the fake ledger");
+  };
+  return {
+    client,
+    records,
+    faults: { loseAppendResponse: 0, raceBeforeAppend: 0, unavailable: 0 },
+    push: unsupported,
+  };
+}
+
 /** PA's erase channel: lists pending ops and accepts the exact receipt tuple (also as a replay). */
 export function fakePa(ledger: ReturnType<typeof fakeLedger>) {
   const state = {
@@ -139,7 +167,7 @@ export function fakePa(ledger: ReturnType<typeof fakeLedger>) {
 
 export function eraseHarness(
   cleanup: (fn: () => void) => void,
-  options: { keysDir?: string } = {},
+  options: { keysDir?: string; ledgerClient?: LedgerClient } = {},
 ) {
   const root = temporaryDirectory("brain-erase-");
   cleanup(() => rmSync(root, { recursive: true, force: true }));
@@ -148,7 +176,7 @@ export function eraseHarness(
   const { keyPem, certPem } = testCertificate(certDir);
   const ops = new EraseOpStore(path.join(root, "erase-ops"));
   const tombstones = new TombstoneLog(path.join(root, "tombstones.log"));
-  const ledger = fakeLedger();
+  const ledger = options.ledgerClient ? adoptLedger(options.ledgerClient) : fakeLedger();
   const escrow = fakeEscrow(keyPem);
   const pa = fakePa(ledger);
   const keys = new FileKeyStore({
