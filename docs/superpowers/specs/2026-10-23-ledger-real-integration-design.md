@@ -51,4 +51,4 @@
 3. 服务端冲突体是 `{error:"LEDGER_CONFLICT"}`，而 `httpLedger` 读 `data.code` → 断言精确的客户端错误类型；并在 runner 的 head 读与 append 之间确定性地插入一条竞争追加，要求擦除重试后完成。若客户端不认冲突，则按"文件所有权"最小修正 `ledger-client.ts`。
 4. `upgrade-durability.sql` 已 include `functions.sql`（已含 `brain_tombstone`），升级路径对建链是空转 → 路径 A 在 durability 升级后 `DROP TABLE deletion_private.brain_tombstone`，断言其不存在，再跑 `upgrade-tombstone.sql`，断言已建出。
 
-另记录（不在本包决定）：PA `ledger.js` 以 `brain-erase` 为 namespace 并拒绝任何其它 namespace 的链条目，Brain 客户端写入 `brain`；PA 读 Brain 的条目会 `LEDGER_UNAVAILABLE`。本包在 PA 工作区可用时用 `test.failing` 钉住这一分歧，等 owner 决定改哪一侧。
+另记录（不在本包决定）：PA `ledger.js` 以 `brain-erase` 为 namespace 并拒绝任何其它 namespace 的链条目，Brain 客户端写入 `brain`；PA 读 Brain 的条目会 `LEDGER_UNAVAILABLE`。决定：PA 把 `TOMBSTONE_NAMESPACE` 改为 `brain`（PA 的 W14 PR 跟踪），Brain 不变；本包的 PA 工作区门控测试断言两侧 namespace 相等且哈希向量一致，PA 改动落地前保持红，之后任一侧漂移都会变红。

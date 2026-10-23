@@ -535,14 +535,14 @@ suite("deletion ledger, real HTTP server and PostgreSQL 17", () => {
     // Fixed vector, produced by PA's tombstoneHash / ledgerSubject (ledger.js).
     const vector = {
       seq: 7,
-      namespace: "brain-erase",
+      namespace: BRAIN_NAMESPACE,
       op_id: "00000000-0000-4000-8000-000000000007",
       subject: "c928ca93d947d28297fa4dc0c031e5c49b7902c630e55f80b53346303934dcb4",
       prev_head_hash: "1".repeat(64),
       log_head_hash: "2".repeat(64),
       created_at: "2026-10-21T01:02:03.000123Z",
     };
-    const expected = "0a6d7dcae5beb7a13f0c0fbdc6f365bd2165a62f1ad2858c935b6613943ec3c9";
+    const expected = "3a72015234f14003a27c2db9c7e2983fa2354c8236e36ad96a0747911d15266f";
     expect(ledgerHash(vector)).toBe(expected);
     expect(subjectOf(KEY, A)).toBe(vector.subject);
 
@@ -576,10 +576,22 @@ suite("deletion ledger, real HTTP server and PostgreSQL 17", () => {
     },
     60_000,
   );
-  // KNOWN CROSS-REPO MISMATCH (see the design doc): PA's chain parser accepts only the namespace
-  // "brain-erase" while this client appends under "brain". test.failing flips red when it is resolved.
-  const knownMismatch = paModule ? test.failing : test.skip;
-  knownMismatch("PA and Brain use the same tombstone namespace", () => {
+  // Cross-repo contract: PA's chain parser accepts only TOMBSTONE_NAMESPACE, so it must equal what this
+  // client appends under. Red if either side drifts (PA side tracked by the W14 PR).
+  withPa("PA and Brain use the same tombstone namespace and hash vector", () => {
     expect(paModule.TOMBSTONE_NAMESPACE).toBe(BRAIN_NAMESPACE);
+    const vector = {
+      seq: 7,
+      namespace: paModule.TOMBSTONE_NAMESPACE,
+      op_id: "00000000-0000-4000-8000-000000000007",
+      subject: paModule.ledgerSubject(KEY, A),
+      prev_head_hash: "1".repeat(64),
+      log_head_hash: "2".repeat(64),
+      created_at: "2026-10-21T01:02:03.000123Z",
+    };
+    expect(paModule.tombstoneHash(vector)).toBe(ledgerHash(vector));
+    expect(ledgerHash(vector)).toBe(
+      "3a72015234f14003a27c2db9c7e2983fa2354c8236e36ad96a0747911d15266f",
+    );
   });
 });
