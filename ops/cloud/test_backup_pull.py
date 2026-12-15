@@ -1,14 +1,20 @@
 """Unit tests for backup_pull.py: chunking, selection, safe extraction and a full local round trip."""
 
+import base64
+import contextlib
+import hashlib
 import importlib.util
 import io
 import json
 import lzma
+import os
 import pathlib
+import shlex
 import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 
@@ -137,6 +143,7 @@ class RoundTrip(unittest.TestCase):
             self.assertEqual((dest / name).stat().st_mode & 0o777, 0o600)
             self.assertEqual(len(verified), 1)
             self.assertFalse(list(dest.glob("work-*")), "decrypted plaintext must not stay on disk")
+            self.assertFalse((dest / ".pull.partial").exists())
             again = bp.pull(bp.LocalFetcher(remote), dest, key, cert, keep=30, verify=verifier)
             self.assertEqual(again["status"], "up_to_date")
             # An interrupted earlier run left the ciphertext without its sidecar: repair it.
@@ -160,6 +167,85 @@ class RoundTrip(unittest.TestCase):
             with self.assertRaisesRegex(bp.PullError, "cipher_sha256"):
                 bp.pull(bp.LocalFetcher(remote), dest, key, cert, keep=30, verify=lambda m: {})
             self.assertFalse((dest / name).exists())
+            self.assertFalse((dest / ".pull.partial").exists())
+
+
+class Resume(unittest.TestCase):
+    name = "brain-20260927T193000Z-22222222.cms"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = pathlib.Path(tmp.name)
+        self.dest = self.root / "dest"
+        self.partial = self.dest / ".pull.partial"
+        self.data = b"a" * bp.CHUNK + b"b" * bp.CHUNK + b"end"
+        self.fetcher = bp.LocalFetcher(self.root)
+        self.publish(self.data)
+        self.log = io.StringIO()
+        redirect = contextlib.redirect_stderr(self.log)
+        redirect.__enter__()
+        self.addCleanup(redirect.__exit__, None, None, None)
+
+    def publish(self, data):
+        self.meta = be.sidecar_for(BID, "2026-09-27T19:30:00.000Z", b"p", data, "ab" * 32)
+        (self.root / self.name).write_bytes(data)
+        (self.root / self.name).with_suffix(".json").write_text(json.dumps(self.meta))
+
+    def interrupt(self):
+        read = self.fetcher.read_chunk
+
+        def interrupted(name, offset, length):
+            if offset == 2 * bp.CHUNK:
+                raise bp.PullError("transfer_timeout")
+            return read(name, offset, length)
+
+        with mock.patch.object(self.fetcher, "read_chunk", interrupted), self.assertRaisesRegex(bp.PullError, "transfer_timeout"):
+            bp.pull(self.fetcher, self.dest, self.root / "unused", self.root / "unused")
+        self.assertEqual(self.partial.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(sorted(p.name for p in self.dest.iterdir()), [".pull.lock", ".pull.partial"])
+
+    def resume(self, offsets):
+        with mock.patch.object(self.fetcher, "read_chunk", wraps=self.fetcher.read_chunk) as read:
+            result = bp.download_cipher(self.fetcher, self.name, self.meta, self.partial)
+        self.assertEqual(result, (self.root / self.name).read_bytes())
+        self.assertEqual([call.args[1] for call in read.call_args_list], offsets)
+
+    def test_restart_reuses_only_valid_records_and_reports_counts(self):
+        self.interrupt()
+        self.resume([2 * bp.CHUNK])
+        event = json.loads(self.log.getvalue().splitlines()[-1])
+        self.assertEqual((event["reused_bytes"], event["verified_bytes"]), (2 * bp.CHUNK, len(self.data)))
+        cache = bytearray(self.partial.read_bytes())
+        cache[cache.index(b"a" * 40)] ^= 1
+        self.partial.write_bytes(cache[:-1])
+        self.resume([0, 2 * bp.CHUNK])
+
+    def test_new_sidecar_hash_discards_old_prefix(self):
+        self.interrupt()
+        self.publish(b"x" + self.data[1:])
+        self.resume([0, bp.CHUNK, 2 * bp.CHUNK])
+
+    def test_short_read_stops_before_next_offset(self):
+        self.dest.mkdir()
+        with mock.patch.object(self.fetcher, "read_chunk", return_value=b"x") as read:
+            with self.assertRaisesRegex(bp.PullError, "chunk_length"):
+                bp.download_cipher(self.fetcher, self.name, self.meta, self.partial)
+        read.assert_called_once_with(self.name, 0, bp.CHUNK)
+
+    def test_partial_symlink_is_never_followed(self):
+        self.dest.mkdir()
+        self.partial.symlink_to(self.root / self.name)
+        with self.assertRaises(OSError):
+            bp.download_cipher(self.fetcher, self.name, self.meta, self.partial)
+        self.assertEqual((self.root / self.name).read_bytes(), self.data)
+
+    def test_partial_hardlink_cannot_truncate_a_backup(self):
+        self.dest.mkdir()
+        os.link(self.root / self.name, self.partial)
+        with self.assertRaisesRegex(bp.PullError, "unsafe_partial"):
+            bp.download_cipher(self.fetcher, self.name, self.meta, self.partial)
+        self.assertEqual((self.root / self.name).read_bytes(), self.data)
 
 
 class LogicalFingerprint(unittest.TestCase):
@@ -248,10 +334,76 @@ class AbandonedPullWork(unittest.TestCase):
         self.assertIn("reclaim_pull_work(dest)", body)
 
 
+class TatReads(unittest.TestCase):
+    name = "brain-20260927T193000Z-22222222.cms"
+
+    @staticmethod
+    def frame(data, offset=0):
+        return f"{offset} {hashlib.sha256(data).hexdigest()} {base64.b64encode(data).decode()}"
+
+    def test_host_command_reads_one_range_with_header_inside_output_limit(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(bp, "REMOTE", t):
+            data = bytes(range(256)) * 75
+            (pathlib.Path(t) / self.name).write_bytes(data)
+            output = []
+
+            def fake(*args):
+                if args[1] == "RunCommand":
+                    script = base64.b64decode(args[args.index("--Content") + 1]).decode()
+                    output.append(subprocess.check_output(shlex.split(script)))
+                    return {"InvocationId": "inv"}
+                result = {"Output": base64.b64encode(output[-1]).decode(), "ExitCode": 0, "Dropped": 0}
+                return {"InvocationTaskSet": [{"TaskStatus": "SUCCESS", "TaskResult": result}]}
+
+            fetcher = bp.TatFetcher(tccli=fake, sleep=lambda _: None)
+            for offset, length in bp.chunk_plan(len(data)):
+                self.assertEqual(fetcher.read_chunk(self.name, offset, length), data[offset:offset + length])
+                self.assertLessEqual(len(output[-1]), 24576)
+
+    def test_retries_the_same_offset_after_corruption_timeout_or_truncation(self):
+        good = self.frame(b"abc")
+        for bad in (good[:-4] + "ZGVm", good + "!", self.frame(b"ab"), self.frame(b"abc", 1),
+                    subprocess.TimeoutExpired("secret", 120), bp.PullError("tat_timeout")):
+            sleep = mock.Mock()
+            fetcher = bp.TatFetcher(tccli=mock.Mock(), sleep=sleep)
+            with self.subTest(bad=bad), mock.patch.object(fetcher, "_run", side_effect=[bad, good]) as run:
+                with contextlib.redirect_stderr(io.StringIO()) as log:
+                    self.assertEqual(fetcher.read_chunk(self.name, 0, 3), b"abc")
+                self.assertEqual(run.call_args_list[0], run.call_args_list[1])
+                sleep.assert_called_once_with(2)
+                self.assertNotIn("secret", log.getvalue())
+                self.assertNotIn(good, log.getvalue())
+
+    def test_dropped_output_fails_after_three_attempts_even_if_payload_looks_valid(self):
+        result = {"ExitCode": 0, "Output": base64.b64encode(self.frame(b"abc").encode()).decode(), "Dropped": 1}
+        responses = [{"InvocationId": "inv"}, {"InvocationTaskSet": [{"TaskStatus": "SUCCESS", "TaskResult": result}]}]
+        fake = mock.Mock(side_effect=responses * 3)
+        fetcher = bp.TatFetcher(tccli=fake, sleep=lambda _: None)
+        with self.assertRaisesRegex(bp.PullError, "tat_truncated"):
+            fetcher.read_chunk(self.name, 0, 3)
+        self.assertEqual(fake.call_count, 6)
+
+    def test_total_budget_caps_subprocess_and_poll_sleep_without_another_call(self):
+        now = [10]
+        with mock.patch.object(bp.time, "monotonic", side_effect=lambda: now[0]), mock.patch.object(bp.subprocess, "run") as run:
+            run.return_value.stdout = '{"InvocationId":"inv"}'
+            fetcher = bp.TatFetcher(sleep=lambda seconds: now.append(now.pop() + seconds), transfer_timeout=1)
+            with self.assertRaisesRegex(bp.PullError, "transfer_timeout"):
+                fetcher.list()
+            self.assertEqual(now, [11])
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_args.kwargs["timeout"], 1)
+
+    def test_unapproved_transports_and_invalid_timeout_fail_before_access(self):
+        with mock.patch.object(bp, "TatFetcher") as fetcher, mock.patch.object(bp.signal, "signal"):
+            for args in (["--transport", "cos"], ["--transport", "ssh"], ["--transfer-timeout", "0"]):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(bp.main(["pull", "--dest", ".", "--key", "unused", "--cert", "unused", *args]), 2)
+            fetcher.assert_not_called()
+
+
 class TatPolling(unittest.TestCase):
     def fake(self, states, output=b"hello"):
-        import base64
-
         calls = {"describe": 0}
 
         def tccli(*args):

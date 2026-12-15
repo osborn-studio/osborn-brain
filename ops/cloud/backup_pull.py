@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Pull, verify and restore-drill the cloud Brain's encrypted exports on the owner's Mac (migration M4).
 
-  backup_pull.py pull  --dest <dir> --key <pem> --cert <pem> [--keep 30] [--repo <brain checkout>]
+  backup_pull.py pull  --dest <dir> --key <pem> --cert <pem> [--keep 30] [--transfer-timeout 21600]
   backup_pull.py drill --export <file.cms> --key <pem> --cert <pem> --work <new dir> [--repo <brain checkout>]
   backup_pull.py sync-user-keys --dest <dir> [--keys <dir>]
   backup_pull.py destroy-user-key --op-id <uuid> --user <uuid> --key-version N --challenge <uuid> --key <pem> [--keys <dir>]
   backup_pull.py serve-escrow --key <pem> [--keys <dir>] [--dest <dir>]
 
-`pull` fetches the newest export from the host through Tencent TAT (18 000-byte chunks, the TAT
-output limit is 24 576 characters), checks the ciphertext hash from the sidecar, decrypts it with
+`pull` resumes verified 18 000-byte chunks of the newest export through Tencent TAT,
+checks the ciphertext hash from the sidecar, decrypts it with
 the owner's private key, checks the plaintext hash, extracts it privately and runs Brain's own
 verifyBackup. Only the ciphertext and sidecar are kept; decrypted data is removed.
 `drill` restores an export into an empty directory with Brain's restoreBackup and checks SQLite
@@ -29,9 +29,11 @@ import lzma
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
@@ -42,6 +44,7 @@ P = pathlib.Path
 REPO = P(__file__).resolve().parent.parent.parent
 REMOTE = "/var/backups/osborn-brain"
 CHUNK = 18_000
+TRANSFER_TIMEOUT = 6 * 3600
 MAX_CIPHER = 512 * 1024**2
 EXPORT = re.compile(r"^brain-\d{8}T\d{6}Z-[0-9a-f]{8}\.cms$")
 BACKUP_ID = re.compile(r"^backup-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
@@ -65,7 +68,7 @@ def chunk_plan(size: int, chunk: int = CHUNK) -> list[tuple[int, int]]:
 
 
 def newest_export(names: list[str]) -> str | None:
-    exports = sorted(n for n in names if EXPORT.match(n))
+    exports = sorted(n for n in names if EXPORT.fullmatch(n))
     return exports[-1] if exports else None
 
 
@@ -74,9 +77,9 @@ def validate_sidecar(meta: dict) -> None:
         isinstance(meta, dict)
         and isinstance(meta.get("backup_id"), str) and BACKUP_ID.match(meta["backup_id"])
         and meta.get("format") == FORMAT
-        and isinstance(meta.get("cipher_bytes"), int) and 0 < meta["cipher_bytes"] <= MAX_CIPHER
+        and type(meta.get("cipher_bytes")) is int and 0 < meta["cipher_bytes"] <= MAX_CIPHER
         and isinstance(meta.get("plaintext_bytes"), int) and meta["plaintext_bytes"] > 0
-        and all(isinstance(meta.get(k), str) and HEX64.match(meta[k]) for k in ("cipher_sha256", "plaintext_sha256", "recipient_sha256"))
+        and all(isinstance(meta.get(k), str) and HEX64.fullmatch(meta[k]) for k in ("cipher_sha256", "plaintext_sha256", "recipient_sha256"))
         and isinstance(meta.get("captured_at"), str)
     )
     if not ok:
@@ -322,17 +325,50 @@ class LocalFetcher:
 TAT_PENDING = frozenset({"PENDING", "DELIVERING", "DELIVER_DELAYED", "RUNNING", "START_FAILED_RETRY"})
 
 
+def progress(status: str, **counts) -> None:
+    print(json.dumps({"status": status, **counts}), file=sys.stderr, flush=True)
+
+
+# Read exactly once on the host. Keep the header plus Base64 below TAT's 24 KiB output limit.
+READ_RANGE = """import base64, hashlib, sys
+path, offset, length = sys.argv[1:]
+with open(path, 'rb') as stream:
+    stream.seek(int(offset))
+    data = stream.read(int(length))
+print(offset, hashlib.sha256(data).hexdigest(), base64.b64encode(data).decode(), end='')
+"""
+
+
+def decode_range(output: str, offset: int, length: int) -> bytes:
+    position, digest, encoded = output.split(" ")
+    data = base64.b64decode(encoded, validate=True)
+    if position != str(offset) or len(data) != length or hashlib.sha256(data).hexdigest() != digest:
+        fail("tat_chunk_invalid")
+    return data
+
+
 class TatFetcher:
     """Reads exports from the Daoplatform host through Tencent TAT (read-only commands)."""
 
-    def __init__(self, instance: str = "lhins-cafjip8t", region: str = "ap-singapore", tccli=None, sleep=time.sleep) -> None:
+    def __init__(self, instance: str = "lhins-cafjip8t", region: str = "ap-singapore", tccli=None, sleep=time.sleep,
+                 transfer_timeout: int | None = None) -> None:
         self.instance, self.region = instance, region
         self._call, self._sleep = tccli, sleep
+        self.deadline = None if transfer_timeout is None else time.monotonic() + transfer_timeout
+
+    def _remaining(self) -> float:
+        if self.deadline is None:
+            return float("inf")
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            fail("transfer_timeout")
+        return remaining
 
     def _tccli(self, *args: str) -> dict:
+        timeout = min(120, self._remaining())
         if self._call is not None:
             return self._call(*args)
-        out = subprocess.run(["tccli", *args, "--region", self.region], check=True, capture_output=True, text=True, timeout=120)
+        out = subprocess.run(["tccli", *args, "--region", self.region], check=True, capture_output=True, text=True, timeout=timeout)
         return json.loads(out.stdout)
 
     def _run(self, script: str) -> str:
@@ -340,29 +376,52 @@ class TatFetcher:
         invocation = self._tccli("tat", "RunCommand", "--InstanceIds", json.dumps([self.instance]), "--Content", content,
                                  "--CommandType", "SHELL", "--Timeout", "120", "--SaveCommand", "false")["InvocationId"]
         for _ in range(120):
-            self._sleep(2)
+            self._sleep(min(2, self._remaining()))
             tasks = self._tccli("tat", "DescribeInvocationTasks", "--Filters",
                                 json.dumps([{"Name": "invocation-id", "Values": [invocation]}]), "--HideOutput", "false")["InvocationTaskSet"]
             if tasks and tasks[0]["TaskStatus"] not in TAT_PENDING:
                 result = tasks[0].get("TaskResult", {})
                 if tasks[0]["TaskStatus"] != "SUCCESS" or result.get("ExitCode") != 0:
                     fail("tat_command_failed")
-                return base64.b64decode(result.get("Output", "") or b"").decode()
+                if result.get("Dropped"):
+                    fail("tat_truncated")
+                return base64.b64decode(result.get("Output", "") or b"", validate=True).decode()
         fail("tat_timeout")
         raise AssertionError  # unreachable
 
+    def _read(self, script, decode, offset=None):
+        # Only export reads are idempotent. Never replay escrow operations or log tccli arguments/output.
+        for attempt in range(1, 4):
+            try:
+                value = decode(self._run(script))
+                self._remaining()
+                return value
+            except PullError as error:
+                reason = error.args[0]
+                if reason == "transfer_timeout":
+                    raise
+            except (subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+                reason = "tat_read_failed"
+            self._remaining()
+            progress("pull_read_failed", offset=offset, attempt=attempt, error=reason)
+            if attempt == 3:
+                fail(reason)
+            self._sleep(min(2 ** attempt, self._remaining()))
+
     def list(self) -> list[str]:
-        return self._run(f"ls -1 {REMOTE}").split()
+        return self._read(f"ls -1 {REMOTE}", str.split)
 
     def read_text(self, name: str) -> str:
-        if not re.match(r"^brain-\d{8}T\d{6}Z-[0-9a-f]{8}\.json$", name):
+        if not re.fullmatch(r"brain-\d{8}T\d{6}Z-[0-9a-f]{8}\.json", name):
             fail("remote_name_invalid")
-        return self._run(f"cat {REMOTE}/{name}")
+        return self._read(f"cat {REMOTE}/{name}", str)
 
     def read_chunk(self, name: str, offset: int, length: int) -> bytes:
-        if not EXPORT.match(name) or length > CHUNK:
+        if (not EXPORT.fullmatch(name) or type(offset) is not int or type(length) is not int
+                or offset < 0 or not 0 < length <= CHUNK or offset + length > MAX_CIPHER):
             fail("remote_name_invalid")
-        return base64.b64decode(self._run(f"tail -c +{offset + 1} {REMOTE}/{name} | head -c {length} | base64 -w0"))
+        script = shlex.join(["python3", "-I", "-B", "-c", READ_RANGE, f"{REMOTE}/{name}", str(offset), str(length)])
+        return self._read(script, lambda output: decode_range(output, offset, length), offset)
 
     @staticmethod
     def _rel(rel: str) -> str:
@@ -477,6 +536,48 @@ def pull(fetcher, dest: P, key: P, cert: P, keep: int = 30, verify=bun_verify) -
         return _pull_locked(fetcher, dest, key, cert, keep, verify)
 
 
+def download_cipher(fetcher, name: str, meta: dict, partial: P) -> bytes:
+    """Under the pull lock, cache only ciphertext. Recheck each record before reuse."""
+    size, expected = meta["cipher_bytes"], meta["cipher_sha256"]
+    header = f"v1 {name} {expected} {size} {CHUNK}\n".encode()
+    started, reused = time.monotonic(), 0
+    cipher = io.BytesIO()
+    fd = os.open(partial, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+b") as cache:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o077:
+            fail("unsafe_partial")
+        if cache.read(len(header)) != header:
+            cache.seek(0)
+            cache.truncate()
+            cache.write(header)
+        progress("pull_started", cipher_bytes=size)
+        for index, (offset, length) in enumerate(chunk_plan(size), 1):
+            # Fixed-size slots (except the last). A torn write invalidates just that slot.
+            position = cache.tell()
+            digest, data = cache.read(32), cache.read(length)
+            prefix = offset.to_bytes(8, "big")
+            if len(data) == length and hashlib.sha256(prefix + data).digest() == digest:
+                reused += length
+            else:
+                data = fetcher.read_chunk(name, offset, length)
+                if len(data) != length:
+                    fail("chunk_length")
+                cache.seek(position)
+                cache.write(hashlib.sha256(prefix + data).digest() + data)
+                cache.flush()
+                os.fsync(cache.fileno())
+            cipher.write(data)
+            if index == 1 or index % 50 == 0 or cipher.tell() == size:
+                progress("pull_progress", verified_bytes=cipher.tell(), reused_bytes=reused,
+                         cipher_bytes=size, seconds=round(time.monotonic() - started, 1))
+    result = cipher.getvalue()
+    if len(result) != size or hashlib.sha256(result).hexdigest() != expected:
+        partial.unlink()
+        fail("cipher_sha256")
+    return result
+
+
 def _pull_locked(fetcher, dest: P, key: P, cert: P, keep: int, verify) -> dict:
     remote = fetcher.list()
     name = newest_export(remote)
@@ -485,10 +586,16 @@ def _pull_locked(fetcher, dest: P, key: P, cert: P, keep: int, verify) -> dict:
     sidecar_name = name[:-4] + ".json"
     if sidecar_name not in remote:
         fail("sidecar_missing")
-    meta = json.loads(fetcher.read_text(sidecar_name))
+    try:
+        meta = json.loads(fetcher.read_text(sidecar_name))
+    except ValueError:
+        fail("sidecar_invalid")
     validate_sidecar(meta)
     local = dest / name
-    if local.exists() and hashlib.sha256(local.read_bytes()).hexdigest() == meta["cipher_sha256"]:
+    partial = dest / ".pull.partial"
+    if (local.exists() and local.stat().st_size == meta["cipher_bytes"]
+            and hashlib.sha256(local.read_bytes()).hexdigest() == meta["cipher_sha256"]):
+        partial.unlink(missing_ok=True)
         # A run interrupted between the two writes leaves the ciphertext without its sidecar; repair it.
         sidecar = dest / sidecar_name
         try:
@@ -499,9 +606,7 @@ def _pull_locked(fetcher, dest: P, key: P, cert: P, keep: int, verify) -> dict:
             write_private(sidecar, json.dumps(meta, sort_keys=True).encode())
         return {"status": "up_to_date", "export": name, "backup_id": meta["backup_id"]}
     started = time.monotonic()
-    cipher = b"".join(fetcher.read_chunk(name, offset, length) for offset, length in chunk_plan(meta["cipher_bytes"]))
-    if len(cipher) != meta["cipher_bytes"] or hashlib.sha256(cipher).hexdigest() != meta["cipher_sha256"]:
-        fail("cipher_sha256")
+    cipher = download_cipher(fetcher, name, meta, partial)
     work = dest / f"work-{os.getpid()}"
     work.mkdir(mode=0o700)
     try:
@@ -513,6 +618,7 @@ def _pull_locked(fetcher, dest: P, key: P, cert: P, keep: int, verify) -> dict:
         shutil.rmtree(work, ignore_errors=True)
     write_private(local, cipher)
     write_private(dest / sidecar_name, json.dumps(meta, sort_keys=True).encode())
+    partial.unlink()
     exports = sorted(p.name for p in dest.iterdir() if EXPORT.match(p.name))
     for old in exports[: max(0, len(exports) - keep)]:
         (dest / old).unlink()
@@ -622,6 +728,8 @@ def main(argv: list[str]) -> int:
     se.add_argument("--dest", default=str(P.home() / ".osborn/brain-cloud-backup/escrow-state"))
     sub.choices["pull"].add_argument("--dest", required=True)
     sub.choices["pull"].add_argument("--keep", type=int, default=30)
+    sub.choices["pull"].add_argument("--transfer-timeout", type=int, default=TRANSFER_TIMEOUT, help="total TAT budget in seconds")
+    sub.choices["pull"].add_argument("--transport", choices=("tat", "cos", "ssh"), default="tat", help="only tat is enabled")
     sub.choices["pull"].add_argument("--verifier", help="bundled backup-verifier.js (used instead of --repo)")
     sub.choices["drill"].add_argument("--export", required=True)
     sub.choices["drill"].add_argument("--work", required=True)
@@ -636,8 +744,12 @@ def main(argv: list[str]) -> int:
         elif a.mode == "serve-escrow":
             result = serve_escrow(TatFetcher(), P(a.keys), P(a.key).absolute(), P(a.dest))
         elif a.mode == "pull":
+            if a.transport != "tat":
+                fail("transport_disabled")
+            if a.transfer_timeout <= 0:
+                fail("invalid_transfer_timeout")
             verifier = P(a.verifier).absolute() if a.verifier else None
-            result = pull(TatFetcher(), P(a.dest), P(a.key), P(a.cert), a.keep,
+            result = pull(TatFetcher(transfer_timeout=a.transfer_timeout), P(a.dest), P(a.key), P(a.cert), a.keep,
                           verify=lambda m: bun_verify(m, P(a.repo), verifier))
         else:
             result = drill(P(a.export), P(a.key), P(a.cert), P(a.work), P(a.repo))
