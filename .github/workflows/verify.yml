@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             command: verify
           - os: ${{ vars.CI_RUNS_ON || 'ubuntu-24.04' }}
             command: verify:linux
