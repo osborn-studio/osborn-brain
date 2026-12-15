@@ -22,6 +22,7 @@ for chain in DOCKER-USER INPUT; do
   if iptables -C "$chain" -s 172.30.77.2/32 -j BRAIN_LEDGER_OUT 2>/dev/null; then iptables -D "$chain" -s 172.30.77.2/32 -j BRAIN_LEDGER_OUT; fi
 done
 if iptables -C DOCKER-USER -d 172.30.77.2/32 -j BRAIN_LEDGER_IN 2>/dev/null; then iptables -D DOCKER-USER -d 172.30.77.2/32 -j BRAIN_LEDGER_IN; fi
+if iptables -C OUTPUT -o br-brain-ledger -s 172.30.77.1/32 -d 172.30.77.2/32 -p tcp --sport 5432 -m conntrack --ctstate ESTABLISHED -j ACCEPT 2>/dev/null; then iptables -D OUTPUT -o br-brain-ledger -s 172.30.77.1/32 -d 172.30.77.2/32 -p tcp --sport 5432 -m conntrack --ctstate ESTABLISHED -j ACCEPT; fi
 if iptables -C OUTPUT -d 172.30.77.2/32 -j REJECT 2>/dev/null; then iptables -D OUTPUT -d 172.30.77.2/32 -j REJECT; fi
 for chain in BRAIN_LEDGER_IN BRAIN_LEDGER_OUT; do
   if iptables -S "$chain" >/dev/null 2>&1; then
