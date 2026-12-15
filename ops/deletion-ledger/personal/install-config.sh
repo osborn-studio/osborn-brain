@@ -14,7 +14,7 @@ assert sorted(c)==['databaseUrl','namespace','token'], 'keys'
 assert re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', c['namespace']), 'namespace'
 assert len(c['token'])>=32 and c['token'].isascii() and c['token'].isprintable(), 'token'
 u=urllib.parse.urlsplit(c['databaseUrl'])
-assert u.scheme in ('postgres','postgresql') and u.hostname=='10.60.2.10' and u.port==5432, 'database host'
+assert u.scheme in ('postgres','postgresql') and u.hostname=='172.30.77.1' and u.port==5432, 'database host'
 assert urllib.parse.parse_qs(u.query).get('sslmode')==['verify-full'], 'sslmode'
 PY
 [[ $(docker inspect brain-ledger-rehearsal-api-1 --format '{{index .Config.Labels "com.docker.compose.project"}}' 2>/dev/null || echo brain-ledger-rehearsal) == brain-ledger-rehearsal ]]
